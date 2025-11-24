@@ -3,7 +3,8 @@ on:
   workflow_dispatch:
   pull_request:
     branches:
-      - main
+      - develop
+      - master
 jobs:
   call-security-scan-from-org-repo:
     uses: JLLT-Apps/security-workflows/.github/workflows/security_scan.yml@stable
