@@ -1,0 +1,20 @@
+{
+  "cus": {
+      "wd": {
+        "tags": {
+          "AppOwner": "Swaraj.Gochhayat@jll.com",
+          "AppID": "A00004168"
+        },
+        "update": "Y"
+      },
+      "cmg": {
+        "tags": {
+          "AppOwner": "ABCD@jll.com"
+        },
+        "update": "N"
+      }
+  },
+  "weu": {
+    
+  }
+}

@@ -1,0 +1,18 @@
+name: edp-delta-databricks
+on:
+  push:
+    branches:
+      - feature/*
+      - develop
+      - master
+    paths:
+      - databricks_config.json
+      - ./.github/workflows/edp-deltashare-databricks.yml
+  workflow_dispatch:
+jobs:
+  call-databricks-workflow:
+    name: Call Databricks workflow
+    uses: JLLT-Apps/JLLT-EDP-Databricks/.github/workflows/udp-delta-share.yml@feature/db_delta
+    secrets: inherit
+    with:
+      databricks_ref: feature/db_delta

@@ -1,0 +1,45 @@
+{
+    "environment": {
+        "dev": {
+            "variables": {
+                "apiLayer.min_capacity": 1,
+                "apiLayer.max_capacity": 2,
+                "apiLayer.size": "P1V2"
+               
+            }
+        },
+        "uat": {
+            "variables": {
+                "apiLayer.min_capacity": 2,
+                "apiLayer.max_capacity": 3,
+                "apiLayer.size": "P2V2"
+            }
+        },
+        "prd": {
+            "variables": {
+                "apiLayer.min_capacity": 1,
+                "apiLayer.max_capacity": 2,
+                "apiLayer.size": "P2V2"
+              
+            }
+         }
+        },
+    "alerting": {
+        "emails": [
+          "nitinkeshav.bolla@jll.com",
+          "sahil.mittal@jll.com"
+         ]
+    },
+    "apiLayer": {       
+        "runtime": "node",
+        "runtimeVersion": "18",
+        "os": "Windows",
+        "type": "functionapp", 
+        "aspAutoscaleSettings": {
+            "min_capacity": "$(apiLayer.min_capacity)",
+            "max_capacity": "$(apiLayer.max_capacity)",
+            "default_capacity": "$(apiLayer.min_capacity)"
+        },
+        "size": "$(apiLayer.size)"
+    }
+}
