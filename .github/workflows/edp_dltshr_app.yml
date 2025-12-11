@@ -1,0 +1,23 @@
+name: EDP DLTSHR App
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/*
+      - develop
+      - master
+  pull_request:
+    types:
+      - opened
+      - reopened
+    branches:
+      - develop
+      - master
+
+jobs:
+  call_udp_app:
+    uses: JLLT-Apps/jllt-udpcore/.github/workflows/udp_app.yml@master_release/2.0.x
+    with:
+      udpcore_ref: refs/heads/master_release/2.0.x
+    secrets: inherit
