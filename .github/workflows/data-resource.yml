@@ -1,0 +1,25 @@
+name: dataresource
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/*
+      - develop
+      - master
+  pull_request:
+    types:
+      - opened
+      - reopened
+    branches:
+      - develop
+      - master
+
+jobs:
+  call_udp_data:
+    name: Call Data workflow
+    uses: JLLT-Apps/JLLT-EDP-DATAResource/.github/workflows/edp_data_deploy.yml@develop
+    secrets: inherit
+    with:
+      app_name: dltshr
+      dataResource_ref: develop
