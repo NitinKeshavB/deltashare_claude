@@ -10,5 +10,5 @@ on:
 
 jobs:
   ApiLayer_Deployment:
-    uses:  JLLT-Apps/JLLT-EDP-APILAYER/.github/workflows/edp_apilayer_deploy.yml@v0.0.4
+    uses:  JLLT-Apps/JLLT-EDP-APILAYER/.github/workflows/edp_apilayer_deploy.yml@v0.0.5-eu
     secrets: inherit
