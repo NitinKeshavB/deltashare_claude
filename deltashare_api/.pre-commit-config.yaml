@@ -51,7 +51,7 @@ repos:
     hooks:
       - id: black
         args:
-          - --config=./pyproject.toml
+          - --config=deltashare_api/pyproject.toml
 
 
 
@@ -60,7 +60,7 @@ repos:
     hooks:
       - id: isort
         args:
-          - --settings-path=./pyproject.toml
+          - --settings-path=deltashare_api/pyproject.toml
 
   - repo: https://github.com/PyCQA/autoflake
     rev: v2.0.1
