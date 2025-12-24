@@ -5,7 +5,7 @@
                 "apiLayer.min_capacity": 1,
                 "apiLayer.max_capacity": 2,
                 "apiLayer.size": "P1V2"
-               
+
             }
         },
         "uat": {
@@ -20,7 +20,7 @@
                 "apiLayer.min_capacity": 1,
                 "apiLayer.max_capacity": 2,
                 "apiLayer.size": "P2V2"
-              
+
             }
          }
         },
@@ -30,11 +30,11 @@
           "sahil.mittal@jll.com"
          ]
     },
-    "apiLayer": {       
+    "apiLayer": {
         "runtime": "node",
         "runtimeVersion": "18",
         "os": "Windows",
-        "type": "functionapp", 
+        "type": "functionapp",
         "aspAutoscaleSettings": {
             "min_capacity": "$(apiLayer.min_capacity)",
             "max_capacity": "$(apiLayer.max_capacity)",
