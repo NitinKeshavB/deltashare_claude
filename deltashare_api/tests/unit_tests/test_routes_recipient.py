@@ -1,9 +1,7 @@
 """Test suite for Recipient API endpoints."""
 
-from datetime import (
-    datetime,
-    timezone,
-)
+from datetime import datetime
+from datetime import timezone
 
 import pytest
 from databricks.sdk.service.sharing import AuthenticationType

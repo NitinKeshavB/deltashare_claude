@@ -6,10 +6,8 @@ import traceback
 from typing import Optional
 
 import loguru
-from fastapi import (
-    Request,
-    Response,
-)
+from fastapi import Request
+from fastapi import Response
 from loguru import logger
 
 # Import handlers at module level for testing

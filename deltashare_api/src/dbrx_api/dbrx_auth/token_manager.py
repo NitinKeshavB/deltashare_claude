@@ -1,14 +1,10 @@
 """Centralized token management with caching for Databricks authentication."""
 
 import threading
-from datetime import (
-    datetime,
-    timezone,
-)
-from typing import (
-    Optional,
-    Tuple,
-)
+from datetime import datetime
+from datetime import timezone
+from typing import Optional
+from typing import Tuple
 
 from loguru import logger
 

@@ -1,10 +1,8 @@
 """PostgreSQL handler for loguru - stores critical logs in database."""
 import json
 from datetime import timezone
-from typing import (
-    Any,
-    Optional,
-)
+from typing import Any
+from typing import Optional
 
 from loguru import logger
 

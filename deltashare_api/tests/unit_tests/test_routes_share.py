@@ -119,10 +119,8 @@ class TestWorkspaceUrlValidation:
 
     def test_unreachable_workspace_returns_502(self, unauthenticated_client):
         """Test that unreachable workspace URLs return 502 with clear error message."""
-        from unittest.mock import (
-            AsyncMock,
-            patch,
-        )
+        from unittest.mock import AsyncMock
+        from unittest.mock import patch
 
         # Mock the reachability check to return unreachable
         with patch("dbrx_api.dependencies.check_workspace_reachable", new_callable=AsyncMock) as mock_check:
@@ -140,10 +138,8 @@ class TestWorkspaceUrlValidation:
 
     def test_workspace_timeout_returns_502(self, unauthenticated_client):
         """Test that workspace connection timeout returns 502."""
-        from unittest.mock import (
-            AsyncMock,
-            patch,
-        )
+        from unittest.mock import AsyncMock
+        from unittest.mock import patch
 
         with patch("dbrx_api.dependencies.check_workspace_reachable", new_callable=AsyncMock) as mock_check:
             mock_check.return_value = (False, "Connection to workspace timed out.")

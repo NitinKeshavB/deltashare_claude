@@ -1,16 +1,12 @@
 """Fixtures for business logic mocks."""
 
-from datetime import (
-    datetime,
-    timezone,
-)
+from datetime import datetime
+from datetime import timezone
 from unittest.mock import patch
 
 import pytest
-from databricks.sdk.service.sharing import (
-    AuthenticationType,
-    RecipientTokenInfo,
-)
+from databricks.sdk.service.sharing import AuthenticationType
+from databricks.sdk.service.sharing import RecipientTokenInfo
 
 
 @pytest.fixture

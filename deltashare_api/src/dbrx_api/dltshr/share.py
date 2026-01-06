@@ -1,24 +1,18 @@
 """Module for managing Databricks recipients for Delta Sharing."""
-from datetime import (
-    datetime,
-    timezone,
-)
-from typing import (
-    List,
-    Optional,
-)
+from datetime import datetime
+from datetime import timezone
+from typing import List
+from typing import Optional
 
 from loguru import logger
 
 try:
     from databricks.sdk import WorkspaceClient
-    from databricks.sdk.service.sharing import (
-        PermissionsChange,
-        SharedDataObject,
-        SharedDataObjectDataObjectType,
-        SharedDataObjectUpdate,
-        SharedDataObjectUpdateAction,
-    )
+    from databricks.sdk.service.sharing import PermissionsChange
+    from databricks.sdk.service.sharing import SharedDataObject
+    from databricks.sdk.service.sharing import SharedDataObjectDataObjectType
+    from databricks.sdk.service.sharing import SharedDataObjectUpdate
+    from databricks.sdk.service.sharing import SharedDataObjectUpdateAction
 
 except ImportError:
     logger.error("Failed to import required libraries")

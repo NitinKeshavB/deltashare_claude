@@ -15,10 +15,8 @@ Note:
 """
 
 import os
-from typing import (
-    Optional,
-    Set,
-)
+from typing import Optional
+from typing import Set
 
 from loguru import logger
 
@@ -59,10 +57,8 @@ def load_secrets_from_keyvault(vault_url: Optional[str] = None) -> bool:
         # Import Azure SDK only when needed (not installed in local dev)
         import logging
 
-        from azure.identity import (
-            DefaultAzureCredential,
-            ManagedIdentityCredential,
-        )
+        from azure.identity import DefaultAzureCredential
+        from azure.identity import ManagedIdentityCredential
         from azure.keyvault.secrets import SecretClient
 
         # Suppress verbose Azure SDK logging in production
@@ -161,10 +157,8 @@ def get_secret_from_keyvault(
 
     import logging
 
-    from azure.identity import (
-        DefaultAzureCredential,
-        ManagedIdentityCredential,
-    )
+    from azure.identity import DefaultAzureCredential
+    from azure.identity import ManagedIdentityCredential
     from azure.keyvault.secrets import SecretClient
 
     # Suppress verbose Azure SDK logging

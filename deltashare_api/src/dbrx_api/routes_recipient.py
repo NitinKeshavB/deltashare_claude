@@ -1,45 +1,31 @@
 import ipaddress
-from typing import (
-    List,
-    Optional,
-)
+from typing import List
+from typing import Optional
 
-from databricks.sdk.service.sharing import (
-    AuthenticationType,
-    RecipientInfo,
-)
-from fastapi import (
-    APIRouter,
-    Depends,
-    HTTPException,
-    Request,
-    Response,
-    status,
-)
+from databricks.sdk.service.sharing import AuthenticationType
+from databricks.sdk.service.sharing import RecipientInfo
+from fastapi import APIRouter
+from fastapi import Depends
+from fastapi import HTTPException
+from fastapi import Request
+from fastapi import Response
+from fastapi import status
 from fastapi.responses import JSONResponse
 from loguru import logger
 
 from dbrx_api.dependencies import get_workspace_url
-from dbrx_api.dltshr.recipient import (
-    add_recipient_ip,
-)
+from dbrx_api.dltshr.recipient import add_recipient_ip
 from dbrx_api.dltshr.recipient import create_recipient_d2d as create_recipient_for_d2d
 from dbrx_api.dltshr.recipient import create_recipient_d2o as create_recipient_for_d2o
-from dbrx_api.dltshr.recipient import (
-    delete_recipient,
-)
+from dbrx_api.dltshr.recipient import delete_recipient
 from dbrx_api.dltshr.recipient import get_recipients as get_recipient_by_name
-from dbrx_api.dltshr.recipient import (
-    list_recipients,
-    revoke_recipient_ip,
-    rotate_recipient_token,
-    update_recipient_description,
-    update_recipient_expiration_time,
-)
-from dbrx_api.schemas import (
-    GetRecipientsQueryParams,
-    GetRecipientsResponse,
-)
+from dbrx_api.dltshr.recipient import list_recipients
+from dbrx_api.dltshr.recipient import revoke_recipient_ip
+from dbrx_api.dltshr.recipient import rotate_recipient_token
+from dbrx_api.dltshr.recipient import update_recipient_description
+from dbrx_api.dltshr.recipient import update_recipient_expiration_time
+from dbrx_api.schemas import GetRecipientsQueryParams
+from dbrx_api.schemas import GetRecipientsResponse
 
 ROUTER_RECIPIENT = APIRouter(tags=["Recipients"])
 
