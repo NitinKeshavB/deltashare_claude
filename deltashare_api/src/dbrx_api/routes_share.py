@@ -15,8 +15,12 @@ from fastapi import (
     status,
 )
 from fastapi.responses import JSONResponse
+from loguru import logger
 
-from dbrx_api.dltshr.share import add_data_object_to_share
+from dbrx_api.dependencies import get_workspace_url
+from dbrx_api.dltshr.share import (
+    add_data_object_to_share,
+)
 from dbrx_api.dltshr.share import add_recipients_to_share as adding_recipients_to_share
 from dbrx_api.dltshr.share import create_share as create_share_func
 from dbrx_api.dltshr.share import (
@@ -25,13 +29,14 @@ from dbrx_api.dltshr.share import (
     list_shares_all,
 )
 from dbrx_api.dltshr.share import remove_recipients_from_share as removing_recipients_from_share
-from dbrx_api.dltshr.share import revoke_data_object_from_share
+from dbrx_api.dltshr.share import (
+    revoke_data_object_from_share,
+)
 from dbrx_api.schemas import (
     AddDataObjectsRequest,
     GetSharesQueryParams,
     GetSharesResponse,
 )
-from dbrx_api.settings import Settings
 
 ROUTER_SHARE = APIRouter(tags=["Shares"])
 
@@ -45,18 +50,25 @@ ROUTER_SHARE = APIRouter(tags=["Shares"])
         },
     },
 )
-async def get_shares_by_name(request: Request, share_name: str, response: Response) -> ShareInfo:
+async def get_shares_by_name(
+    request: Request,
+    share_name: str,
+    response: Response,
+    workspace_url: str = Depends(get_workspace_url),
+) -> ShareInfo:
     """Retrieve detailed information for a specific Delta Sharing share by name."""
-    settings: Settings = request.app.state.settings
-    share = get_shares(share_name=share_name, dltshr_workspace_url=settings.dltshr_workspace_url)
+    logger.info("Getting share by name", share_name=share_name, workspace_url=workspace_url)
+    share = get_shares(share_name=share_name, dltshr_workspace_url=workspace_url)
 
     if share is None:
+        logger.warning("Share not found", share_name=share_name)
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Share not found: {share_name}",
         )
     else:
         response.status_code = status.HTTP_200_OK
+        logger.info("Share retrieved successfully", share_name=share_name, owner=share.owner)
     return share
 
 
@@ -87,24 +99,33 @@ async def get_shares_by_name(request: Request, share_name: str, response: Respon
     },
 )
 async def list_shares_all_or_with_prefix(
-    request: Request, response: Response, query_params: GetSharesQueryParams = Depends()
+    request: Request,
+    response: Response,
+    query_params: GetSharesQueryParams = Depends(),
+    workspace_url: str = Depends(get_workspace_url),
 ):
     """List all Delta Sharing shares with optional prefix filtering and pagination."""
-    settings: Settings = request.app.state.settings
-
+    logger.info(
+        "Listing shares",
+        prefix=query_params.prefix,
+        page_size=query_params.page_size,
+        workspace_url=workspace_url,
+    )
     shares = list_shares_all(
         prefix=query_params.prefix,
         max_results=query_params.page_size,
-        dltshr_workspace_url=settings.dltshr_workspace_url,
+        dltshr_workspace_url=workspace_url,
     )
 
     if len(shares) == 0:
+        logger.info("No shares found", prefix=query_params.prefix)
         return JSONResponse(
             status_code=status.HTTP_204_NO_CONTENT, content={"detail": "No shares found for search criteria."}
         )
 
     response.status_code = status.HTTP_200_OK
     message = f"Fetched {len(shares)} shares!"
+    logger.info("Shares retrieved successfully", count=len(shares), prefix=query_params.prefix)
     return GetSharesResponse(Message=message, Share=shares)
 
 
@@ -129,27 +150,41 @@ async def list_shares_all_or_with_prefix(
         },
     },
 )
-async def delete_share_by_name(request: Request, share_name: str):
+async def delete_share_by_name(
+    request: Request,
+    share_name: str,
+    workspace_url: str = Depends(get_workspace_url),
+):
     """Permanently delete a Delta Sharing share and all its associated permissions."""
-    settings: Settings = request.app.state.settings
-    share = get_shares(share_name, settings.dltshr_workspace_url)
+    logger.info(
+        "Deleting share",
+        share_name=share_name,
+        method=request.method,
+        path=request.url.path,
+        workspace_url=workspace_url,
+    )
+    share = get_shares(share_name, workspace_url)
     if share:
-        res = delete_share(share_name=share_name, dltshr_workspace_url=settings.dltshr_workspace_url)
+        res = delete_share(share_name=share_name, dltshr_workspace_url=workspace_url)
         if isinstance(res, str) and ("User is not an owner of Share" in res):
+            logger.warning("Permission denied to delete share", share_name=share_name, error=res)
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Permission denied to delete share as user is not the owner: {share_name}",
             )
         elif isinstance(res, str) and "not found" in res:
+            logger.warning("Share not found for deletion", share_name=share_name, error=res)
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Share not found: {share_name}",
             )
         else:
+            logger.info("Share deleted successfully", share_name=share_name, status_code=status.HTTP_200_OK)
             return JSONResponse(
                 status_code=status.HTTP_200_OK,
                 content={"message": "Deleted Share successfully!"},
             )
+    logger.warning("Share not found for deletion", share_name=share_name)
     raise HTTPException(
         status_code=status.HTTP_404_NOT_FOUND,
         detail=f"Share not found: {share_name}",
@@ -175,9 +210,21 @@ async def create_share(
     share_name: str,
     description: str,
     storage_root: Optional[str] = None,
+    workspace_url: str = Depends(get_workspace_url),
 ) -> ShareInfo:
     """Create a new Delta Sharing share for Databricks-to-Databricks data sharing."""
+    logger.info(
+        "Creating share",
+        share_name=share_name,
+        description=description,
+        storage_root=storage_root,
+        method=request.method,
+        path=request.url.path,
+        workspace_url=workspace_url,
+    )
+
     if not share_name or not share_name.strip():
+        logger.warning("Invalid share creation request - empty share name")
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Share name must be provided and cannot be empty.",
@@ -185,6 +232,7 @@ async def create_share(
 
     # Validate share name format
     if not re.match(r"^[a-zA-Z0-9_-]+$", share_name):
+        logger.warning("Invalid share name format", share_name=share_name)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
@@ -195,10 +243,10 @@ async def create_share(
             ),
         )
 
-    settings: Settings = request.app.state.settings
-    share_resp = get_shares(share_name, settings.dltshr_workspace_url)
+    share_resp = get_shares(share_name, workspace_url)
 
     if share_resp:
+        logger.warning("Share already exists", share_name=share_name)
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Share already exists: {share_name}",
@@ -208,10 +256,11 @@ async def create_share(
         share_name=share_name,
         description=description,
         storage_root=storage_root,
-        dltshr_workspace_url=settings.dltshr_workspace_url,
+        dltshr_workspace_url=workspace_url,
     )
 
     if isinstance(share_resp, str) and ("is not a valid name" in share_resp):
+        logger.error("Share creation failed - invalid name", share_name=share_name, error=share_resp)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
@@ -223,6 +272,7 @@ async def create_share(
         )
 
     response.status_code = status.HTTP_201_CREATED
+    logger.info("Share created successfully", share_name=share_name, owner=share_resp.owner)
     return share_resp
 
 
@@ -251,13 +301,23 @@ async def add_data_objects_to_share(
             "schemas": ["catalog.schema"],
         },
     ),
+    workspace_url: str = Depends(get_workspace_url),
 ) -> ShareInfo:
     """Add data objects (tables, views, schemas) to an existing Delta Sharing share."""
-    settings: Settings = request.app.state.settings
-
-    share = get_shares(share_name, settings.dltshr_workspace_url)
+    logger.info(
+        "Adding data objects to share",
+        share_name=share_name,
+        tables=objects_to_add.tables,
+        views=objects_to_add.views,
+        schemas=objects_to_add.schemas,
+        method=request.method,
+        path=request.url.path,
+        workspace_url=workspace_url,
+    )
+    share = get_shares(share_name, workspace_url)
 
     if not share:
+        logger.warning("Share not found for adding data objects", share_name=share_name)
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Share not found: {share_name}",
@@ -266,43 +326,50 @@ async def add_data_objects_to_share(
     result = add_data_object_to_share(
         share_name=share_name,
         objects_to_add=objects_to_add.model_dump(),
-        dltshr_workspace_url=settings.dltshr_workspace_url,
+        dltshr_workspace_url=workspace_url,
     )
 
     # Handle error responses (string messages)
     if isinstance(result, str):
         if "already exists" in result:
+            logger.warning("Data object already exists in share", share_name=share_name, error=result)
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=result,
             )
         elif "Permission denied" in result:
+            logger.warning("Permission denied to add data objects", share_name=share_name, error=result)
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=result,
             )
         elif "not found" in result or "does not exist" in result:
+            logger.warning("Data object not found", share_name=share_name, error=result)
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=result,
             )
         elif "No data objects provided" in result:
+            logger.warning("No data objects provided", share_name=share_name)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=result,
             )
         elif "Cannot add schemas" in result or "Invalid parameter" in result:
+            logger.error("Invalid parameter for adding data objects", share_name=share_name, error=result)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=result,
             )
         else:
+            logger.error("Failed to add data objects to share", share_name=share_name, error=result)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=result,
             )
 
     response.status_code = status.HTTP_200_OK
+    logger.info("Data objects added successfully to share", share_name=share_name)
     return result
 
 
@@ -331,13 +398,23 @@ async def revoke_data_objects_from_share(
             "schemas": ["catalog.schema"],
         },
     ),
+    workspace_url: str = Depends(get_workspace_url),
 ) -> ShareInfo:
     """Remove data objects (tables, views, schemas) from a Delta Sharing share."""
-    settings: Settings = request.app.state.settings
-
-    share = get_shares(share_name, settings.dltshr_workspace_url)
+    logger.info(
+        "Revoking data objects from share",
+        share_name=share_name,
+        tables=objects_to_revoke.tables,
+        views=objects_to_revoke.views,
+        schemas=objects_to_revoke.schemas,
+        method=request.method,
+        path=request.url.path,
+        workspace_url=workspace_url,
+    )
+    share = get_shares(share_name, workspace_url)
 
     if not share:
+        logger.warning("Share not found for revoking data objects", share_name=share_name)
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Share not found: {share_name}",
@@ -346,38 +423,44 @@ async def revoke_data_objects_from_share(
     result = revoke_data_object_from_share(
         share_name=share_name,
         objects_to_revoke=objects_to_revoke.model_dump(),
-        dltshr_workspace_url=settings.dltshr_workspace_url,
+        dltshr_workspace_url=workspace_url,
     )
 
     # Handle error responses (string messages)
     if isinstance(result, str):
         if "Permission denied" in result or "User is not an owner" in result:
+            logger.warning("Permission denied to revoke data objects", share_name=share_name, error=result)
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=result,
             )
         elif "not found" in result or "does not exist" in result:
+            logger.warning("Data object not found for revocation", share_name=share_name, error=result)
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=result,
             )
         elif "No data objects provided" in result:
+            logger.warning("No data objects provided for revocation", share_name=share_name)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=result,
             )
         elif "Cannot remove schemas" in result or "Invalid parameter" in result:
+            logger.error("Invalid parameter for revoking data objects", share_name=share_name, error=result)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=result,
             )
         else:
+            logger.error("Failed to revoke data objects from share", share_name=share_name, error=result)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=result,
             )
 
     response.status_code = status.HTTP_200_OK
+    logger.info("Data objects revoked successfully from share", share_name=share_name)
     return result
 
 
@@ -403,13 +486,20 @@ async def add_recipient_to_share(
     recipient_name: str,
     request: Request,
     response: Response,
+    workspace_url: str = Depends(get_workspace_url),
 ) -> UpdateSharePermissionsResponse:
     """Grant SELECT permission to a recipient for a Delta Sharing share."""
-    settings: Settings = request.app.state.settings
-
+    logger.info(
+        "Adding recipient to share",
+        share_name=share_name,
+        recipient_name=recipient_name,
+        method=request.method,
+        path=request.url.path,
+        workspace_url=workspace_url,
+    )
     # Call SDK function directly
     result = adding_recipients_to_share(
-        dltshr_workspace_url=settings.dltshr_workspace_url,
+        dltshr_workspace_url=workspace_url,
         share_name=share_name,
         recipient_name=recipient_name,
     )
@@ -418,21 +508,31 @@ async def add_recipient_to_share(
     if isinstance(result, str):
         result_lower = result.lower()
         if "already has" in result_lower or "already exists" in result_lower:
+            logger.warning(
+                "Recipient already has access to share", share_name=share_name, recipient_name=recipient_name
+            )
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=result,
             )
         elif "Permission denied" in result or "not an owner" in result:
+            logger.warning("Permission denied to add recipient to share", share_name=share_name, error=result)
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=result,
             )
         elif "not found" in result or "does not exist" in result:
+            logger.warning(
+                "Share or recipient not found", share_name=share_name, recipient_name=recipient_name, error=result
+            )
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=result,
             )
         else:
+            logger.error(
+                "Failed to add recipient to share", share_name=share_name, recipient_name=recipient_name, error=result
+            )
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=result,
@@ -440,6 +540,7 @@ async def add_recipient_to_share(
 
     # Success - return UpdateSharePermissionsResponse object
     response.status_code = status.HTTP_200_OK
+    logger.info("Recipient added successfully to share", share_name=share_name, recipient_name=recipient_name)
     return result
 
 
@@ -465,13 +566,20 @@ async def remove_recipients_from_share(
     recipient_name: str,
     request: Request,
     response: Response,
+    workspace_url: str = Depends(get_workspace_url),
 ) -> UpdateSharePermissionsResponse:
     """Revoke SELECT permission from a recipient for a Delta Sharing share."""
-    settings: Settings = request.app.state.settings
-
+    logger.info(
+        "Removing recipient from share",
+        share_name=share_name,
+        recipient_name=recipient_name,
+        method=request.method,
+        path=request.url.path,
+        workspace_url=workspace_url,
+    )
     # Call SDK function directly
     result = removing_recipients_from_share(
-        dltshr_workspace_url=settings.dltshr_workspace_url,
+        dltshr_workspace_url=workspace_url,
         share_name=share_name,
         recipient_name=recipient_name,
     )
@@ -480,16 +588,26 @@ async def remove_recipients_from_share(
     if isinstance(result, str):
         result.lower()
         if "Permission denied" in result or "not an owner" in result:
+            logger.warning("Permission denied to remove recipient from share", share_name=share_name, error=result)
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=result,
             )
         elif "not found" in result or "does not exist" in result or "does not have access" in result:
+            logger.warning(
+                "Share or recipient not found", share_name=share_name, recipient_name=recipient_name, error=result
+            )
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=result,
             )
         else:
+            logger.error(
+                "Failed to remove recipient from share",
+                share_name=share_name,
+                recipient_name=recipient_name,
+                error=result,
+            )
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=result,
@@ -497,4 +615,5 @@ async def remove_recipients_from_share(
 
     # Success - return UpdateSharePermissionsResponse object
     response.status_code = status.HTTP_200_OK
+    logger.info("Recipient removed successfully from share", share_name=share_name, recipient_name=recipient_name)
     return result
