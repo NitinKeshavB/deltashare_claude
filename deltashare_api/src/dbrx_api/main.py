@@ -1,13 +1,37 @@
 from textwrap import dedent
+from typing import Any
 
 import pydantic
 from fastapi import FastAPI
+from fastapi.openapi.utils import get_openapi
+from fastapi.responses import HTMLResponse
 from fastapi.routing import APIRoute
+from loguru import logger
 
 from dbrx_api.errors import (
+    DATABRICKS_SDK_AVAILABLE,
+    DatabricksError,
     handle_broad_exceptions,
+    handle_databricks_errors,
     handle_pydantic_validation_errors,
 )
+from dbrx_api.monitoring.logger import configure_logger
+
+# Import Key Vault loader (may not be available if azure extras not installed)
+try:
+    from dbrx_api.keyvault import load_secrets_from_keyvault
+
+    KEYVAULT_AVAILABLE = True
+except ImportError:
+    KEYVAULT_AVAILABLE = False
+
+    def load_secrets_from_keyvault() -> bool:
+        """Fallback if Key Vault module not installed."""
+        return False
+
+
+from dbrx_api.monitoring.request_context import RequestContextMiddleware
+from dbrx_api.routes_health import ROUTER_HEALTH
 from dbrx_api.routes_recipient import ROUTER_RECIPIENT
 from dbrx_api.routes_share import ROUTER_SHARE
 from dbrx_api.settings import Settings
@@ -15,11 +39,46 @@ from dbrx_api.settings import Settings
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Create a FastAPI application."""
+    # Load secrets from Azure Key Vault if AZURE_KEYVAULT_URL is set
+    # This must happen BEFORE Settings() is initialized so that
+    # environment variables are available for pydantic-settings
+    if KEYVAULT_AVAILABLE:
+        logger.info("Key Vault module is available, attempting to load secrets")
+        try:
+            secrets_loaded = load_secrets_from_keyvault()
+            if secrets_loaded:
+                logger.info("Successfully loaded secrets from Azure Key Vault")
+            else:
+                logger.info("Key Vault loading skipped (no AZURE_KEYVAULT_URL set)")
+        except Exception as e:
+            # Log error but don't crash - fall back to environment variables
+            logger.warning(f"Key Vault loading failed, falling back to environment variables: {e.__class__.__name__}")
+            logger.debug(f"Key Vault error details: {e}")
+    else:
+        logger.info("Key Vault module not available - using environment variables directly")
+
     settings = settings or Settings()
+
+    # Reconfigure logger with Azure/PostgreSQL logging if enabled in settings
+    configure_logger(
+        enable_blob_logging=settings.enable_blob_logging,
+        azure_storage_url=settings.azure_storage_account_url,
+        blob_container=settings.azure_storage_logs_container,
+        enable_postgresql_logging=settings.enable_postgresql_logging,
+        postgresql_connection_string=settings.postgresql_connection_string,
+        postgresql_table=settings.postgresql_log_table,
+        postgresql_min_level=settings.postgresql_min_log_level,
+    )
+
+    # Log startup (workspace URL is per-request via X-Workspace-URL header)
+    logger.info(
+        "Starting DeltaShare API application",
+        workspace_url_mode="per-request-header",
+        reference_url=settings.dltshr_workspace_url,
+    )
 
     app = FastAPI(
         title="Delta Share API",
-        summary="API for managing Delta Share recipients and shares.",
         version="v1",
         description=dedent(
             """
@@ -36,7 +95,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         | [API Status](https://jlldigitalproductengineering.atlassian.net/wiki/spaces/DP/pages/20587970637/API+Dev+Status) | <img alt="Static Badge" src="https://img.shields.io/badge/Recipient_Done-Green?style=for-the-badge&logoColor=green"> <img alt="Static Badge" src="https://img.shields.io/badge/share_Done-blue?style=for-the-badge&color=blue"> |
         """
         ),
-        docs_url="/",  # its easier to find the docs when they live on the base url
+        docs_url=None,  # Disable default docs to use custom
         generate_unique_id_function=custom_generate_unique_id,
         swagger_ui_parameters={
             "defaultModelsExpandDepth": -1,  # Hide schemas section
@@ -45,13 +104,128 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
 
+    # Custom Swagger UI with smaller example text
+    @app.get("/", include_in_schema=False)
+    async def custom_swagger_ui_html():
+        return HTMLResponse(
+            content=f"""
+            <!DOCTYPE html>
+            <html>
+            <head>
+                <link type="text/css" rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css">
+                <title>{app.title} - Swagger UI</title>
+                <style>
+                    /* Make example text smaller and italicized to match description */
+                    .parameter__example,
+                    .parameter__example .example,
+                    .parameter__example .example__value {{
+                        font-size: 12px !important;
+                        font-style: italic !important;
+                    }}
+
+                    /* Hide Swagger logo */
+                    .topbar-wrapper img,
+                    .topbar-wrapper .link {{
+                        display: none !important;
+                    }}
+
+                    /* Hide filter/search box and Explore text */
+                    .filter-container,
+                    .operation-filter-input,
+                    input[placeholder="Filter by tag"],
+                    .topbar-wrapper input,
+                    .wrapper .link,
+                    .topbar .wrapper section {{
+                        display: none !important;
+                    }}
+
+                    /* Hide any element containing "Explore" text */
+                    .topbar span,
+                    .topbar label {{
+                        display: none !important;
+                    }}
+
+                    /* Download button styling */
+                    .download-openapi-btn {{
+                        position: fixed;
+                        top: 10px;
+                        right: 20px;
+                        z-index: 10000;
+                        background-color: #4990e2;
+                        color: white;
+                        padding: 10px 20px;
+                        border-radius: 4px;
+                        text-decoration: none;
+                        font-weight: 500;
+                        font-size: 14px;
+                        box-shadow: 0 2px 4px rgba(0,0,0,0.2);
+                        transition: background-color 0.2s;
+                    }}
+
+                    .download-openapi-btn:hover {{
+                        background-color: #357abd;
+                    }}
+                </style>
+            </head>
+            <body>
+                <a href="{app.openapi_url}" download="openapi.json" class="download-openapi-btn">Download OpenAPI JSON</a>
+                <div id="swagger-ui"></div>
+                <script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
+                <script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-standalone-preset.js"></script>
+                <script>
+                    const ui = SwaggerUIBundle({{
+                        url: '{app.openapi_url}',
+                        dom_id: '#swagger-ui',
+                        presets: [
+                            SwaggerUIBundle.presets.apis,
+                            SwaggerUIStandalonePreset
+                        ],
+                        layout: "StandaloneLayout",
+                        deepLinking: true,
+                        defaultModelsExpandDepth: -1,
+                        defaultModelExpandDepth: 1,
+                        filter: false
+                    }})
+
+                    // Pre-fill X-Workspace-URL header input with example value
+                    setTimeout(() => {{
+                        const observer = new MutationObserver(() => {{
+                            const workspaceUrlInput = document.querySelector('input[placeholder*="X-Workspace-URL"], input[data-param-name="X-Workspace-URL"]');
+                            if (workspaceUrlInput && !workspaceUrlInput.value) {{
+                                workspaceUrlInput.value = 'https://adb-1234567890123456.12.azuredatabricks.net';
+                                workspaceUrlInput.placeholder = 'https://adb-1234567890123456.12.azuredatabricks.net';
+                            }}
+                        }});
+                        observer.observe(document.body, {{ childList: true, subtree: true }});
+                    }}, 1000);
+                </script>
+            </body>
+            </html>
+            """
+        )
+
+    # Add request context middleware for tracking who/where requests come from
+    app.add_middleware(RequestContextMiddleware)
+
+    app.include_router(ROUTER_HEALTH)
     app.include_router(ROUTER_SHARE)
     app.include_router(ROUTER_RECIPIENT)
     app.add_exception_handler(
         exc_class_or_status_code=pydantic.ValidationError,
         handler=handle_pydantic_validation_errors,
     )
+
+    # Add Databricks error handler if SDK is available
+    if DATABRICKS_SDK_AVAILABLE:
+        app.add_exception_handler(
+            exc_class_or_status_code=DatabricksError,
+            handler=handle_databricks_errors,
+        )
+
     app.middleware("http")(handle_broad_exceptions)
+
+    # Override OpenAPI schema generation to produce 3.0.3 compatible spec
+    app.openapi = lambda: custom_openapi_schema(app)
 
     return app
 
@@ -65,6 +239,131 @@ def custom_generate_unique_id(route: APIRoute):
     if route.tags:
         return f"{route.tags[0]}-{route.name}"
     return route.name
+
+
+def custom_openapi_schema(app: FastAPI) -> dict[str, Any]:
+    """
+    Generate OpenAPI 3.0.3 compatible schema for Azure API Management.
+
+    Azure API Management only supports OpenAPI 3.0.x, not 3.1.0.
+    This function converts FastAPI's default 3.1.0 schema to 3.0.3.
+    """
+    if app.openapi_schema:
+        return app.openapi_schema
+
+    openapi_schema = get_openapi(
+        title=app.title,
+        version=app.version,
+        description=app.description,
+        routes=app.routes,
+    )
+
+    # Convert from OpenAPI 3.1.0 to 3.0.3 for Azure API Management compatibility
+    openapi_schema["openapi"] = "3.0.3"
+
+    # Remove 3.1.0-only fields from info object
+    if "summary" in openapi_schema.get("info", {}):
+        del openapi_schema["info"]["summary"]
+
+    # Convert nullable fields from 3.1.0 format to 3.0.x format
+    # In 3.1.0: "type": ["string", "null"]
+    # In 3.0.x: "type": "string", "nullable": true
+    def convert_schema_to_3_0(schema: dict[str, Any]) -> None:
+        """Recursively convert schema from 3.1.0 to 3.0.3 format."""
+        if not isinstance(schema, dict):
+            return
+
+        # Convert anyOf with null to nullable (common in Pydantic v2 output)
+        # Example: anyOf: [{type: "string"}, {type: "null"}] -> type: "string", nullable: true
+        if "anyOf" in schema and isinstance(schema["anyOf"], list):
+            null_schema = None
+            non_null_schemas = []
+
+            for sub_schema in schema["anyOf"]:
+                if isinstance(sub_schema, dict) and sub_schema.get("type") == "null":
+                    null_schema = sub_schema
+                else:
+                    non_null_schemas.append(sub_schema)
+
+            # If we have exactly one non-null schema and a null schema, simplify it
+            if null_schema and len(non_null_schemas) == 1:
+                non_null = non_null_schemas[0]
+                # Merge the non-null schema into the parent
+                for key, value in non_null.items():
+                    schema[key] = value
+                schema["nullable"] = True
+                del schema["anyOf"]
+            elif not null_schema:
+                # No null type, recursively process
+                for sub_schema in schema["anyOf"]:
+                    convert_schema_to_3_0(sub_schema)
+
+        # Convert type array with null to nullable
+        if "type" in schema and isinstance(schema["type"], list):
+            if "null" in schema["type"]:
+                non_null_types = [t for t in schema["type"] if t != "null"]
+                if len(non_null_types) == 1:
+                    schema["type"] = non_null_types[0]
+                    schema["nullable"] = True
+                elif len(non_null_types) > 1:
+                    # Multiple non-null types - use anyOf
+                    schema["anyOf"] = [{"type": t} for t in non_null_types]
+                    schema["nullable"] = True
+                    del schema["type"]
+
+        # Remove 3.1.0 specific keywords
+        if "examples" in schema:
+            # In 3.0.x, use example (singular) instead of examples (plural)
+            if isinstance(schema["examples"], list) and len(schema["examples"]) > 0:
+                schema["example"] = schema["examples"][0]
+            del schema["examples"]
+
+        # Recursively process nested schemas
+        for key in ["properties", "items", "additionalProperties", "oneOf", "allOf"]:
+            if key in schema:
+                if key == "properties" and isinstance(schema[key], dict):
+                    for prop_schema in schema[key].values():
+                        convert_schema_to_3_0(prop_schema)
+                elif key in ["oneOf", "allOf"] and isinstance(schema[key], list):
+                    for sub_schema in schema[key]:
+                        convert_schema_to_3_0(sub_schema)
+                elif key in ["items", "additionalProperties"]:
+                    convert_schema_to_3_0(schema[key])
+
+    # Convert all schemas in components
+    if "components" in openapi_schema and "schemas" in openapi_schema["components"]:
+        for schema in openapi_schema["components"]["schemas"].values():
+            convert_schema_to_3_0(schema)
+
+    # Convert schemas in paths
+    if "paths" in openapi_schema:
+        for path_item in openapi_schema["paths"].values():
+            if isinstance(path_item, dict):
+                for operation in path_item.values():
+                    if isinstance(operation, dict):
+                        # Convert request body schemas
+                        if "requestBody" in operation:
+                            content = operation["requestBody"].get("content", {})
+                            for media_type in content.values():
+                                if "schema" in media_type:
+                                    convert_schema_to_3_0(media_type["schema"])
+
+                        # Convert response schemas
+                        if "responses" in operation:
+                            for response in operation["responses"].values():
+                                if isinstance(response, dict) and "content" in response:
+                                    for media_type in response["content"].values():
+                                        if "schema" in media_type:
+                                            convert_schema_to_3_0(media_type["schema"])
+
+                        # Convert parameter schemas
+                        if "parameters" in operation:
+                            for param in operation["parameters"]:
+                                if "schema" in param:
+                                    convert_schema_to_3_0(param["schema"])
+
+    app.openapi_schema = openapi_schema
+    return app.openapi_schema
 
 
 if __name__ == "__main__":

@@ -17,10 +17,10 @@ try:
         IpAccessList,
     )
 
-    from dbrx_api.dbrx_auth.token_gen import get_auth_token
 except ImportError:
     print("failed to import libraries")
 
+from dbrx_api.dbrx_auth.token_gen import get_auth_token
 
 # DLTSHR_WORKSPACE_URL = os.getenv("DLTSHR_WORKSPACE_URL")
 
