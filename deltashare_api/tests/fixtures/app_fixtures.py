@@ -1,17 +1,13 @@
 """Fixtures for FastAPI application and settings."""
 
 import sys
-from datetime import (
-    datetime,
-    timedelta,
-    timezone,
-)
+from datetime import datetime
+from datetime import timedelta
+from datetime import timezone
 from pathlib import Path
-from typing import (
-    Any,
-    Dict,
-    Optional,
-)
+from typing import Any
+from typing import Dict
+from typing import Optional
 from unittest.mock import patch
 
 import pytest

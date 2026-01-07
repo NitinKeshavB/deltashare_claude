@@ -1,10 +1,8 @@
 """Error handling for FastAPI application and Databricks SDK exceptions."""
 
 import pydantic
-from fastapi import (
-    Request,
-    status,
-)
+from fastapi import Request
+from fastapi import status
 from fastapi.responses import JSONResponse
 from loguru import logger
 
@@ -12,13 +10,11 @@ from dbrx_api.monitoring.logger import log_response_info
 
 # Import Databricks SDK exceptions with fallback for when SDK is not available
 try:
-    from databricks.sdk.errors import (
-        BadRequest,
-        DatabricksError,
-        NotFound,
-        PermissionDenied,
-        Unauthenticated,
-    )
+    from databricks.sdk.errors import BadRequest
+    from databricks.sdk.errors import DatabricksError
+    from databricks.sdk.errors import NotFound
+    from databricks.sdk.errors import PermissionDenied
+    from databricks.sdk.errors import Unauthenticated
 
     DATABRICKS_SDK_AVAILABLE = True
 except ImportError:

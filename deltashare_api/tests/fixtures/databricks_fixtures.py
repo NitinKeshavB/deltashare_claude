@@ -1,24 +1,18 @@
 """Fixtures for Databricks SDK mocks."""
 
-from datetime import (
-    datetime,
-    timezone,
-)
+from datetime import datetime
+from datetime import timezone
 from typing import List
-from unittest.mock import (
-    MagicMock,
-    patch,
-)
+from unittest.mock import MagicMock
+from unittest.mock import patch
 
 import pytest
-from databricks.sdk.service.sharing import (
-    AuthenticationType,
-    IpAccessList,
-    RecipientInfo,
-    RecipientTokenInfo,
-    ShareInfo,
-    ShareToPrivilegeAssignment,
-)
+from databricks.sdk.service.sharing import AuthenticationType
+from databricks.sdk.service.sharing import IpAccessList
+from databricks.sdk.service.sharing import RecipientInfo
+from databricks.sdk.service.sharing import RecipientTokenInfo
+from databricks.sdk.service.sharing import ShareInfo
+from databricks.sdk.service.sharing import ShareToPrivilegeAssignment
 
 
 @pytest.fixture

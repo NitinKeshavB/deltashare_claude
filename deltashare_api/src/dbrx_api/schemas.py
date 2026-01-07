@@ -3,19 +3,13 @@
 ####################################
 
 from datetime import datetime
-from typing import (
-    List,
-    Optional,
-)
+from typing import List
+from typing import Optional
 
-from databricks.sdk.service.sharing import (
-    RecipientInfo,
-    ShareInfo,
-)
-from pydantic import (
-    BaseModel,
-    field_validator,
-)
+from databricks.sdk.service.sharing import RecipientInfo
+from databricks.sdk.service.sharing import ShareInfo
+from pydantic import BaseModel
+from pydantic import field_validator
 
 
 # read (cRud)

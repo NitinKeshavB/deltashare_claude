@@ -2,19 +2,15 @@
 
 import re
 import socket
-from typing import (
-    List,
-    Tuple,
-)
+from typing import List
+from typing import Tuple
 from urllib.parse import urlparse
 
 import httpx
-from fastapi import (
-    Header,
-    HTTPException,
-    Request,
-    status,
-)
+from fastapi import Header
+from fastapi import HTTPException
+from fastapi import Request
+from fastapi import status
 from loguru import logger
 
 from dbrx_api.dbrx_auth.token_manager import TokenManager

@@ -1,9 +1,7 @@
 """Request context middleware for logging."""
 from contextvars import ContextVar
-from typing import (
-    Any,
-    Callable,
-)
+from typing import Any
+from typing import Callable
 
 from fastapi import Request
 from loguru import logger

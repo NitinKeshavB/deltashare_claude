@@ -1,16 +1,12 @@
 """Test suite for logging handlers."""
 
 import json
-from datetime import (
-    datetime,
-    timezone,
-)
-from unittest.mock import (
-    AsyncMock,
-    MagicMock,
-    Mock,
-    patch,
-)
+from datetime import datetime
+from datetime import timezone
+from unittest.mock import AsyncMock
+from unittest.mock import MagicMock
+from unittest.mock import Mock
+from unittest.mock import patch
 
 import pytest
 

@@ -1,15 +1,11 @@
 """Health check endpoints for monitoring application status."""
 
-from datetime import (
-    datetime,
-    timezone,
-)
+from datetime import datetime
+from datetime import timezone
 
-from fastapi import (
-    APIRouter,
-    Request,
-    status,
-)
+from fastapi import APIRouter
+from fastapi import Request
+from fastapi import status
 from fastapi.responses import JSONResponse
 from loguru import logger
 

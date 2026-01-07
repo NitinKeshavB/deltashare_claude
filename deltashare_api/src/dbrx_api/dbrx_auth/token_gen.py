@@ -3,11 +3,9 @@
 import base64
 import json
 import os
-from datetime import (
-    datetime,
-    timedelta,
-    timezone,
-)
+from datetime import datetime
+from datetime import timedelta
+from datetime import timezone
 from pathlib import Path
 from typing import Tuple
 

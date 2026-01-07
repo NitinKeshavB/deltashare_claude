@@ -1,21 +1,15 @@
 """Module for managing Databricks recipients for Delta Sharing."""
 
-from datetime import (
-    datetime,
-    timedelta,
-    timezone,
-)
-from typing import (
-    List,
-    Optional,
-)
+from datetime import datetime
+from datetime import timedelta
+from datetime import timezone
+from typing import List
+from typing import Optional
 
 try:
     from databricks.sdk import WorkspaceClient
-    from databricks.sdk.service.sharing import (
-        AuthenticationType,
-        IpAccessList,
-    )
+    from databricks.sdk.service.sharing import AuthenticationType
+    from databricks.sdk.service.sharing import IpAccessList
 
 except ImportError:
     print("failed to import libraries")
