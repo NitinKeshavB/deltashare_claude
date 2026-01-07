@@ -111,7 +111,7 @@ export default function SharesPage() {
         <h1 className="text-3xl font-bold">Shares</h1>
         <CreateShareButton />
       </div>
-      
+
       <Suspense fallback={<SharesTableSkeleton />}>
         <SharesTable />
       </Suspense>
@@ -137,7 +137,7 @@ export async function getShares(params?: {
   if (params?.prefix) searchParams.set("prefix", params.prefix)
   if (params?.page) searchParams.set("page", String(params.page))
   if (params?.pageSize) searchParams.set("page_size", String(params.pageSize))
-  
+
   const response = await fetch(
     `${API_BASE}/api/v1/shares?${searchParams}`,
     {
@@ -146,11 +146,11 @@ export async function getShares(params?: {
       },
     }
   )
-  
+
   if (!response.ok) {
     throw new Error("Failed to fetch shares")
   }
-  
+
   return response.json()
 }
 
@@ -163,12 +163,12 @@ export async function createShare(data: ShareCreate): Promise<Share> {
     },
     body: JSON.stringify(data),
   })
-  
+
   if (!response.ok) {
     const error = await response.json()
     throw new Error(error.detail || "Failed to create share")
   }
-  
+
   return response.json()
 }
 ```
@@ -189,7 +189,7 @@ export function useShares(params?: { prefix?: string }) {
 
 export function useCreateShare() {
   const queryClient = useQueryClient()
-  
+
   return useMutation({
     mutationFn: createShare,
     onSuccess: () => {
@@ -200,7 +200,7 @@ export function useCreateShare() {
 
 export function useDeleteShare() {
   const queryClient = useQueryClient()
-  
+
   return useMutation({
     mutationFn: deleteShare,
     onSuccess: () => {
@@ -314,11 +314,11 @@ type ShareFormData = z.infer<typeof shareSchema>
 
 export function CreateShareForm({ onSuccess }: { onSuccess?: () => void }) {
   const { mutate, isPending } = useCreateShare()
-  
+
   const form = useForm<ShareFormData>({
     resolver: zodResolver(shareSchema),
   })
-  
+
   const onSubmit = (data: ShareFormData) => {
     mutate(data, {
       onSuccess: () => {
@@ -327,7 +327,7 @@ export function CreateShareForm({ onSuccess }: { onSuccess?: () => void }) {
       },
     })
   }
-  
+
   return (
     <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
       <Input

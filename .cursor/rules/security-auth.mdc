@@ -33,21 +33,21 @@ from pydantic_settings import BaseSettings
 
 class Settings(BaseSettings):
     """Azure AD settings."""
-    
+
     # Azure AD
     azure_tenant_id: str
     azure_client_id: str
     azure_client_secret: str = ""  # For service-to-service auth
-    
+
     # JWT Validation
     jwt_algorithm: str = "RS256"
     jwt_audience: str = ""  # Defaults to client_id
     jwt_issuer: str = ""    # Auto-constructed from tenant_id
-    
+
     @property
     def azure_authority(self) -> str:
         return f"https://login.microsoftonline.com/{self.azure_tenant_id}"
-    
+
     @property
     def azure_jwks_url(self) -> str:
         return f"{self.azure_authority}/discovery/v2.0/keys"
@@ -74,33 +74,33 @@ oauth2_scheme = OAuth2AuthorizationCodeBearer(
 
 class TokenValidator:
     """Validates Azure AD JWT tokens."""
-    
+
     def __init__(self, settings: Settings):
         self.settings = settings
         self._jwks_cache: dict[str, Any] | None = None
         self._jwks_cache_time: datetime | None = None
-    
+
     async def get_jwks(self) -> dict[str, Any]:
         """Fetch and cache JWKS from Azure AD."""
         # Cache for 1 hour
         if self._jwks_cache and self._jwks_cache_time:
             if (datetime.utcnow() - self._jwks_cache_time).seconds < 3600:
                 return self._jwks_cache
-        
+
         async with httpx.AsyncClient() as client:
             response = await client.get(self.settings.azure_jwks_url)
             self._jwks_cache = response.json()
             self._jwks_cache_time = datetime.utcnow()
             return self._jwks_cache
-    
+
     async def validate_token(self, token: str) -> dict[str, Any]:
         """Validate JWT token and return claims."""
         try:
             jwks = await self.get_jwks()
-            
+
             # Decode without verification to get header
             unverified = jwt.get_unverified_header(token)
-            
+
             # Find matching key
             key = next(
                 (k for k in jwks["keys"] if k["kid"] == unverified["kid"]),
@@ -111,7 +111,7 @@ class TokenValidator:
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     detail="Token signing key not found",
                 )
-            
+
             # Verify and decode
             claims = jwt.decode(
                 token,
@@ -120,9 +120,9 @@ class TokenValidator:
                 audience=self.settings.azure_client_id,
                 issuer=f"https://login.microsoftonline.com/{self.settings.azure_tenant_id}/v2.0",
             )
-            
+
             return claims
-            
+
         except JWTError as e:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -145,18 +145,18 @@ from uuid import UUID
 
 class CurrentUser(BaseModel):
     """Current authenticated user."""
-    
+
     id: UUID | None = None  # From database if exists
     azure_oid: str          # Azure AD Object ID
     email: str
     display_name: str
     roles: list[str] = []
     groups: list[str] = []
-    
+
     def has_role(self, role: str) -> bool:
         """Check if user has a specific role."""
         return role in self.roles
-    
+
     def has_any_role(self, roles: list[str]) -> bool:
         """Check if user has any of the specified roles."""
         return any(role in self.roles for role in roles)
@@ -167,7 +167,7 @@ async def get_current_user(
 ) -> CurrentUser:
     """Extract and validate current user from JWT token."""
     claims = await validator.validate_token(token)
-    
+
     return CurrentUser(
         azure_oid=claims.get("oid", ""),
         email=claims.get("preferred_username", claims.get("email", "")),
@@ -191,7 +191,7 @@ from fastapi import HTTPException, status, Depends
 
 class Role(str, Enum):
     """Application roles mapped to Azure AD groups."""
-    
+
     SUPER_ADMIN = "DeltaShare.SuperAdmin"
     ORG_ADMIN = "DeltaShare.OrgAdmin"
     DATA_STEWARD = "DeltaShare.DataSteward"
@@ -229,20 +229,20 @@ from dbrx_api.core.auth import CurrentUser, get_current_user
 
 def require_roles(*required_roles: Role):
     """Decorator to require specific roles for an endpoint."""
-    
+
     async def role_checker(
         current_user: CurrentUser = Depends(get_current_user),
     ) -> CurrentUser:
         effective_roles = get_effective_roles(current_user.roles)
-        
+
         if not any(role.value in effective_roles for role in required_roles):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Required role(s): {[r.value for r in required_roles]}",
             )
-        
+
         return current_user
-    
+
     return role_checker
 
 def require_any_role(*required_roles: Role):
@@ -251,20 +251,20 @@ def require_any_role(*required_roles: Role):
 
 def require_all_roles(*required_roles: Role):
     """Require all of the specified roles."""
-    
+
     async def role_checker(
         current_user: CurrentUser = Depends(get_current_user),
     ) -> CurrentUser:
         effective_roles = get_effective_roles(current_user.roles)
-        
+
         if not all(role.value in effective_roles for role in required_roles):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Required all roles: {[r.value for r in required_roles]}",
             )
-        
+
         return current_user
-    
+
     return role_checker
 ```
 
@@ -320,24 +320,24 @@ async def check_share_ownership(
 ) -> Share:
     """Check if user owns or has access to a share."""
     share = await share_repo.get_by_id(share_id)
-    
+
     if not share:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Share not found: {share_id}",
         )
-    
+
     # Super admins can access any share
     if Role.SUPER_ADMIN.value in current_user.roles:
         return share
-    
+
     # Check ownership
     if share.owner_id != current_user.id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You don't have access to this share",
         )
-    
+
     return share
 ```
 
@@ -357,7 +357,7 @@ async def get_api_key_user(
     """Validate API key for service accounts."""
     if not api_key:
         return None
-    
+
     # Validate against stored API keys (in database or config)
     # This is a simplified example
     if not secrets.compare_digest(api_key, settings.service_api_key):
@@ -365,7 +365,7 @@ async def get_api_key_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid API key",
         )
-    
+
     return CurrentUser(
         azure_oid="service-account",
         email="service@deltashare.internal",
@@ -396,10 +396,10 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     """Add security headers to all responses."""
-    
+
     async def dispatch(self, request: Request, call_next):
         response = await call_next(request)
-        
+
         # Security headers
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
@@ -407,7 +407,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
         response.headers["Content-Security-Policy"] = "default-src 'self'"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-        
+
         return response
 ```
 

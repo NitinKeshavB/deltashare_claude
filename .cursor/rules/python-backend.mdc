@@ -17,7 +17,7 @@ from dbrx_api.settings import Settings
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Create a FastAPI application with dependency injection."""
     settings = settings or Settings()
-    
+
     app = FastAPI(
         title="Delta Share API",
         version="v1",
@@ -25,15 +25,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         generate_unique_id_function=custom_generate_unique_id,
     )
     app.state.settings = settings
-    
+
     # Include routers
     app.include_router(ROUTER_SHARE)
     app.include_router(ROUTER_RECIPIENT)
-    
+
     # Add exception handlers
     app.add_exception_handler(pydantic.ValidationError, handle_pydantic_validation_errors)
     app.middleware("http")(handle_broad_exceptions)
-    
+
     return app
 ```
 
@@ -46,18 +46,18 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     """Application settings with environment variable support."""
-    
+
     # Database
     database_url: str
     database_pool_size: int = 5
-    
+
     # Databricks
     dltshr_workspace_url: str
-    
+
     # Azure AD
     azure_tenant_id: str
     azure_client_id: str
-    
+
     model_config = SettingsConfigDict(
         case_sensitive=False,
         env_file=".env",
@@ -124,10 +124,10 @@ from pydantic import BaseModel, field_validator
 
 class GetSharesQueryParams(BaseModel):
     """Query parameters for listing shares."""
-    
+
     prefix: Optional[str] = None
     page_size: Optional[int] = 100
-    
+
     @field_validator("page_size")
     @classmethod
     def validate_page_size(cls, v: int | None) -> int | None:
@@ -138,10 +138,10 @@ class GetSharesQueryParams(BaseModel):
 
 class ShareResponse(BaseModel):
     """Standard response wrapper for share operations."""
-    
+
     message: str
     data: ShareInfo | None = None
-    
+
     class Config:
         json_schema_extra = {
             "example": {

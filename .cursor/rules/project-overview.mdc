@@ -18,7 +18,7 @@ DeltaShare is an enterprise MVP application that enables data engineering teams 
 - **Databricks**: Delta Sharing API, DLT Jobs for table sync
 - **Cloud**: Azure Web App, Azure Service Plan, Azure Queues
 - **Authentication**: Azure AD / Entra ID (OAuth2 + JWT)
-- 
+-
 
 ### Frontend (Phase 2 - Planned)
 - **Framework**: Next.js 14+ with React 18+

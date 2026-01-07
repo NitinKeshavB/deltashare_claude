@@ -76,11 +76,11 @@ class TestGetShares:
         # Arrange
         mock_client = MagicMock()
         mock_client.shares.get.return_value = ShareInfo(name="test_share")
-        
+
         with patch("dbrx_api.dltshr.share.WorkspaceClient", return_value=mock_client):
             # Act
             result = get_shares("test_share", "https://workspace.url")
-        
+
         # Assert
         assert result is not None
         assert result.name == "test_share"
@@ -89,10 +89,10 @@ class TestGetShares:
         """Should return None when share doesn't exist."""
         mock_client = MagicMock()
         mock_client.shares.get.side_effect = Exception("does not exist")
-        
+
         with patch("dbrx_api.dltshr.share.WorkspaceClient", return_value=mock_client):
             result = get_shares("nonexistent", "https://workspace.url")
-        
+
         assert result is None
 ```
 
@@ -107,10 +107,10 @@ from dbrx_api.main import create_app
 async def test__list_shares__returns_200_with_shares():
     """Test listing shares returns correct response."""
     app = create_app()
-    
+
     async with AsyncClient(app=app, base_url="http://test") as client:
         response = await client.get("/shares")
-    
+
     assert response.status_code == 200
     data = response.json()
     assert "Share" in data
@@ -174,14 +174,14 @@ def mock_workspace_client():
     with patch("dbrx_api.dltshr.share.WorkspaceClient") as mock_cls:
         mock_client = MagicMock()
         mock_cls.return_value = mock_client
-        
+
         # Configure default behaviors
         mock_client.shares.list_shares.return_value = [
             ShareInfo(name="share_1"),
             ShareInfo(name="share_2"),
         ]
         mock_client.shares.get.return_value = ShareInfo(name="test_share")
-        
+
         yield mock_client
 
 @pytest.fixture
@@ -207,7 +207,7 @@ async def test_db_session():
         echo=True,
     )
     async_session = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-    
+
     async with async_session() as session:
         async with session.begin():
             yield session
