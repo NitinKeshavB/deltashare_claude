@@ -31,9 +31,9 @@
          ]
     },
     "apiLayer": {
-        "runtime": "node",
-        "runtimeVersion": "18",
-        "os": "Windows",
+        "runtime": "python",
+        "runtimeVersion": "3.12",
+        "os": "Ubuntu",
         "type": "functionapp",
         "aspAutoscaleSettings": {
             "min_capacity": "$(apiLayer.min_capacity)",
