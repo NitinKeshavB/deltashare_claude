@@ -33,7 +33,7 @@
     "apiLayer": {
         "runtime": "python",
         "runtimeVersion": "3.12",
-        "os": "Ubuntu",
+        "os": "Linux",
         "type": "functionapp",
         "aspAutoscaleSettings": {
             "min_capacity": "$(apiLayer.min_capacity)",
