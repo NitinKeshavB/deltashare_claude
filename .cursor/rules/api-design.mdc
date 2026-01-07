@@ -107,7 +107,7 @@ T = TypeVar("T")
 
 class APIResponse(BaseModel, Generic[T]):
     """Standard API response wrapper."""
-    
+
     success: bool = True
     message: str
     data: T | None = None
@@ -115,20 +115,20 @@ class APIResponse(BaseModel, Generic[T]):
 
 class PaginatedResponse(BaseModel, Generic[T]):
     """Paginated response wrapper."""
-    
+
     items: list[T]
     total: int
     page: int
     page_size: int
     has_next: bool
-    
+
     @property
     def total_pages(self) -> int:
         return (self.total + self.page_size - 1) // self.page_size
 
 class ErrorResponse(BaseModel):
     """Standard error response."""
-    
+
     success: bool = False
     error: str
     detail: str | None = None
@@ -146,15 +146,15 @@ from pydantic import BaseModel, Field, field_validator
 
 class ShareBase(BaseModel):
     """Base share schema."""
-    
+
     name: str = Field(..., min_length=1, max_length=255)
     description: Optional[str] = Field(None, max_length=1000)
 
 class ShareCreate(ShareBase):
     """Schema for creating a share."""
-    
+
     storage_root: Optional[str] = None
-    
+
     @field_validator("name")
     @classmethod
     def validate_name(cls, v: str) -> str:
@@ -169,24 +169,24 @@ class ShareCreate(ShareBase):
 
 class ShareUpdate(BaseModel):
     """Schema for updating a share."""
-    
+
     description: Optional[str] = None
-    
+
 class ShareResponse(ShareBase):
     """Schema for share response."""
-    
+
     id: UUID
     owner: str
     status: str
     created_at: datetime
     updated_at: datetime
-    
+
     class Config:
         from_attributes = True
 
 class ShareListResponse(BaseModel):
     """Response for listing shares."""
-    
+
     message: str
     shares: List[ShareResponse]
     total: int
@@ -201,21 +201,21 @@ from pydantic import BaseModel, Field, field_validator
 
 class PaginationParams(BaseModel):
     """Standard pagination parameters."""
-    
+
     page: int = Field(1, ge=1, description="Page number")
     page_size: int = Field(20, ge=1, le=100, description="Items per page")
-    
+
     @property
     def offset(self) -> int:
         return (self.page - 1) * self.page_size
 
 class ShareQueryParams(PaginationParams):
     """Query parameters for listing shares."""
-    
+
     prefix: Optional[str] = Field(None, description="Filter by name prefix")
     status: Optional[str] = Field(None, description="Filter by status")
     owner: Optional[str] = Field(None, description="Filter by owner")
-    
+
     @field_validator("page_size")
     @classmethod
     def validate_page_size(cls, v: int) -> int:
@@ -320,7 +320,7 @@ async def handle_pydantic_validation_errors(
             "message": error["msg"],
             "type": error["type"],
         })
-    
+
     return JSONResponse(
         status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
         content={
@@ -352,7 +352,7 @@ async def handle_broad_exceptions(request: Request, call_next):
         # Log the exception
         import logging
         logging.exception("Unhandled exception")
-        
+
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content={
@@ -411,7 +411,7 @@ def create_app() -> FastAPI:
         description="""
 ## Overview
 
-DeltaShare API enables data engineering teams to share Databricks assets 
+DeltaShare API enables data engineering teams to share Databricks assets
 with internal and external clients.
 
 ## Authentication

@@ -67,19 +67,19 @@ from pydantic_settings import BaseSettings
 
 class Settings(BaseSettings):
     """Database settings."""
-    
+
     # Connection
     database_url: str = "postgresql+asyncpg://user:pass@localhost:5432/deltashare"
     db_host: str = "localhost"
     db_port: int = 5432
     db_name: str = "deltashare"
     db_user: str = "deltashare_app"
-    
+
     # Pool settings
     db_pool_size: int = 5
     db_max_overflow: int = 10
     db_echo: bool = False
-    
+
     # Azure AD
     use_azure_ad_auth: bool = False
 ```
@@ -100,14 +100,14 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 class Base(DeclarativeBase):
     """Base class for all models."""
-    
+
     type_annotation_map = {
         datetime: DateTime(timezone=True),
     }
 
 class TimestampMixin:
     """Mixin for created_at and updated_at timestamps."""
-    
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
@@ -122,13 +122,13 @@ class TimestampMixin:
 
 class SoftDeleteMixin:
     """Mixin for soft delete support."""
-    
+
     deleted_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,
         default=None,
     )
-    
+
     @property
     def is_deleted(self) -> bool:
         return self.deleted_at is not None
@@ -153,9 +153,9 @@ class ShareStatus(enum.Enum):
 
 class Share(Base, TimestampMixin, SoftDeleteMixin):
     """Delta Share model."""
-    
+
     __tablename__ = "shares"
-    
+
     id: Mapped[UUID] = mapped_column(
         PGUUID(as_uuid=True),
         primary_key=True,
@@ -173,7 +173,7 @@ class Share(Base, TimestampMixin, SoftDeleteMixin):
         default=ShareStatus.ACTIVE,
     )
     databricks_share_name: Mapped[str] = mapped_column(String(255), nullable=False)
-    
+
     # Relationships
     owner: Mapped["User"] = relationship("User", back_populates="shares")
     recipients: Mapped[list["ShareRecipient"]] = relationship(
@@ -204,28 +204,28 @@ user_roles = Table(
 
 class User(Base, TimestampMixin):
     """User model."""
-    
+
     __tablename__ = "users"
-    
+
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
     azure_ad_oid: Mapped[str] = mapped_column(String(36), unique=True, index=True)
     display_name: Mapped[str] = mapped_column(String(255))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
-    
+
     # Relationships
     roles: Mapped[list["Role"]] = relationship(secondary=user_roles, back_populates="users")
     shares: Mapped[list["Share"]] = relationship("Share", back_populates="owner")
 
 class Role(Base, TimestampMixin):
     """Role model for RBAC."""
-    
+
     __tablename__ = "roles"
-    
+
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
     name: Mapped[str] = mapped_column(String(50), unique=True)
     description: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    
+
     # Relationships
     users: Mapped[list["User"]] = relationship(secondary=user_roles, back_populates="roles")
 ```
@@ -246,39 +246,39 @@ ModelType = TypeVar("ModelType", bound=Base)
 
 class BaseRepository(Generic[ModelType]):
     """Base repository with common CRUD operations."""
-    
+
     def __init__(self, session: AsyncSession, model: Type[ModelType]):
         self.session = session
         self.model = model
-    
+
     async def get_by_id(self, id: UUID) -> ModelType | None:
         """Get a single record by ID."""
         result = await self.session.execute(
             select(self.model).where(self.model.id == id)
         )
         return result.scalar_one_or_none()
-    
+
     async def get_all(self, limit: int = 100, offset: int = 0) -> list[ModelType]:
         """Get all records with pagination."""
         result = await self.session.execute(
             select(self.model).limit(limit).offset(offset)
         )
         return list(result.scalars().all())
-    
+
     async def create(self, obj: ModelType) -> ModelType:
         """Create a new record."""
         self.session.add(obj)
         await self.session.flush()
         await self.session.refresh(obj)
         return obj
-    
+
     async def update(self, id: UUID, **kwargs) -> ModelType | None:
         """Update a record by ID."""
         await self.session.execute(
             update(self.model).where(self.model.id == id).values(**kwargs)
         )
         return await self.get_by_id(id)
-    
+
     async def delete(self, id: UUID) -> bool:
         """Delete a record by ID."""
         result = await self.session.execute(
@@ -301,10 +301,10 @@ from dbrx_api.db.repositories.base import BaseRepository
 
 class ShareRepository(BaseRepository[Share]):
     """Repository for Share operations."""
-    
+
     def __init__(self, session: AsyncSession):
         super().__init__(session, Share)
-    
+
     async def get_by_name(self, name: str) -> Share | None:
         """Get share by name."""
         result = await self.session.execute(
@@ -313,7 +313,7 @@ class ShareRepository(BaseRepository[Share]):
             .where(Share.deleted_at.is_(None))
         )
         return result.scalar_one_or_none()
-    
+
     async def get_by_owner(self, owner_id: UUID) -> list[Share]:
         """Get all shares owned by a user."""
         result = await self.session.execute(
@@ -323,17 +323,17 @@ class ShareRepository(BaseRepository[Share]):
             .options(selectinload(Share.recipients))
         )
         return list(result.scalars().all())
-    
+
     async def get_active_shares(self, prefix: str | None = None) -> list[Share]:
         """Get all active shares with optional prefix filter."""
         query = select(Share).where(Share.status == ShareStatus.ACTIVE)
-        
+
         if prefix:
             query = query.where(Share.name.startswith(prefix))
-        
+
         result = await self.session.execute(query)
         return list(result.scalars().all())
-    
+
     async def soft_delete(self, id: UUID) -> bool:
         """Soft delete a share."""
         from datetime import datetime, timezone
