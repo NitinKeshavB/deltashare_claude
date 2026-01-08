@@ -11,26 +11,26 @@ FastAPI backend service for Databricks Delta Sharing operations. Enables data en
 ## Quick Start
 
 ```bash
-# Clone and navigate
-cd api_layer/deltashare_api
+# Navigate to api_layer
+cd api_layer
 
 # Install dev dependencies
 make install
 
-# Create .env file (see Environment Variables section)
-cp .env.example .env
+# Create .env file (see Configuration section)
+# Edit with your credentials
 
 # Run development server
 make run-dev
 
 # API available at http://localhost:8000
-# Swagger docs at http://localhost:8000/docs
+# Swagger docs at http://localhost:8000/
 ```
 
 ## Project Structure
 
 ```
-deltashare_api/
+api_layer/
 ├── src/dbrx_api/           # Main application code
 │   ├── main.py             # FastAPI app factory
 │   ├── routes_*.py         # API route handlers
@@ -44,16 +44,103 @@ deltashare_api/
 │   ├── dbrx_auth/          # Databricks authentication
 │   │   ├── token_gen.py    # OAuth token generation
 │   │   └── token_manager.py# Cached token management
-│   ├── keyvault/           # Azure Key Vault client
 │   └── monitoring/         # Logging and observability
 ├── tests/
 │   ├── unit_tests/         # Unit tests
 │   ├── integration_tests/  # Integration tests
 │   └── fixtures/           # Test fixtures
-├── pyproject.toml          # Project configuration
+├── app.py                  # WSGI entry point (Azure)
+├── startup.sh              # Azure startup script
+├── requirements.txt        # Production dependencies
 ├── Makefile                # Development commands
 └── .env                    # Environment variables (not committed)
 ```
+
+## Configuration
+
+### Environment Detection
+
+The app automatically detects where to load configuration from:
+
+| Environment | Detection | Config Source |
+|-------------|-----------|---------------|
+| **Azure Web App** | `WEBSITE_INSTANCE_ID` exists | App Settings |
+| **Local (with .env)** | `.env` file exists | `.env` file |
+| **Local (no .env)** | Neither | Shell environment variables |
+
+### Environment Variables
+
+All variables are **lowercase** and **case-insensitive**:
+
+#### Required (Databricks Auth)
+
+| Variable | Description |
+|----------|-------------|
+| `client_id` | Azure Service Principal Client ID |
+| `client_secret` | Azure Service Principal Secret |
+| `account_id` | Databricks Account ID |
+
+#### Optional
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `dltshr_workspace_url` | `None` | Reference workspace URL |
+| `databricks_token` | `None` | Cached OAuth token (auto-managed) |
+| `token_expires_at_utc` | `None` | Token expiry (auto-managed) |
+
+#### Azure Blob Logging (Optional)
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `enable_blob_logging` | `false` | Enable blob logging |
+| `azure_storage_account_url` | `None` | Storage account URL |
+| `azure_storage_logs_container` | `deltashare-logs` | Container name |
+
+#### PostgreSQL Logging (Optional)
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `enable_postgresql_logging` | `false` | Enable DB logging |
+| `postgresql_connection_string` | `None` | Connection string |
+| `postgresql_log_table` | `application_logs` | Table name |
+| `postgresql_min_log_level` | `WARNING` | Min level: WARNING, ERROR, CRITICAL |
+
+### Local Development (.env file)
+
+Create a `.env` file in `api_layer/`:
+
+```env
+# Databricks Authentication (Required)
+client_id=your-service-principal-client-id
+client_secret=your-service-principal-secret
+account_id=your-databricks-account-id
+
+# Optional
+dltshr_workspace_url=https://adb-xxx.azuredatabricks.net
+
+# Blob Logging (Optional)
+enable_blob_logging=false
+azure_storage_account_url=
+azure_storage_logs_container=deltashare-logs
+
+# PostgreSQL Logging (Optional)
+enable_postgresql_logging=false
+postgresql_connection_string=
+postgresql_log_table=application_logs
+postgresql_min_log_level=WARNING
+```
+
+### Azure Web App Deployment
+
+Set these in **Configuration > Application settings**:
+
+```
+client_id = <your-client-id>
+client_secret = <your-secret>
+account_id = <your-account-id>
+```
+
+The app will automatically detect Azure Web App and read from App Settings.
 
 ## Make Commands
 
@@ -82,26 +169,6 @@ pytest -k "test_create" -v
 
 # Run with print output
 pytest -s
-```
-
-**Current Coverage:** 79%+
-
-## Environment Variables
-
-Create a `.env` file in the project root:
-
-```env
-# Databricks Authentication (Required)
-CLIENT_ID=<azure-service-principal-client-id>
-CLIENT_SECRET=<azure-service-principal-secret>
-ACCOUNT_ID=<databricks-account-id>
-
-# Optional - Token Caching
-DATABRICKS_TOKEN=<cached-token>
-TOKEN_EXPIRES_AT_UTC=<expiry-iso-format>
-
-# Azure Key Vault (Production)
-AZURE_KEY_VAULT_URL=https://<vault-name>.vault.azure.net/
 ```
 
 ## API Endpoints
@@ -188,12 +255,13 @@ pre-commit run --all-files
 | Issue | Solution |
 |-------|----------|
 | Import errors | Run `make install` to install dependencies |
-| Token expired | Delete `DATABRICKS_TOKEN` from .env, restart server |
+| Token expired | Delete `databricks_token` from .env, restart server |
 | 502 Bad Gateway | Verify `X-Workspace-URL` header is correct |
 | Permission denied | Check service principal has required Databricks permissions |
+| Config not loading | Check `.env` file exists in `api_layer/` directory |
 
 ## Links
 
-- [API Docs (Swagger)](http://localhost:8000/docs) - Local development
+- [API Docs (Swagger)](http://localhost:8000/) - Local development
 - [Confluence Documentation](https://jlldigitalproductengineering.atlassian.net/wiki/spaces/DP/pages/20491567149/Enterprise+Delta+Share+Application)
 - [GitHub Repository](https://github.com/JLLT-Apps/JLLT-EDP-DeltaShare)
