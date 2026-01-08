@@ -179,3 +179,8 @@ dist
 *MagicMock*
 .vscode
 .coverage
+../../.claude
+../../.cursor
+../../.vscode
+../../htmlcov
+../../.coverage
