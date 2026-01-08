@@ -143,7 +143,6 @@ profile = "black"
 multi_line_output = "VERTICAL_HANGING_INDENT"
 force_grid_wrap = 2
 line_length = 119
-src_paths = ["deltashare_api/src"]
 force_single_line = true
 
 [tool.pylint."messages control"]
