@@ -11,12 +11,11 @@ from databricks.sdk.errors import DatabricksError
 from databricks.sdk.errors import NotFound
 from databricks.sdk.errors import PermissionDenied
 from databricks.sdk.errors import Unauthenticated
-from fastapi import Request
-
 from dbrx_api.errors import handle_broad_exceptions
 from dbrx_api.errors import handle_databricks_connection_error
 from dbrx_api.errors import handle_databricks_errors
 from dbrx_api.errors import handle_pydantic_validation_errors
+from fastapi import Request
 
 
 class TestHandleBroadExceptions:
