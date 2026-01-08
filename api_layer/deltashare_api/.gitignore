@@ -177,3 +177,5 @@ dist
 
 # Test artifacts from mocking
 *MagicMock*
+.vscode
+.coverage
