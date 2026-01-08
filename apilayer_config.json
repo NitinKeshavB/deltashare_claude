@@ -10,7 +10,7 @@
                         "name": "AZURE-KEYVAULT-URL",
                         "appSettingName": "AZURE-KEYVAULT-URL"
                     }
-                ],
+                ]
 
             }
         },
@@ -24,7 +24,7 @@
                         "name": "AZURE-KEYVAULT-URL",
                         "appSettingName": "AZURE-KEYVAULT-URL"
                     }
-                ],
+                ]
 
             }
         },
@@ -38,7 +38,7 @@
                         "name": "AZURE-KEYVAULT-URL",
                         "appSettingName": "AZURE-KEYVAULT-URL"
                     }
-                ],
+                ]
 
             }
          }
