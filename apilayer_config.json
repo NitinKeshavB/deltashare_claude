@@ -4,7 +4,13 @@
             "variables": {
                 "apiLayer.min_capacity": 1,
                 "apiLayer.max_capacity": 2,
-                "apiLayer.size": "P1V2"
+                "apiLayer.size": "P1V2",
+                "apiLayer.customSecrets": [
+                    {
+                        "name": "AZURE-KEYVAULT-URL",
+                        "appSettingName": "AZURE-KEYVAULT-URL"
+                    }
+                ],
 
             }
         },
@@ -12,14 +18,27 @@
             "variables": {
                 "apiLayer.min_capacity": 2,
                 "apiLayer.max_capacity": 3,
-                "apiLayer.size": "P2V2"
+                "apiLayer.size": "P2V2",
+                "apiLayer.customSecrets": [
+                    {
+                        "name": "AZURE-KEYVAULT-URL",
+                        "appSettingName": "AZURE-KEYVAULT-URL"
+                    }
+                ],
+
             }
         },
         "prd": {
             "variables": {
                 "apiLayer.min_capacity": 1,
                 "apiLayer.max_capacity": 2,
-                "apiLayer.size": "P2V2"
+                "apiLayer.size": "P2V2",
+                "apiLayer.customSecrets": [
+                    {
+                        "name": "AZURE-KEYVAULT-URL",
+                        "appSettingName": "AZURE-KEYVAULT-URL"
+                    }
+                ],
 
             }
          }
@@ -34,7 +53,8 @@
         "runtime": "python",
         "runtimeVersion": "3.12",
         "os": "Linux",
-        "type": "functionapp",
+        "type": "webapp",
+        "customSecrets": "$(apiLayer.customSecrets)",
         "aspAutoscaleSettings": {
             "min_capacity": "$(apiLayer.min_capacity)",
             "max_capacity": "$(apiLayer.max_capacity)",
