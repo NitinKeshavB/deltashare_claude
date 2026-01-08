@@ -180,7 +180,7 @@ async def delete_share_by_name(
 
 
 @ROUTER_SHARE.post(
-    "/shares/{share_name}",
+    "/shares/{share_name:path}",
     responses={
         status.HTTP_201_CREATED: {
             "description": "Shares created successfully",
@@ -189,6 +189,10 @@ async def delete_share_by_name(
         status.HTTP_409_CONFLICT: {
             "description": "Share already exists",
             "content": {"application/json": {"example": {"Message": "Share already exists"}}},
+        },
+        status.HTTP_400_BAD_REQUEST: {
+            "description": "Invalid share name",
+            "content": {"application/json": {"example": {"Message": "Invalid share name"}}},
         },
     },
 )
@@ -283,11 +287,13 @@ async def add_data_objects_to_share(
     response: Response,
     objects_to_add: AddDataObjectsRequest = Body(
         ...,
-        example={
-            "tables": ["catalog.schema.table1", "catalog.schema.table2"],
-            "views": ["catalog.schema.view1"],
-            "schemas": ["catalog.schema"],
-        },
+        examples=[
+            {
+                "tables": ["catalog.schema.table1", "catalog.schema.table2"],
+                "views": ["catalog.schema.view1"],
+                "schemas": ["catalog.schema"],
+            }
+        ],
     ),
     workspace_url: str = Depends(get_workspace_url),
 ) -> ShareInfo:
@@ -380,11 +386,13 @@ async def revoke_data_objects_from_share(
     response: Response,
     objects_to_revoke: AddDataObjectsRequest = Body(
         ...,
-        example={
-            "tables": ["catalog.schema.table1", "catalog.schema.table2"],
-            "views": ["catalog.schema.view1"],
-            "schemas": ["catalog.schema"],
-        },
+        examples=[
+            {
+                "tables": ["catalog.schema.table1", "catalog.schema.table2"],
+                "views": ["catalog.schema.view1"],
+                "schemas": ["catalog.schema"],
+            }
+        ],
     ),
     workspace_url: str = Depends(get_workspace_url),
 ) -> ShareInfo:

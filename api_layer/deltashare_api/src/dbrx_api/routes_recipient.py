@@ -7,6 +7,7 @@ from databricks.sdk.service.sharing import RecipientInfo
 from fastapi import APIRouter
 from fastapi import Depends
 from fastapi import HTTPException
+from fastapi import Query
 from fastapi import Request
 from fastapi import Response
 from fastapi import status
@@ -284,7 +285,7 @@ async def create_recipient_databricks_to_opensharing(
     response: Response,
     recipient_name: str,
     description: str,
-    ip_access_list: Optional[List[str]] = None,
+    ip_access_list: Optional[List[str]] = Query(default=None),
     workspace_url: str = Depends(get_workspace_url),
 ) -> RecipientInfo:
     """Create a recipient for Databricks to Databricks sharing."""
@@ -442,9 +443,9 @@ async def rotate_recipient_tokens(
 )
 async def add_client_ip_to_databricks_opensharing(
     request: Request,
-    recipient_name: str,
-    ip_access_list: List[str],
     response: Response,
+    recipient_name: str,
+    ip_access_list: List[str] = Query(...),
     workspace_url: str = Depends(get_workspace_url),
 ):
     """Add IP to access list for Databricks to opensharing protocol."""
@@ -531,9 +532,9 @@ async def add_client_ip_to_databricks_opensharing(
 )
 async def revoke_client_ip_from_databricks_opensharing(
     request: Request,
-    recipient_name: str,
-    ip_access_list: List[str],
     response: Response,
+    recipient_name: str,
+    ip_access_list: List[str] = Query(...),
     workspace_url: str = Depends(get_workspace_url),
 ) -> RecipientInfo:
     """revoke IP to access list for Databricks to opensharing protocol."""
@@ -691,7 +692,7 @@ async def update_recipients_description(
         dltshr_workspace_url=workspace_url,
     )
 
-    if isinstance(recipient, str) and "Permission denied" in recipient:
+    if isinstance(recipient, str) and ("Permission denied" in recipient or "not an owner" in recipient):
         logger.warning("Permission denied to update description", recipient_name=recipient_name, error=recipient)
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -729,7 +730,7 @@ async def update_recipients_expiration_time(
     response: Response,
     workspace_url: str = Depends(get_workspace_url),
 ) -> RecipientInfo:
-    """Rotate a recipient token for Databricks to opensharing protocol."""
+    """Expires a recipient token for Databricks to opensharing protocol."""
     logger.info(
         "Updating recipient expiration time",
         recipient_name=recipient_name,
@@ -775,7 +776,7 @@ async def update_recipients_expiration_time(
             dltshr_workspace_url=workspace_url,
         )
 
-        if isinstance(recipient, str) and "Permission denied" in recipient:
+        if isinstance(recipient, str) and ("Permission denied" in recipient or "not an owner" in recipient):
             logger.warning(
                 "Permission denied to update expiration time", recipient_name=recipient_name, error=recipient
             )
