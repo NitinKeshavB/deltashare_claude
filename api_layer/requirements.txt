@@ -1,7 +1,7 @@
+-e .[dbrx,api,azure]
 annotated-doc==0.0.4
 annotated-types==0.7.0
 anyio==4.12.1
--e git+https://github.com/JLLT-Apps/JLLT-EDP-DeltaShare.git@a11592a48f283708757809f3c4c3bc560cfaf442#egg=api_layer&subdirectory=api_layer
 astroid==4.0.3
 asyncpg==0.31.0
 azure-core==1.37.0
