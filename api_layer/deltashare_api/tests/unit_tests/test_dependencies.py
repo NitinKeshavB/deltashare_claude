@@ -1,54 +1,53 @@
 """Unit tests for dependencies.py."""
 
-from unittest.mock import (
-    AsyncMock,
-    MagicMock,
-    patch,
-)
+from unittest.mock import AsyncMock
+from unittest.mock import MagicMock
+from unittest.mock import patch
 
 import httpx
 import pytest
 
-from dbrx_api.dependencies import (
-    check_workspace_reachable,
-    get_settings,
-    get_token_manager,
-    get_workspace_url,
-    is_valid_databricks_url,
-    verify_apim_request,
-)
+from dbrx_api.dependencies import check_workspace_reachable
+from dbrx_api.dependencies import get_settings
+from dbrx_api.dependencies import get_token_manager
+from dbrx_api.dependencies import get_workspace_url
+from dbrx_api.dependencies import is_valid_databricks_url
+from dbrx_api.dependencies import verify_apim_request
 
 
 class TestIsValidDatabricksUrl:
     """Tests for is_valid_databricks_url function."""
 
-    def test_valid_azure_url(self):
-        """Test valid Azure Databricks URL."""
-        assert is_valid_databricks_url("https://adb-123456789.12.azuredatabricks.net") is True
-
-    def test_valid_azure_url_with_trailing_slash(self):
-        """Test valid Azure Databricks URL with trailing slash."""
-        assert is_valid_databricks_url("https://adb-123456789.12.azuredatabricks.net/") is True
-
-    def test_valid_aws_url(self):
-        """Test valid AWS Databricks URL."""
-        assert is_valid_databricks_url("https://myworkspace.cloud.databricks.com") is True
-
-    def test_valid_gcp_url(self):
-        """Test valid GCP Databricks URL."""
-        assert is_valid_databricks_url("https://myworkspace.gcp.databricks.com") is True
-
-    def test_invalid_url_http(self):
-        """Test invalid URL with HTTP protocol."""
-        assert is_valid_databricks_url("http://adb-123456789.12.azuredatabricks.net") is False
-
-    def test_invalid_url_wrong_domain(self):
-        """Test invalid URL with wrong domain."""
-        assert is_valid_databricks_url("https://example.com") is False
-
-    def test_invalid_url_empty(self):
-        """Test empty URL."""
-        assert is_valid_databricks_url("") is False
+    @pytest.mark.parametrize(
+        "url,expected",
+        [
+            # Valid URLs
+            ("https://adb-123456789.12.azuredatabricks.net", True),
+            ("https://adb-123456789.12.azuredatabricks.net/", True),
+            ("https://myworkspace.cloud.databricks.com", True),
+            ("https://myworkspace.gcp.databricks.com", True),
+            # Invalid URLs
+            ("http://adb-123456789.12.azuredatabricks.net", False),
+            ("https://example.com", False),
+            ("", False),
+            ("https://invalid-domain.com", False),
+            ("ftp://adb-123.azuredatabricks.net", False),
+        ],
+        ids=[
+            "azure_valid",
+            "azure_trailing_slash",
+            "aws_valid",
+            "gcp_valid",
+            "http_invalid",
+            "wrong_domain",
+            "empty_string",
+            "invalid_domain",
+            "wrong_protocol",
+        ],
+    )
+    def test_url_validation(self, url: str, expected: bool):
+        """Test URL validation for various inputs."""
+        assert is_valid_databricks_url(url) is expected
 
 
 class TestCheckWorkspaceReachable:
@@ -70,9 +69,7 @@ class TestCheckWorkspaceReachable:
         mock_client.__aexit__ = AsyncMock(return_value=None)
         mock_client_class.return_value = mock_client
 
-        is_reachable, error = await check_workspace_reachable(
-            "https://adb-123.12.azuredatabricks.net"
-        )
+        is_reachable, error = await check_workspace_reachable("https://adb-123.12.azuredatabricks.net")
 
         assert is_reachable is True
         assert error == ""
@@ -85,113 +82,62 @@ class TestCheckWorkspaceReachable:
 
         mock_dns.side_effect = socket.gaierror("DNS resolution failed")
 
-        is_reachable, error = await check_workspace_reachable(
-            "https://nonexistent.azuredatabricks.net"
-        )
+        is_reachable, error = await check_workspace_reachable("https://nonexistent.azuredatabricks.net")
 
         assert is_reachable is False
         assert "could not be resolved" in error
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "exception,expected_error_substring",
+        [
+            (httpx.TimeoutException("Timeout"), "timed out"),
+            (httpx.ConnectError("connection refused"), "refused"),
+            (httpx.ConnectError("name or service not known"), "could not be resolved"),
+        ],
+        ids=["timeout", "connection_refused", "dns_error_in_http"],
+    )
     @patch("dbrx_api.dependencies.socket.gethostbyname")
     @patch("dbrx_api.dependencies.httpx.AsyncClient")
-    async def test_workspace_timeout(self, mock_client_class, mock_dns):
-        """Test workspace connection timeout."""
+    async def test_workspace_connection_errors(self, mock_client_class, mock_dns, exception, expected_error_substring):
+        """Test various workspace connection error scenarios."""
         mock_dns.return_value = "1.2.3.4"
 
         mock_client = AsyncMock()
-        mock_client.head = AsyncMock(side_effect=httpx.TimeoutException("Timeout"))
+        mock_client.head = AsyncMock(side_effect=exception)
         mock_client.__aenter__ = AsyncMock(return_value=mock_client)
         mock_client.__aexit__ = AsyncMock(return_value=None)
         mock_client_class.return_value = mock_client
 
-        is_reachable, error = await check_workspace_reachable(
-            "https://adb-123.12.azuredatabricks.net"
-        )
+        is_reachable, error = await check_workspace_reachable("https://adb-123.12.azuredatabricks.net")
 
         assert is_reachable is False
-        assert "timed out" in error
-
-    @pytest.mark.asyncio
-    @patch("dbrx_api.dependencies.socket.gethostbyname")
-    @patch("dbrx_api.dependencies.httpx.AsyncClient")
-    async def test_workspace_connection_refused(self, mock_client_class, mock_dns):
-        """Test workspace connection refused."""
-        mock_dns.return_value = "1.2.3.4"
-
-        mock_client = AsyncMock()
-        mock_client.head = AsyncMock(
-            side_effect=httpx.ConnectError("connection refused")
-        )
-        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-        mock_client.__aexit__ = AsyncMock(return_value=None)
-        mock_client_class.return_value = mock_client
-
-        is_reachable, error = await check_workspace_reachable(
-            "https://adb-123.12.azuredatabricks.net"
-        )
-
-        assert is_reachable is False
-        assert "refused" in error
-
-    @pytest.mark.asyncio
-    @patch("dbrx_api.dependencies.socket.gethostbyname")
-    @patch("dbrx_api.dependencies.httpx.AsyncClient")
-    async def test_workspace_dns_error_in_http(self, mock_client_class, mock_dns):
-        """Test workspace DNS error during HTTP request."""
-        mock_dns.return_value = "1.2.3.4"
-
-        mock_client = AsyncMock()
-        mock_client.head = AsyncMock(
-            side_effect=httpx.ConnectError("name or service not known")
-        )
-        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-        mock_client.__aexit__ = AsyncMock(return_value=None)
-        mock_client_class.return_value = mock_client
-
-        is_reachable, error = await check_workspace_reachable(
-            "https://adb-123.12.azuredatabricks.net"
-        )
-
-        assert is_reachable is False
-        assert "could not be resolved" in error
+        assert expected_error_substring in error
 
 
 class TestGetWorkspaceUrl:
     """Tests for get_workspace_url dependency."""
 
     @pytest.mark.asyncio
-    async def test_missing_header(self):
-        """Test missing workspace URL header."""
+    @pytest.mark.parametrize(
+        "url,expected_status,expected_detail_substring",
+        [
+            ("", 400, "required"),
+            ("   ", 400, "required"),
+            ("http://adb-123.12.azuredatabricks.net", 400, "HTTPS"),
+            ("https://example.com", 400, "Invalid Databricks workspace URL"),
+        ],
+        ids=["empty", "whitespace", "http_not_https", "invalid_domain"],
+    )
+    async def test_invalid_urls(self, url: str, expected_status: int, expected_detail_substring: str):
+        """Test various invalid URL inputs."""
         from fastapi import HTTPException
 
         with pytest.raises(HTTPException) as exc_info:
-            await get_workspace_url("")
+            await get_workspace_url(url)
 
-        assert exc_info.value.status_code == 400
-        assert "required" in exc_info.value.detail
-
-    @pytest.mark.asyncio
-    async def test_http_url_rejected(self):
-        """Test HTTP URL is rejected."""
-        from fastapi import HTTPException
-
-        with pytest.raises(HTTPException) as exc_info:
-            await get_workspace_url("http://adb-123.12.azuredatabricks.net")
-
-        assert exc_info.value.status_code == 400
-        assert "HTTPS" in exc_info.value.detail
-
-    @pytest.mark.asyncio
-    async def test_invalid_domain_rejected(self):
-        """Test invalid domain is rejected."""
-        from fastapi import HTTPException
-
-        with pytest.raises(HTTPException) as exc_info:
-            await get_workspace_url("https://example.com")
-
-        assert exc_info.value.status_code == 400
-        assert "Invalid Databricks workspace URL" in exc_info.value.detail
+        assert exc_info.value.status_code == expected_status
+        assert expected_detail_substring in exc_info.value.detail
 
     @pytest.mark.asyncio
     @patch("dbrx_api.dependencies.check_workspace_reachable")
@@ -224,7 +170,6 @@ class TestGetSettings:
     def test_get_settings_from_request(self):
         """Test getting settings from request state."""
         mock_settings = MagicMock()
-
         mock_request = MagicMock()
         mock_request.app.state.settings = mock_settings
 
@@ -239,7 +184,6 @@ class TestGetTokenManager:
     def test_get_token_manager_from_request(self):
         """Test getting token manager from request state."""
         mock_manager = MagicMock()
-
         mock_request = MagicMock()
         mock_request.app.state.token_manager = mock_manager
 
@@ -252,19 +196,17 @@ class TestVerifyApimRequest:
     """Tests for verify_apim_request dependency."""
 
     @pytest.mark.asyncio
-    async def test_apim_header_present(self):
-        """Test returns True when APIM header is present."""
+    @pytest.mark.parametrize(
+        "header_value,expected",
+        [
+            ("some_value", True),
+            ("", True),  # Empty string is still "present"
+            (None, False),
+        ],
+        ids=["present", "empty_string", "absent"],
+    )
+    async def test_apim_header_detection(self, header_value, expected: bool):
+        """Test APIM header presence detection."""
         mock_request = MagicMock()
-
-        result = await verify_apim_request(mock_request, "some_value")
-
-        assert result is True
-
-    @pytest.mark.asyncio
-    async def test_apim_header_absent(self):
-        """Test returns False when APIM header is absent."""
-        mock_request = MagicMock()
-
-        result = await verify_apim_request(mock_request, None)
-
-        assert result is False
+        result = await verify_apim_request(mock_request, header_value)
+        assert result is expected

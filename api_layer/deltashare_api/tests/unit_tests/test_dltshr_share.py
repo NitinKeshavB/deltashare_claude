@@ -1,26 +1,19 @@
 """Unit tests for dltshr/share.py business logic."""
 
-from datetime import (
-    datetime,
-    timezone,
-)
-from unittest.mock import (
-    MagicMock,
-    patch,
-)
+from unittest.mock import MagicMock
+from unittest.mock import patch
 
+import pytest
 from databricks.sdk.service.sharing import ShareInfo
 
-from dbrx_api.dltshr.share import (
-    add_data_object_to_share,
-    add_recipients_to_share,
-    create_share,
-    delete_share,
-    get_shares,
-    list_shares_all,
-    remove_recipients_from_share,
-    revoke_data_object_from_share,
-)
+from dbrx_api.dltshr.share import add_data_object_to_share
+from dbrx_api.dltshr.share import add_recipients_to_share
+from dbrx_api.dltshr.share import create_share
+from dbrx_api.dltshr.share import delete_share
+from dbrx_api.dltshr.share import get_shares
+from dbrx_api.dltshr.share import list_shares_all
+from dbrx_api.dltshr.share import remove_recipients_from_share
+from dbrx_api.dltshr.share import revoke_data_object_from_share
 
 
 class TestListSharesAll:
@@ -144,108 +137,45 @@ class TestCreateShare:
         assert result.name == "new_share"
         mock_client.shares.create.assert_called_once()
 
+    @pytest.mark.parametrize(
+        "error_message,expected_substring",
+        [
+            ("Share already exists", "already exists"),
+            ("AlreadyExists: share exists", "already exists"),
+            ("PERMISSION_DENIED", "Permission denied"),
+            ("PermissionDenied: no access", "Permission denied"),
+            ("INVALID_PARAMETER_VALUE: invalid name", "Invalid parameter"),
+            ("RESOURCE_DOES_NOT_EXIST", "Storage root"),
+            ("INVALID_STATE cannot proceed", "INVALID_STATE"),
+        ],
+        ids=[
+            "already_exists",
+            "already_exists_alt",
+            "permission_denied",
+            "permission_denied_alt",
+            "invalid_parameter",
+            "storage_not_found",
+            "invalid_state",
+        ],
+    )
     @patch("dbrx_api.dltshr.share.WorkspaceClient")
     @patch("dbrx_api.dltshr.share.get_auth_token")
-    def test_create_share_already_exists(self, mock_auth, mock_client_class):
-        """Test share creation when share already exists."""
+    def test_create_share_errors(self, mock_auth, mock_client_class, error_message: str, expected_substring: str):
+        """Test share creation error handling for various error scenarios."""
         mock_auth.return_value = ("test_token", 3600)
 
         mock_client = MagicMock()
         mock_client_class.return_value = mock_client
-        mock_client.shares.create.side_effect = Exception("Share already exists")
+        mock_client.shares.create.side_effect = Exception(error_message)
 
         result = create_share(
             dltshr_workspace_url="https://test.azuredatabricks.net",
-            share_name="existing_share",
+            share_name="test_share",
             description="Test description",
         )
 
         assert isinstance(result, str)
-        assert "already exists" in result
-
-    @patch("dbrx_api.dltshr.share.WorkspaceClient")
-    @patch("dbrx_api.dltshr.share.get_auth_token")
-    def test_create_share_permission_denied(self, mock_auth, mock_client_class):
-        """Test share creation with permission denied."""
-        mock_auth.return_value = ("test_token", 3600)
-
-        mock_client = MagicMock()
-        mock_client_class.return_value = mock_client
-        mock_client.shares.create.side_effect = Exception("PERMISSION_DENIED")
-
-        result = create_share(
-            dltshr_workspace_url="https://test.azuredatabricks.net",
-            share_name="new_share",
-            description="Test description",
-        )
-
-        assert isinstance(result, str)
-        assert "Permission denied" in result
-
-    @patch("dbrx_api.dltshr.share.WorkspaceClient")
-    @patch("dbrx_api.dltshr.share.get_auth_token")
-    def test_create_share_invalid_parameter(self, mock_auth, mock_client_class):
-        """Test share creation with invalid parameter."""
-        mock_auth.return_value = ("test_token", 3600)
-
-        mock_client = MagicMock()
-        mock_client_class.return_value = mock_client
-        mock_client.shares.create.side_effect = Exception("INVALID_PARAMETER_VALUE: invalid name")
-
-        result = create_share(
-            dltshr_workspace_url="https://test.azuredatabricks.net",
-            share_name="invalid share",
-            description="Test description",
-        )
-
-        assert isinstance(result, str)
-        assert "Invalid parameter" in result
-
-    @patch("dbrx_api.dltshr.share.WorkspaceClient")
-    @patch("dbrx_api.dltshr.share.get_auth_token")
-    def test_create_share_storage_not_found(self, mock_auth, mock_client_class):
-        """Test share creation with storage root not found."""
-        mock_auth.return_value = ("test_token", 3600)
-
-        mock_client = MagicMock()
-        mock_client_class.return_value = mock_client
-        mock_client.shares.create.side_effect = Exception("RESOURCE_DOES_NOT_EXIST")
-
-        result = create_share(
-            dltshr_workspace_url="https://test.azuredatabricks.net",
-            share_name="new_share",
-            description="Test description",
-            storage_root="s3://nonexistent/",
-        )
-
-        assert isinstance(result, str)
-        assert "Storage root" in result
-
-    @patch("dbrx_api.dltshr.share.WorkspaceClient")
-    @patch("dbrx_api.dltshr.share.get_auth_token")
-    def test_create_share_invalid_state(self, mock_auth, mock_client_class):
-        """Test share creation with invalid state.
-
-        Note: The error handling checks for INVALID_STATE but also catches
-        'invalid' in lowered string first, so we verify the path is reachable
-        via the generic invalid parameter handler for INVALID_STATE messages.
-        """
-        mock_auth.return_value = ("test_token", 3600)
-
-        mock_client = MagicMock()
-        mock_client_class.return_value = mock_client
-        # INVALID_STATE contains 'invalid' so it matches the "invalid" check first
-        mock_client.shares.create.side_effect = Exception("INVALID_STATE cannot proceed")
-
-        result = create_share(
-            dltshr_workspace_url="https://test.azuredatabricks.net",
-            share_name="new_share",
-            description="Test description",
-        )
-
-        assert isinstance(result, str)
-        # The error contains "INVALID_STATE" which matches the "invalid" check first
-        assert "INVALID_STATE" in result
+        assert expected_substring in result
 
 
 class TestDeleteShare:

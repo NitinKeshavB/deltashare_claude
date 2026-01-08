@@ -7,7 +7,7 @@ asyncpg==0.31.0
 azure-core==1.37.0
 azure-identity==1.25.1
 azure-keyvault-secrets==4.10.0
-azure-storage-blob==12.27.1
+azure-storage-blob==12.28.0
 black==25.12.0
 build==1.3.0
 certifi==2026.1.4
@@ -19,7 +19,7 @@ colorama==0.4.6
 coverage==7.13.1
 cryptography==46.0.3
 databricks-sdk==0.77.0
--e git+https://github.com/JLLT-Apps/JLLT-EDP-DeltaShare.git@1953572eb0c079ef3744e36311d23534a303afa7#egg=deltashare_api&subdirectory=deltashare_api
+-e git+https://github.com/JLLT-Apps/JLLT-EDP-DeltaShare.git@b40f3904006a42ca231a954e6ddcc21716a1e858#egg=deltashare_api&subdirectory=api_layer/deltashare_api
 dill==0.4.0
 distlib==0.4.0
 docutils==0.22.4
@@ -95,9 +95,9 @@ snowballstemmer==3.0.1
 starlette==0.50.0
 tomlkit==0.13.3
 twine==6.2.0
-types-requests==2.32.4.20250913
+types-requests==2.32.4.20260107
 typing-inspection==0.4.2
 typing_extensions==4.15.0
-urllib3==2.6.2
+urllib3==2.6.3
 uvicorn==0.40.0
-virtualenv==20.35.4
+virtualenv==20.36.0

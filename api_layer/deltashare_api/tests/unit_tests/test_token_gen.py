@@ -2,23 +2,17 @@
 
 import json
 import os
-from datetime import (
-    datetime,
-    timedelta,
-    timezone,
-)
-from unittest.mock import (
-    MagicMock,
-    patch,
-)
+from datetime import datetime
+from datetime import timedelta
+from datetime import timezone
+from unittest.mock import MagicMock
+from unittest.mock import patch
 
 import pytest
 import requests
 
-from dbrx_api.dbrx_auth.token_gen import (
-    CustomError,
-    get_auth_token,
-)
+from dbrx_api.dbrx_auth.token_gen import CustomError
+from dbrx_api.dbrx_auth.token_gen import get_auth_token
 
 
 class TestGetAuthToken:
