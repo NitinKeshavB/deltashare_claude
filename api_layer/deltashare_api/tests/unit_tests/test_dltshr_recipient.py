@@ -1,32 +1,22 @@
 """Unit tests for dltshr/recipient.py business logic."""
 
-from datetime import (
-    datetime,
-    timezone,
-)
-from unittest.mock import (
-    MagicMock,
-    patch,
-)
+from unittest.mock import MagicMock
+from unittest.mock import patch
 
-from databricks.sdk.service.sharing import (
-    AuthenticationType,
-    IpAccessList,
-    RecipientInfo,
-)
+from databricks.sdk.service.sharing import AuthenticationType
+from databricks.sdk.service.sharing import IpAccessList
+from databricks.sdk.service.sharing import RecipientInfo
 
-from dbrx_api.dltshr.recipient import (
-    add_recipient_ip,
-    create_recipient_d2d,
-    create_recipient_d2o,
-    delete_recipient,
-    get_recipients,
-    list_recipients,
-    revoke_recipient_ip,
-    rotate_recipient_token,
-    update_recipient_description,
-    update_recipient_expiration_time,
-)
+from dbrx_api.dltshr.recipient import add_recipient_ip
+from dbrx_api.dltshr.recipient import create_recipient_d2d
+from dbrx_api.dltshr.recipient import create_recipient_d2o
+from dbrx_api.dltshr.recipient import delete_recipient
+from dbrx_api.dltshr.recipient import get_recipients
+from dbrx_api.dltshr.recipient import list_recipients
+from dbrx_api.dltshr.recipient import revoke_recipient_ip
+from dbrx_api.dltshr.recipient import rotate_recipient_token
+from dbrx_api.dltshr.recipient import update_recipient_description
+from dbrx_api.dltshr.recipient import update_recipient_expiration_time
 
 
 class TestListRecipients:
@@ -254,9 +244,7 @@ class TestRotateRecipientToken:
 
         mock_client = MagicMock()
         mock_client_class.return_value = mock_client
-        mock_client.recipients.rotate_token.side_effect = Exception(
-            "Cannot extend the token expiration time"
-        )
+        mock_client.recipients.rotate_token.side_effect = Exception("Cannot extend the token expiration time")
 
         result = rotate_recipient_token(
             recipient_name="test_recipient",
@@ -293,9 +281,7 @@ class TestRotateRecipientToken:
 
         mock_client = MagicMock()
         mock_client_class.return_value = mock_client
-        mock_client.recipients.rotate_token.side_effect = Exception(
-            "User is not an owner of Recipient"
-        )
+        mock_client.recipients.rotate_token.side_effect = Exception("User is not an owner of Recipient")
 
         result = rotate_recipient_token(
             recipient_name="test_recipient",
@@ -312,9 +298,7 @@ class TestRotateRecipientToken:
 
         mock_client = MagicMock()
         mock_client_class.return_value = mock_client
-        mock_client.recipients.rotate_token.side_effect = Exception(
-            "non-TOKEN authentication type"
-        )
+        mock_client.recipients.rotate_token.side_effect = Exception("non-TOKEN authentication type")
 
         result = rotate_recipient_token(
             recipient_name="test_recipient",
@@ -389,9 +373,7 @@ class TestRevokeRecipientIP:
 
         # Mock recipient with IPs to revoke
         mock_recipient = MagicMock(spec=RecipientInfo)
-        mock_recipient.ip_access_list = IpAccessList(
-            allowed_ip_addresses=["192.168.1.100", "10.0.0.1"]
-        )
+        mock_recipient.ip_access_list = IpAccessList(allowed_ip_addresses=["192.168.1.100", "10.0.0.1"])
         mock_client.recipients.get.return_value = mock_recipient
 
         mock_updated = MagicMock(spec=RecipientInfo)

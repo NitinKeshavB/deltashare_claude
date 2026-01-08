@@ -1,21 +1,22 @@
 """Unit tests for errors.py error handlers."""
 
-from unittest.mock import (
-    AsyncMock,
-    MagicMock,
-    patch,
-)
+import json
+from unittest.mock import MagicMock
+from unittest.mock import patch
 
 import pydantic
 import pytest
+from databricks.sdk.errors import BadRequest
+from databricks.sdk.errors import DatabricksError
+from databricks.sdk.errors import NotFound
+from databricks.sdk.errors import PermissionDenied
+from databricks.sdk.errors import Unauthenticated
 from fastapi import Request
 
-from dbrx_api.errors import (
-    handle_broad_exceptions,
-    handle_databricks_connection_error,
-    handle_databricks_errors,
-    handle_pydantic_validation_errors,
-)
+from dbrx_api.errors import handle_broad_exceptions
+from dbrx_api.errors import handle_databricks_connection_error
+from dbrx_api.errors import handle_databricks_errors
+from dbrx_api.errors import handle_pydantic_validation_errors
 
 
 class TestHandleBroadExceptions:
@@ -60,7 +61,6 @@ class TestHandlePydanticValidationErrors:
         """Test handling pydantic validation errors."""
         mock_request = MagicMock(spec=Request)
 
-        # Create a real pydantic validation error
         class TestModel(pydantic.BaseModel):
             name: str
             value: int
@@ -70,7 +70,6 @@ class TestHandlePydanticValidationErrors:
         except pydantic.ValidationError as exc:
             result = await handle_pydantic_validation_errors(mock_request, exc)
 
-            # HTTP 422 Unprocessable Content
             assert result.status_code == 422
             mock_log.assert_called_once()
 
@@ -79,147 +78,60 @@ class TestHandleDatabricksErrors:
     """Tests for handle_databricks_errors handler."""
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "exception_class,message,expected_status",
+        [
+            (Unauthenticated, "Auth failed", 401),
+            (PermissionDenied, "Access denied", 403),
+            (NotFound, "Resource not found", 404),
+            (BadRequest, "Invalid request", 400),
+            (DatabricksError, "Generic error", 502),
+        ],
+        ids=["unauthenticated", "permission_denied", "not_found", "bad_request", "generic_error"],
+    )
     @patch("dbrx_api.errors.log_response_info")
-    async def test_unauthenticated_error(self, mock_log):
-        """Test handling Unauthenticated error."""
-        from databricks.sdk.errors import Unauthenticated
-
+    async def test_databricks_error_mapping(self, mock_log, exception_class, message: str, expected_status: int):
+        """Test Databricks errors are mapped to correct HTTP status codes."""
         mock_request = MagicMock(spec=Request)
         mock_request.url.path = "/test"
 
-        exc = Unauthenticated("Auth failed")
+        exc = exception_class(message)
         result = await handle_databricks_errors(mock_request, exc)
 
-        assert result.status_code == 401
-        mock_log.assert_called_once()
-
-    @pytest.mark.asyncio
-    @patch("dbrx_api.errors.log_response_info")
-    async def test_permission_denied_error(self, mock_log):
-        """Test handling PermissionDenied error."""
-        from databricks.sdk.errors import PermissionDenied
-
-        mock_request = MagicMock(spec=Request)
-        mock_request.url.path = "/test"
-
-        exc = PermissionDenied("Access denied")
-        result = await handle_databricks_errors(mock_request, exc)
-
-        assert result.status_code == 403
-        mock_log.assert_called_once()
-
-    @pytest.mark.asyncio
-    @patch("dbrx_api.errors.log_response_info")
-    async def test_not_found_error(self, mock_log):
-        """Test handling NotFound error."""
-        from databricks.sdk.errors import NotFound
-
-        mock_request = MagicMock(spec=Request)
-        mock_request.url.path = "/test"
-
-        exc = NotFound("Resource not found")
-        result = await handle_databricks_errors(mock_request, exc)
-
-        assert result.status_code == 404
-        mock_log.assert_called_once()
-
-    @pytest.mark.asyncio
-    @patch("dbrx_api.errors.log_response_info")
-    async def test_bad_request_error(self, mock_log):
-        """Test handling BadRequest error."""
-        from databricks.sdk.errors import BadRequest
-
-        mock_request = MagicMock(spec=Request)
-        mock_request.url.path = "/test"
-
-        exc = BadRequest("Invalid request")
-        result = await handle_databricks_errors(mock_request, exc)
-
-        assert result.status_code == 400
-        mock_log.assert_called_once()
-
-    @pytest.mark.asyncio
-    @patch("dbrx_api.errors.log_response_info")
-    async def test_generic_databricks_error(self, mock_log):
-        """Test handling generic DatabricksError."""
-        from databricks.sdk.errors import DatabricksError
-
-        mock_request = MagicMock(spec=Request)
-        mock_request.url.path = "/test"
-
-        exc = DatabricksError("Generic error")
-        result = await handle_databricks_errors(mock_request, exc)
-
-        assert result.status_code == 502
+        assert result.status_code == expected_status
         mock_log.assert_called_once()
 
 
 class TestHandleDatabricksConnectionError:
     """Tests for handle_databricks_connection_error function."""
 
-    def test_timeout_error(self):
-        """Test handling timeout error."""
-        error = Exception("Connection timeout")
+    @pytest.mark.parametrize(
+        "error_message,expected_detail_substring",
+        [
+            ("Connection timeout", "timed out"),
+            ("name or service not known", "resolve"),
+            ("nodename nor servname provided", "resolve"),
+            ("connection refused", "refused"),
+            ("SSL certificate verify failed", "SSL"),
+            ("certificate error", "SSL"),
+            ("Some other error", "Unable to connect"),
+        ],
+        ids=[
+            "timeout",
+            "dns_name_not_known",
+            "dns_nodename",
+            "connection_refused",
+            "ssl_verify_failed",
+            "certificate_error",
+            "generic_error",
+        ],
+    )
+    def test_connection_error_messages(self, error_message: str, expected_detail_substring: str):
+        """Test various connection error messages produce correct responses."""
+        error = Exception(error_message)
         result = handle_databricks_connection_error(error)
 
         assert result.status_code == 503
-        # Check content contains timeout message
-        import json
-
         content = json.loads(result.body)
-        assert "timed out" in content["detail"]
-
-    def test_dns_error_name_not_known(self):
-        """Test handling DNS resolution error."""
-        error = Exception("name or service not known")
-        result = handle_databricks_connection_error(error)
-
-        assert result.status_code == 503
-        import json
-
-        content = json.loads(result.body)
-        assert "resolve" in content["detail"]
-
-    def test_dns_error_nodename(self):
-        """Test handling DNS error with nodename."""
-        error = Exception("nodename nor servname provided")
-        result = handle_databricks_connection_error(error)
-
-        assert result.status_code == 503
-        import json
-
-        content = json.loads(result.body)
-        assert "resolve" in content["detail"]
-
-    def test_connection_refused(self):
-        """Test handling connection refused error."""
-        error = Exception("connection refused")
-        result = handle_databricks_connection_error(error)
-
-        assert result.status_code == 503
-        import json
-
-        content = json.loads(result.body)
-        assert "refused" in content["detail"]
-
-    def test_ssl_error(self):
-        """Test handling SSL error."""
-        error = Exception("SSL certificate verify failed")
-        result = handle_databricks_connection_error(error)
-
-        assert result.status_code == 503
-        import json
-
-        content = json.loads(result.body)
-        assert "SSL" in content["detail"]
-
-    def test_generic_error(self):
-        """Test handling generic connection error."""
-        error = Exception("Some other error")
-        result = handle_databricks_connection_error(error)
-
-        assert result.status_code == 503
-        import json
-
-        content = json.loads(result.body)
-        assert "Unable to connect" in content["detail"]
+        assert expected_detail_substring in content["detail"]
+        assert content["error_type"] == "ConnectionError"

@@ -1,14 +1,9 @@
 """Unit tests for dbrx_auth/token_manager.py."""
 
-from datetime import (
-    datetime,
-    timedelta,
-    timezone,
-)
-from unittest.mock import (
-    MagicMock,
-    patch,
-)
+from datetime import datetime
+from datetime import timedelta
+from datetime import timezone
+from unittest.mock import patch
 
 import pytest
 
@@ -173,57 +168,32 @@ class TestTokenManagerProperties:
 class TestTokenManagerIsTokenValid:
     """Tests for TokenManager.is_token_valid method."""
 
-    def test_is_token_valid_no_token(self):
-        """Test token validity when no token exists."""
-        manager = TokenManager(
-            client_id="test_client",
-            client_secret="test_secret",
-            account_id="test_account",
-        )
-
-        assert manager.is_token_valid() is False
-
-    def test_is_token_valid_expired(self):
-        """Test token validity when token is expired."""
-        expiry = datetime.now(timezone.utc) - timedelta(minutes=1)
-
-        manager = TokenManager(
-            client_id="test_client",
-            client_secret="test_secret",
-            account_id="test_account",
-            cached_token="old_token",
-            cached_expiry=expiry.isoformat(),
-        )
-
-        assert manager.is_token_valid() is False
-
-    def test_is_token_valid_expiring_soon(self):
-        """Test token validity when token expires soon."""
-        expiry = datetime.now(timezone.utc) + timedelta(minutes=2)
+    @pytest.mark.parametrize(
+        "token,expiry_delta,expected",
+        [
+            (None, None, False),  # No token
+            ("old_token", timedelta(minutes=-1), False),  # Expired
+            ("expiring_token", timedelta(minutes=2), False),  # Expires soon (<5 min)
+            ("valid_token", timedelta(hours=1), True),  # Valid
+            ("valid_token", timedelta(minutes=10), True),  # Valid (>5 min)
+        ],
+        ids=["no_token", "expired", "expiring_soon", "valid_1h", "valid_10min"],
+    )
+    def test_is_token_valid(self, token, expiry_delta, expected: bool):
+        """Test token validity for various scenarios."""
+        expiry = None
+        if expiry_delta is not None:
+            expiry = (datetime.now(timezone.utc) + expiry_delta).isoformat()
 
         manager = TokenManager(
             client_id="test_client",
             client_secret="test_secret",
             account_id="test_account",
-            cached_token="expiring_token",
-            cached_expiry=expiry.isoformat(),
+            cached_token=token,
+            cached_expiry=expiry,
         )
 
-        assert manager.is_token_valid() is False
-
-    def test_is_token_valid_good_token(self):
-        """Test token validity when token is valid."""
-        expiry = datetime.now(timezone.utc) + timedelta(hours=1)
-
-        manager = TokenManager(
-            client_id="test_client",
-            client_secret="test_secret",
-            account_id="test_account",
-            cached_token="valid_token",
-            cached_expiry=expiry.isoformat(),
-        )
-
-        assert manager.is_token_valid() is True
+        assert manager.is_token_valid() is expected
 
 
 class TestTokenManagerInvalidate:
