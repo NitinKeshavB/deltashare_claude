@@ -488,6 +488,9 @@ def delete_recipient(
         if "User is not an owner of Recipient" in error_msg:
             print(f"✗ Permission denied to delete recipient: {recipient_name}")
             return "User is not an owner of Recipient"
+        if "Unauthorized access" in error_msg:
+            print(f"✗ Permission denied to delete recipient: {recipient_name}")
+            return "User is not an owner of Recipient"
         else:
             print(f"✗ Unexpected error deleting recipient: {ex}")
             raise
