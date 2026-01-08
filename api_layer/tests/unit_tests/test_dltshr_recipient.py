@@ -6,7 +6,6 @@ from unittest.mock import patch
 from databricks.sdk.service.sharing import AuthenticationType
 from databricks.sdk.service.sharing import IpAccessList
 from databricks.sdk.service.sharing import RecipientInfo
-
 from dbrx_api.dltshr.recipient import add_recipient_ip
 from dbrx_api.dltshr.recipient import create_recipient_d2d
 from dbrx_api.dltshr.recipient import create_recipient_d2o

@@ -3,6 +3,11 @@
 # You can also run multiple in sequence, e.g. `make clean lint test serve-coverage-report`
 #
 # See run.sh for more in-depth comments on what each target does.
+#
+# Note: pyproject.toml is in the root directory (../pyproject.toml)
+#       Run make commands from this directory (api_layer/)
+
+.PHONY: build run-dev clean help install lint lint-ci publish-prod publish-test release-prod release-test serve-coverage-report test-ci test-quick test test-wheel-locally
 
 build:
 	bash run.sh build
