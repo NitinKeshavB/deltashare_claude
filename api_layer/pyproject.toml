@@ -3,7 +3,7 @@
 ############################
 
 [project]
-name = "deltashare_api"
+name = "api_layer"
 description = "This is a Python client library for the DeltaShare API."
 authors = [{ name = "NitinKeshav", email = "nitinkeshav.bolla@jll.com" }]
 readme = "README.md"
@@ -42,7 +42,7 @@ azure = [
     "asyncpg",
 ]
 test = [
-    "deltashare_api[dbrx]",
+    "api_layer[dbrx]",
     "pytest",
     "pytest-cov",
     "httpx",
@@ -67,7 +67,7 @@ static-code-qa = [
 # - automatically apply formatting
 # - show enhanced autocompletion for stubs libraries
 # See .vscode/settings.json to see how VS Code is configured to use these tools
-dev = ["deltashare_api[azure,dbrx,api,test,release,static-code-qa]"]
+dev = ["api_layer[azure,dbrx,api,test,release,static-code-qa]"]
 
 [build-system]
 # Minimum requirements for the build system to execute.
