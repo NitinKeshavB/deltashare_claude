@@ -177,10 +177,3 @@ dist
 
 # Test artifacts from mocking
 *MagicMock*
-.vscode
-.coverage
-../../.claude
-../../.cursor
-../../.vscode
-../../htmlcov
-../../.coverage

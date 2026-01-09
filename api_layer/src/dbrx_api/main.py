@@ -1,3 +1,5 @@
+import os
+from pathlib import Path
 from textwrap import dedent
 from typing import Any
 
@@ -8,55 +10,58 @@ from dbrx_api.errors import handle_broad_exceptions
 from dbrx_api.errors import handle_databricks_errors
 from dbrx_api.errors import handle_pydantic_validation_errors
 from dbrx_api.monitoring.logger import configure_logger
+from dbrx_api.monitoring.request_context import RequestContextMiddleware
+from dbrx_api.routes_health import ROUTER_HEALTH
+from dbrx_api.routes_recipient import ROUTER_RECIPIENT
+from dbrx_api.routes_share import ROUTER_SHARE
+from dbrx_api.settings import Settings
 from fastapi import FastAPI
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import HTMLResponse
 from fastapi.routing import APIRoute
 from loguru import logger
 
-# Import Key Vault loader (may not be available if azure extras not installed)
-try:
-    from dbrx_api.keyvault import load_secrets_from_keyvault
 
-    KEYVAULT_AVAILABLE = True
-except ImportError:
-    KEYVAULT_AVAILABLE = False
-
-    def load_secrets_from_keyvault() -> bool:
-        """Fallback if Key Vault module not installed."""
-        return False
-
-
-from dbrx_api.monitoring.request_context import RequestContextMiddleware
-from dbrx_api.routes_health import ROUTER_HEALTH
-from dbrx_api.routes_recipient import ROUTER_RECIPIENT
-from dbrx_api.routes_share import ROUTER_SHARE
-from dbrx_api.settings import Settings
+def _detect_environment() -> str:
+    """Detect if running in Azure Web App or locally."""
+    # Azure Web App sets WEBSITE_INSTANCE_ID
+    if os.getenv("WEBSITE_INSTANCE_ID"):
+        return "azure-web-app"
+    # Check if .env file exists (local development)
+    elif Path(".env").exists():
+        return "local-env-file"
+    else:
+        return "local-env-vars"
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
-    """Create a FastAPI application."""
-    # Load secrets from Azure Key Vault if AZURE_KEYVAULT_URL is set
-    # This must happen BEFORE Settings() is initialized so that
-    # environment variables are available for pydantic-settings
-    if KEYVAULT_AVAILABLE:
-        logger.info("Key Vault module is available, attempting to load secrets")
-        try:
-            secrets_loaded = load_secrets_from_keyvault()
-            if secrets_loaded:
-                logger.info("Successfully loaded secrets from Azure Key Vault")
-            else:
-                logger.info("Key Vault loading skipped (no AZURE_KEYVAULT_URL set)")
-        except Exception as e:
-            # Log error but don't crash - fall back to environment variables
-            logger.warning(f"Key Vault loading failed, falling back to environment variables: {e.__class__.__name__}")
-            logger.debug(f"Key Vault error details: {e}")
-    else:
-        logger.info("Key Vault module not available - using environment variables directly")
+    """Create a FastAPI application.
 
+    Configuration is loaded directly from environment variables via pydantic-settings.
+    - Azure Web App: Set variables as App Settings (Configuration > Application settings)
+    - Local development: Use a .env file in the api_layer directory
+    """
+    # Detect environment
+    environment = _detect_environment()
+
+    # Initialize settings from environment variables
+    # pydantic-settings automatically reads from:
+    # 1. Environment variables (Azure Web App App Settings) - highest priority
+    # 2. .env file (local development) - if env var not set
+    # 3. Default values - lowest priority
     settings = settings or Settings()
 
-    # Reconfigure logger with Azure/PostgreSQL logging if enabled in settings
+    logger.info(
+        "Configuration loaded successfully",
+        environment=environment,
+        config_source="Azure App Settings" if environment == "azure-web-app" else ".env file",
+        client_id_set=bool(settings.client_id),
+        account_id_set=bool(settings.account_id),
+        blob_logging=settings.enable_blob_logging,
+        postgresql_logging=settings.enable_postgresql_logging,
+    )
+
+    # Configure logger with Azure/PostgreSQL logging if enabled in settings
     configure_logger(
         enable_blob_logging=settings.enable_blob_logging,
         azure_storage_url=settings.azure_storage_account_url,

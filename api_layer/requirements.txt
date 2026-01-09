@@ -1,7 +1,7 @@
 # ===========================================
 # DeltaShare API - Production Requirements
 # ===========================================
-# Generated for Azure Web App deployment
+# For Azure Web App deployment
 # Python 3.12+
 
 # --- Core FastAPI Framework ---
@@ -18,9 +18,8 @@ annotated-types>=0.7.0,<1.0.0
 # --- Databricks SDK ---
 databricks-sdk>=0.35.0,<1.0.0
 
-# --- Azure Services ---
+# --- Azure Services (for blob logging) ---
 azure-identity>=1.18.0,<2.0.0
-azure-keyvault-secrets>=4.8.0,<5.0.0
 azure-storage-blob>=12.22.0,<13.0.0
 azure-core>=1.31.0,<2.0.0
 
@@ -38,9 +37,6 @@ loguru>=0.7.2,<1.0.0
 python-dotenv>=1.0.0,<2.0.0
 typing_extensions>=4.12.0,<5.0.0
 
-# --- Production WSGI Server ---
-gunicorn>=22.0.0,<24.0.0
-
 # --- Authentication & Security ---
 PyJWT>=2.9.0,<3.0.0
 cryptography>=43.0.0,<45.0.0
@@ -50,7 +46,8 @@ msal-extensions>=1.2.0,<2.0.0
 # --- Google Auth (required by databricks-sdk) ---
 google-auth>=2.35.0,<3.0.0
 
-# --- Supporting Packages ---
+# --- Transitive Dependencies ---
+# These are pulled in by the above packages but pinned for stability
 anyio>=4.6.0,<5.0.0
 certifi>=2024.8.0
 cffi>=1.17.0,<2.0.0
