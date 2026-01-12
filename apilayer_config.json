@@ -36,6 +36,7 @@
         "runtimeVersion": "3.12",
         "os": "Linux",
         "type": "webapp",
+        "startupCommand": "/home/site/wwwroot/startup.sh",
         "aspAutoscaleSettings": {
             "min_capacity": "$(apiLayer.min_capacity)",
             "max_capacity": "$(apiLayer.max_capacity)",
