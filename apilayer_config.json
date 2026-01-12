@@ -36,7 +36,7 @@
         "runtimeVersion": "3.12",
         "os": "Linux",
         "type": "webapp",
-        "startupCommand": "/home/site/wwwroot/startup.sh",
+        "startupCommand": "uvicorn app:app --host 0.0.0.0 --port 8000 --workers 2",
         "aspAutoscaleSettings": {
             "min_capacity": "$(apiLayer.min_capacity)",
             "max_capacity": "$(apiLayer.max_capacity)",
