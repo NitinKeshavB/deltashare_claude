@@ -1,11 +1,12 @@
 """Error handling for FastAPI application and Databricks SDK exceptions."""
 
 import pydantic
-from dbrx_api.monitoring.logger import log_response_info
 from fastapi import Request
 from fastapi import status
 from fastapi.responses import JSONResponse
 from loguru import logger
+
+from dbrx_api.monitoring.logger import log_response_info
 
 # Import Databricks SDK exceptions with fallback for when SDK is not available
 try:

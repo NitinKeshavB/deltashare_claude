@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import pytest
 from databricks.sdk.service.sharing import ShareInfo
+
 from dbrx_api.dltshr.share import add_data_object_to_share
 from dbrx_api.dltshr.share import add_recipients_to_share
 from dbrx_api.dltshr.share import create_share

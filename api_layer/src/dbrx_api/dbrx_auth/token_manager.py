@@ -6,8 +6,9 @@ from datetime import timezone
 from typing import Optional
 from typing import Tuple
 
-from dbrx_api.dbrx_auth.token_gen import get_auth_token
 from loguru import logger
+
+from dbrx_api.dbrx_auth.token_gen import get_auth_token
 
 
 class TokenManager:

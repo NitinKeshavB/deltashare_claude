@@ -6,6 +6,7 @@ from datetime import timezone
 from unittest.mock import patch
 
 import pytest
+
 from dbrx_api.dbrx_auth.token_manager import TokenManager
 
 
