@@ -4,6 +4,12 @@ from textwrap import dedent
 from typing import Any
 
 import pydantic
+from fastapi import FastAPI
+from fastapi.openapi.utils import get_openapi
+from fastapi.responses import HTMLResponse
+from fastapi.routing import APIRoute
+from loguru import logger
+
 from dbrx_api.errors import DATABRICKS_SDK_AVAILABLE
 from dbrx_api.errors import DatabricksError
 from dbrx_api.errors import handle_broad_exceptions
@@ -15,11 +21,6 @@ from dbrx_api.routes_health import ROUTER_HEALTH
 from dbrx_api.routes_recipient import ROUTER_RECIPIENT
 from dbrx_api.routes_share import ROUTER_SHARE
 from dbrx_api.settings import Settings
-from fastapi import FastAPI
-from fastapi.openapi.utils import get_openapi
-from fastapi.responses import HTMLResponse
-from fastapi.routing import APIRoute
-from loguru import logger
 
 
 def _detect_environment() -> str:

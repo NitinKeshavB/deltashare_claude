@@ -7,13 +7,14 @@ from typing import Tuple
 from urllib.parse import urlparse
 
 import httpx
-from dbrx_api.dbrx_auth.token_manager import TokenManager
-from dbrx_api.settings import Settings
 from fastapi import Header
 from fastapi import HTTPException
 from fastapi import Request
 from fastapi import status
 from loguru import logger
+
+from dbrx_api.dbrx_auth.token_manager import TokenManager
+from dbrx_api.settings import Settings
 
 # Valid Databricks workspace URL patterns for different cloud providers
 # Azure format: https://adb-<workspace-id>.<region-id>.azuredatabricks.net
