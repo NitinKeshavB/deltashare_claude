@@ -10,6 +10,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.routing import APIRoute
 from loguru import logger
 
+from dbrx_api.dbrx_auth.token_manager import TokenManager
 from dbrx_api.errors import DATABRICKS_SDK_AVAILABLE
 from dbrx_api.errors import DatabricksError
 from dbrx_api.errors import handle_broad_exceptions
@@ -106,6 +107,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         },
     )
     app.state.settings = settings
+
+    # Initialize TokenManager for in-memory token caching (thread-safe)
+    # This eliminates the need for environment variable caching
+    app.state.token_manager = TokenManager(
+        client_id=settings.client_id,
+        client_secret=settings.client_secret,
+        account_id=settings.account_id,
+    )
+    logger.info("TokenManager initialized for in-memory token caching")
 
     # Custom Swagger UI with smaller example text
     @app.get("/", include_in_schema=False)
