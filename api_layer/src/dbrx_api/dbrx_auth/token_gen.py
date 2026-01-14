@@ -113,7 +113,7 @@ def get_auth_token(exec_time_utc: datetime) -> Tuple[str, datetime]:
     """
     try:
         # Check if cached token exists and is still valid
-        cached_token = os.environ.get("DATABRICKS_TOKEN")
+        cached_token = os.environ.get("DBRX_TOKEN")
         cached_expiry = os.environ.get("TOKEN_EXPIRES_AT_UTC")
 
         if cached_token and cached_expiry:
@@ -186,11 +186,11 @@ def get_auth_token(exec_time_utc: datetime) -> Tuple[str, datetime]:
         expires_at_utc = created_at_utc + timedelta(seconds=token_expiry)
 
         # Store token in environment variables (as string for persistence)
-        os.environ["DATABRICKS_TOKEN"] = access_token
+        os.environ["DBRX_TOKEN"] = access_token
         os.environ["TOKEN_EXPIRES_AT_UTC"] = expires_at_utc.isoformat()
 
         # Persist to .env file for cross-process caching
-        _update_env_file("DATABRICKS_TOKEN", access_token)
+        _update_env_file("DBRX_TOKEN", access_token)
         _update_env_file("TOKEN_EXPIRES_AT_UTC", expires_at_utc.isoformat())
 
         return access_token, expires_at_utc

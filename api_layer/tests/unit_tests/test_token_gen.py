@@ -21,7 +21,7 @@ class TestGetAuthToken:
     @patch.dict(
         os.environ,
         {
-            "DATABRICKS_TOKEN": "cached_token",
+            "DBRX_TOKEN": "cached_token",
             "TOKEN_EXPIRES_AT_UTC": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
         },
     )
@@ -37,7 +37,7 @@ class TestGetAuthToken:
     @patch.dict(
         os.environ,
         {
-            "DATABRICKS_TOKEN": "cached_token",
+            "DBRX_TOKEN": "cached_token",
             "TOKEN_EXPIRES_AT_UTC": (datetime.now(timezone.utc) + timedelta(minutes=2)).isoformat(),
         },
     )
@@ -81,7 +81,7 @@ class TestGetAuthToken:
                 "CLIENT_ID": "test_client",
                 "CLIENT_SECRET": "test_secret",
                 "ACCOUNT_ID": "test_account",
-                "DATABRICKS_TOKEN": "",
+                "DBRX_TOKEN": "",
                 "TOKEN_EXPIRES_AT_UTC": "",
             },
         ):
@@ -109,7 +109,7 @@ class TestGetAuthToken:
                 "CLIENT_ID": "",
                 "CLIENT_SECRET": "",
                 "ACCOUNT_ID": "",
-                "DATABRICKS_TOKEN": "",
+                "DBRX_TOKEN": "",
                 "TOKEN_EXPIRES_AT_UTC": "",
             },
         ):
@@ -129,7 +129,7 @@ class TestGetAuthToken:
                 "CLIENT_ID": "test_client",
                 "CLIENT_SECRET": "test_secret",
                 "ACCOUNT_ID": "test_account",
-                "DATABRICKS_TOKEN": "",
+                "DBRX_TOKEN": "",
                 "TOKEN_EXPIRES_AT_UTC": "",
             },
         ):
@@ -154,7 +154,7 @@ class TestGetAuthToken:
                 "CLIENT_ID": "test_client",
                 "CLIENT_SECRET": "test_secret",
                 "ACCOUNT_ID": "test_account",
-                "DATABRICKS_TOKEN": "",
+                "DBRX_TOKEN": "",
                 "TOKEN_EXPIRES_AT_UTC": "",
             },
         ):
@@ -179,7 +179,7 @@ class TestGetAuthToken:
                 "CLIENT_ID": "test_client",
                 "CLIENT_SECRET": "test_secret",
                 "ACCOUNT_ID": "test_account",
-                "DATABRICKS_TOKEN": "",
+                "DBRX_TOKEN": "",
                 "TOKEN_EXPIRES_AT_UTC": "",
             },
         ):
@@ -204,7 +204,7 @@ class TestGetAuthToken:
                 "CLIENT_ID": "test_client",
                 "CLIENT_SECRET": "test_secret",
                 "ACCOUNT_ID": "test_account",
-                "DATABRICKS_TOKEN": "",
+                "DBRX_TOKEN": "",
                 "TOKEN_EXPIRES_AT_UTC": "",
             },
         ):
@@ -218,7 +218,7 @@ class TestGetAuthToken:
     @patch.dict(
         os.environ,
         {
-            "DATABRICKS_TOKEN": "cached_token",
+            "DBRX_TOKEN": "cached_token",
             "TOKEN_EXPIRES_AT_UTC": "invalid_date",
         },
     )
