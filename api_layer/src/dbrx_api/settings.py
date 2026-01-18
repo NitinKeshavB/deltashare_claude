@@ -18,7 +18,8 @@ class Settings(BaseSettings):
     1. Environment variables (production - Azure Web App Configuration)
     2. .env file (local development)
 
-    All variable names are case-insensitive.
+    Environment variable names are treated case-insensitively, but the canonical
+    names used in this project are lowercase (client_id, client_secret, account_id).
     """
 
     # Databricks Workspace Configuration (DEPRECATED - use X-Workspace-URL header instead)

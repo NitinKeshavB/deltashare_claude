@@ -7,7 +7,6 @@ provides thread-safe in-memory caching stored in FastAPI's app.state.
 
 import base64
 import json
-import os
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
@@ -15,16 +14,11 @@ from pathlib import Path
 from typing import Tuple
 
 import requests
-from dotenv import load_dotenv
+from pydantic import ValidationError
 
-# Conditionally load from .env file if it exists (local development)
-# In production (Azure Web App), environment variables are loaded from Key Vault at startup
+from dbrx_api.settings import Settings
+
 env_file = Path(__file__).parent.parent.parent.parent / ".env"
-if env_file.exists():
-    load_dotenv(env_file)
-    print(f"✓ Loaded environment variables from {env_file}")
-else:
-    print("⚠ No .env file found - using web app environment variables")
 
 
 class CustomError(Exception):
@@ -57,17 +51,17 @@ def get_auth_token(exec_time_utc: datetime) -> Tuple[str, datetime]:
         # NOTE: Token caching is handled by TokenManager class (in-memory, thread-safe)
         # This function only generates new tokens - no caching logic here
 
-        # Read credentials from environment (loaded from Key Vault at startup or .env file)
-        client_id = os.getenv("CLIENT_ID")
-        client_secret = os.getenv("CLIENT_SECRET")
-        account_id = os.getenv("ACCOUNT_ID")
-
-        # Validate required environment variables
-        if not all([client_id, client_secret, account_id]):
+        try:
+            settings = Settings(_env_file=env_file if env_file.exists() else None)
+        except ValidationError as exc:
             raise CustomError(
-                "Missing required environment variables: CLIENT_ID, CLIENT_SECRET, or ACCOUNT_ID. "
-                "Ensure these are set in Azure Key Vault or .env file."
-            )
+                "Missing required environment variables: client_id, client_secret, or account_id. "
+                "Ensure these are set in Azure App Service Configuration or .env file."
+            ) from exc
+
+        client_id = settings.client_id
+        client_secret = settings.client_secret
+        account_id = settings.account_id
 
         url = f"https://accounts.azuredatabricks.net/oidc/accounts/{account_id}/v1/token"
 
