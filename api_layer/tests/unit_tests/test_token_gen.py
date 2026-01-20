@@ -49,23 +49,29 @@ class TestGetAuthToken:
             mock_post.assert_called_once()
 
     @patch("dbrx_api.dbrx_auth.token_gen.requests.post")
-    def test_get_auth_token_missing_credentials(self, mock_post):
+    @patch("dbrx_api.dbrx_auth.token_gen.Settings")
+    def test_get_auth_token_missing_credentials(self, mock_settings_class, mock_post):
         """Test raises error when credentials missing."""
+        from pydantic import ValidationError
         exec_time = datetime.now(timezone.utc)
 
-        with patch.dict(
-            os.environ,
-            {
-                "CLIENT_ID": "",
-                "CLIENT_SECRET": "",
-                "ACCOUNT_ID": "",
-            },
-            clear=True,
-        ):
-            with pytest.raises(CustomError) as exc_info:
-                get_auth_token(exec_time)
+        # Mock Settings to raise ValidationError when credentials are missing
+        mock_settings_class.side_effect = ValidationError.from_exception_data(
+            "ValueError",
+            [
+                {
+                    "type": "missing",
+                    "loc": ("client_id",),
+                    "msg": "Field required",
+                    "input": {},
+                }
+            ],
+        )
 
-            assert "Missing required environment variables" in str(exc_info.value)
+        with pytest.raises(CustomError) as exc_info:
+            get_auth_token(exec_time)
+
+        assert "Missing required environment variables" in str(exc_info.value)
 
     @patch("dbrx_api.dbrx_auth.token_gen.requests.post")
     def test_get_auth_token_request_fails(self, mock_post):

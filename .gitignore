@@ -92,3 +92,6 @@ Thumbs.db
 *.pem
 *.key
 secrets.json
+
+# --- Scripts and Notebooks used for local development ---
+scripts_notebooks/

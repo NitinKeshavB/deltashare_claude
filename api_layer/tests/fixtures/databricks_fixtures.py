@@ -24,6 +24,14 @@ def mock_auth_token():
 
 
 @pytest.fixture
+def mock_workspace_reachable():
+    """Mock the check_workspace_reachable function to always return True in tests."""
+    with patch("dbrx_api.dependencies.check_workspace_reachable") as mock:
+        mock.return_value = (True, None)
+        yield mock
+
+
+@pytest.fixture
 def mock_share_info():
     """Create a mock ShareInfo object."""
 
