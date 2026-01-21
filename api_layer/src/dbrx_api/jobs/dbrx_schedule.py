@@ -1,6 +1,5 @@
 """Module for managing Databricks job schedules and notifications."""
 
-import time
 from datetime import datetime
 from datetime import timezone as dt_timezone
 from typing import Any
@@ -12,17 +11,11 @@ try:
     from databricks.sdk import WorkspaceClient
     from databricks.sdk.service.jobs import CronSchedule
     from databricks.sdk.service.jobs import JobEmailNotifications
-    from databricks.sdk.service.jobs import JobSettings
     from databricks.sdk.service.jobs import PauseStatus
     from databricks.sdk.service.jobs import PipelineTask
     from databricks.sdk.service.jobs import Task
     from databricks.sdk.service.pipelines import CreatePipelineResponse
-    from databricks.sdk.service.pipelines import FileLibrary
     from databricks.sdk.service.pipelines import GetPipelineResponse
-    from databricks.sdk.service.pipelines import Notifications
-    from databricks.sdk.service.pipelines import PipelineCluster
-    from databricks.sdk.service.pipelines import PipelineLibrary
-    from databricks.sdk.service.pipelines import PipelineState
     from databricks.sdk.service.pipelines import PipelineStateInfo
     from databricks.sdk.service.pipelines import UpdateInfo
 
@@ -218,12 +211,12 @@ def list_schedules(
                 if settings.trigger.file_arrival:
                     trigger_schedule["type"] = "file_arrival"
                     trigger_schedule["url"] = settings.trigger.file_arrival.url
-                    trigger_schedule["min_time_between_triggers_seconds"] = (
-                        settings.trigger.file_arrival.min_time_between_triggers_seconds
-                    )
-                    trigger_schedule["wait_after_last_change_seconds"] = (
-                        settings.trigger.file_arrival.wait_after_last_change_seconds
-                    )
+                    trigger_schedule[
+                        "min_time_between_triggers_seconds"
+                    ] = settings.trigger.file_arrival.min_time_between_triggers_seconds
+                    trigger_schedule[
+                        "wait_after_last_change_seconds"
+                    ] = settings.trigger.file_arrival.wait_after_last_change_seconds
 
                 # Pipeline update trigger
                 elif hasattr(settings.trigger, "table_update") and settings.trigger.table_update:
@@ -335,6 +328,7 @@ def list_schedules(
 
     return all_jobs, next_page_token
 
+
 def create_schedule_for_pipeline(
     dltshr_workspace_url: str,
     job_name: str,
@@ -389,9 +383,7 @@ def create_schedule_for_pipeline(
             tasks=[
                 Task(
                     task_key="run_pipeline",
-                    pipeline_task=PipelineTask(
-                        pipeline_id=pipeline_id
-                    ),
+                    pipeline_task=PipelineTask(pipeline_id=pipeline_id),
                 )
             ],
             schedule=CronSchedule(
@@ -406,6 +398,7 @@ def create_schedule_for_pipeline(
         return f"Schedule created successfully {job_name}"
     except Exception as e:
         return f"Error creating schedule for pipeline {pipeline_id}: {str(e)}"
+
 
 def delete_schedule_for_pipeline(
     dltshr_workspace_url: str,
@@ -500,7 +493,7 @@ def update_schedule_for_pipeline(
         current_schedule = current_settings.schedule
 
         # Preserve current timezone and pause status, or use defaults (UTC)
-        current_timezone = (current_schedule.timezone_id if current_schedule and current_schedule.timezone_id else "UTC")
+        current_timezone = current_schedule.timezone_id if current_schedule and current_schedule.timezone_id else "UTC"
         current_pause_status = current_schedule.pause_status if current_schedule else PauseStatus.UNPAUSED
 
         # Create new schedule with updated cron expression
@@ -579,12 +572,9 @@ def update_timezone_for_schedule(
 if __name__ == "__main__":
     # Example usage
 
-    val =delete_schedule_for_pipeline(
+    val = delete_schedule_for_pipeline(
         dltshr_workspace_url="https://adb-3328600036097005.5.azuredatabricks.net/",
         pipeline_id="a0e5fdcc-fd91-4823-ba73-b859b6462530",
         job_name="test-schedule-citibike-",
     )
     print(val)
-
-
-

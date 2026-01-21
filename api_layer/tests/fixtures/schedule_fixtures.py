@@ -1,11 +1,9 @@
 """Fixtures for Schedule API testing."""
 
-from typing import (
-    Any,
-    Dict,
-    List,
-    Optional,
-)
+from typing import Any
+from typing import Dict
+from typing import List
+from typing import Optional
 from unittest.mock import MagicMock
 
 import pytest
@@ -118,11 +116,9 @@ def mock_pipeline_for_schedule():
 @pytest.fixture
 def mock_auth_token():
     """Mock authentication token for schedule tests."""
-    from datetime import (
-        datetime,
-        timedelta,
-        timezone,
-    )
+    from datetime import datetime
+    from datetime import timedelta
+    from datetime import timezone
     from unittest.mock import patch
 
     test_token = "test-databricks-token"

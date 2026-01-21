@@ -1,28 +1,22 @@
 """Schedule API routes for managing Databricks pipeline schedules."""
 
 import re
-from typing import (
-    Dict,
-    List,
-    Optional,
-)
+from typing import Dict
+from typing import List
+from typing import Optional
 
-from fastapi import (
-    APIRouter,
-    Depends,
-    HTTPException,
-    Query,
-    Request,
-    Response,
-    status,
-)
+from fastapi import APIRouter
+from fastapi import Depends
+from fastapi import HTTPException
+from fastapi import Query
+from fastapi import Request
+from fastapi import Response
+from fastapi import status
 from fastapi.responses import JSONResponse
 from loguru import logger
-from pydantic import (
-    BaseModel,
-    Field,
-    field_validator,
-)
+from pydantic import BaseModel
+from pydantic import Field
+from pydantic import field_validator
 
 from dbrx_api.dependencies import get_workspace_url
 from dbrx_api.jobs.dbrx_pipelines import get_pipeline_by_name as get_pipeline_by_name_sdk
@@ -40,9 +34,7 @@ DATABRICKS_JOB_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_\-\s\.]+$")
 DATABRICKS_JOB_NAME_MAX_LENGTH = 256
 
 # Quartz cron expression pattern (6 or 7 fields)
-QUARTZ_CRON_PATTERN = re.compile(
-    r"^(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)(\s+\S+)?$"
-)
+QUARTZ_CRON_PATTERN = re.compile(r"^(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)(\s+\S+)?$")
 
 
 def validate_quartz_cron(cron_expression: str) -> bool:
@@ -61,8 +53,8 @@ def validate_quartz_cron(cron_expression: str) -> bool:
     # seconds (0-59), minutes (0-59), hours (0-23), day-of-month (1-31), month (1-12), day-of-week (1-7 or SUN-SAT)
     # Allow complex expressions with ranges, lists, and special chars
     for part in parts[:6]:
-        # Allow *, ?, -, /, L, W, # and numeric ranges
-        if not re.match(r"^[\d\*\?\-\/\,LW#a-zA-Z]+$", part):
+        # Match: digits, letters, and special cron characters (*, ?, -, /, ,, L, W, #)
+        if not re.match(r"^[0-9a-zA-Z\*\?\-\/\,LW#]+$", part):
             return False
 
     return True
