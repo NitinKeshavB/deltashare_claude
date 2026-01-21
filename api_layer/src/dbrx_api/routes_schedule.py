@@ -29,17 +29,14 @@ from dbrx_api.jobs.dbrx_schedule import update_timezone_for_schedule as update_t
 
 ROUTER_DBRX_SCHEDULE = APIRouter(tags=["Schedule"])
 
-# Databricks job name pattern: alphanumeric, hyphens, underscores, spaces, max 256 chars
 DATABRICKS_JOB_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_\-\s\.]+$")
 DATABRICKS_JOB_NAME_MAX_LENGTH = 256
 
-# Quartz cron expression pattern (6 or 7 fields)
 QUARTZ_CRON_PATTERN = re.compile(r"^(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)(\s+\S+)?$")
 
 
 def validate_quartz_cron(cron_expression: str) -> bool:
     """Validate Quartz cron expression format."""
-    # Strip whitespace and quotes
     cron_expression = cron_expression.strip().strip('"').strip("'")
 
     if not QUARTZ_CRON_PATTERN.match(cron_expression):
@@ -49,11 +46,7 @@ def validate_quartz_cron(cron_expression: str) -> bool:
     if len(parts) < 6 or len(parts) > 7:
         return False
 
-    # Basic validation for each field
-    # seconds (0-59), minutes (0-59), hours (0-23), day-of-month (1-31), month (1-12), day-of-week (1-7 or SUN-SAT)
-    # Allow complex expressions with ranges, lists, and special chars
     for part in parts[:6]:
-        # Match: digits, letters, and special cron characters (*, ?, -, /, ,, L, W, #)
         if not re.match(r"^[0-9a-zA-Z\*\?\-\/\,LW#]+$", part):
             return False
 
