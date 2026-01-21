@@ -1,7 +1,5 @@
 """Fixtures for DLT Pipeline testing."""
 
-from datetime import datetime
-from datetime import timezone
 from typing import Any
 from typing import Dict
 from typing import List
@@ -68,9 +66,7 @@ def mock_pipeline_spec():
             "pipelines.delete_expr": "is_deleted = true",
         }
 
-        default_libraries = [
-            PipelineLibrary(notebook=FileLibrary(path="/Workspace/pipelines/etl.py"))
-        ]
+        default_libraries = [PipelineLibrary(notebook=FileLibrary(path="/Workspace/pipelines/etl.py"))]
 
         # Create a real PipelineSpec object instead of MagicMock
         # to avoid Pydantic serialization warnings

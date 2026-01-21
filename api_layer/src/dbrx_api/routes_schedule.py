@@ -1,0 +1,831 @@
+"""Schedule API routes for managing Databricks pipeline schedules."""
+
+import re
+from typing import (
+    Dict,
+    List,
+    Optional,
+)
+
+from fastapi import (
+    APIRouter,
+    Depends,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    status,
+)
+from fastapi.responses import JSONResponse
+from loguru import logger
+from pydantic import (
+    BaseModel,
+    Field,
+    field_validator,
+)
+
+from dbrx_api.dependencies import get_workspace_url
+from dbrx_api.jobs.dbrx_pipelines import get_pipeline_by_name as get_pipeline_by_name_sdk
+from dbrx_api.jobs.dbrx_pipelines import list_pipelines_with_search_criteria as list_pipelines_with_search_sdk
+from dbrx_api.jobs.dbrx_schedule import create_schedule_for_pipeline as create_schedule_for_pipeline_sdk
+from dbrx_api.jobs.dbrx_schedule import delete_schedule_for_pipeline as delete_schedule_for_pipeline_sdk
+from dbrx_api.jobs.dbrx_schedule import list_schedules as list_schedules_sdk
+from dbrx_api.jobs.dbrx_schedule import update_schedule_for_pipeline as update_cron_expression_for_schedule_sdk
+from dbrx_api.jobs.dbrx_schedule import update_timezone_for_schedule as update_timezone_for_schedule_sdk
+
+ROUTER_DBRX_SCHEDULE = APIRouter(tags=["Schedule"])
+
+# Databricks job name pattern: alphanumeric, hyphens, underscores, spaces, max 256 chars
+DATABRICKS_JOB_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_\-\s\.]+$")
+DATABRICKS_JOB_NAME_MAX_LENGTH = 256
+
+# Quartz cron expression pattern (6 or 7 fields)
+QUARTZ_CRON_PATTERN = re.compile(
+    r"^(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)(\s+\S+)?$"
+)
+
+
+def validate_quartz_cron(cron_expression: str) -> bool:
+    """Validate Quartz cron expression format."""
+    # Strip whitespace and quotes
+    cron_expression = cron_expression.strip().strip('"').strip("'")
+
+    if not QUARTZ_CRON_PATTERN.match(cron_expression):
+        return False
+
+    parts = cron_expression.split()
+    if len(parts) < 6 or len(parts) > 7:
+        return False
+
+    # Basic validation for each field
+    # seconds (0-59), minutes (0-59), hours (0-23), day-of-month (1-31), month (1-12), day-of-week (1-7 or SUN-SAT)
+    # Allow complex expressions with ranges, lists, and special chars
+    for part in parts[:6]:
+        # Allow *, ?, -, /, L, W, # and numeric ranges
+        if not re.match(r"^[\d\*\?\-\/\,LW#a-zA-Z]+$", part):
+            return False
+
+    return True
+
+
+class CreateScheduleRequest(BaseModel):
+    """Request model for creating a schedule for a pipeline."""
+
+    job_name: str = Field(
+        ...,
+        description="Name for the scheduled job (alphanumeric, hyphens, underscores, spaces, dots; max 256 chars)",
+        min_length=1,
+        max_length=DATABRICKS_JOB_NAME_MAX_LENGTH,
+    )
+    cron_expression: str = Field(
+        ...,
+        description="Quartz cron expression (6 fields: sec min hour day-of-month month day-of-week)",
+        examples=["0 0 12 * * ?", "0 30 9 ? * MON-FRI"],
+    )
+    time_zone: str = Field(default="UTC", description="Timezone for the schedule (e.g., 'America/New_York', 'UTC')")
+    paused: bool = Field(default=False, description="Whether the schedule should be paused initially")
+    email_notifications: Optional[List[str]] = Field(
+        default=None, description="List of email addresses for notifications"
+    )
+    tags: Optional[Dict[str, str]] = Field(default=None, description="Dictionary of tags for the job")
+
+    @field_validator("job_name")
+    @classmethod
+    def validate_job_name(cls, v: str) -> str:
+        """Validate job name follows Databricks naming conventions."""
+        v = v.strip()
+        if not v:
+            raise ValueError("Job name cannot be empty or whitespace only")
+        if not DATABRICKS_JOB_NAME_PATTERN.match(v):
+            raise ValueError(
+                "Job name must contain only alphanumeric characters, hyphens, underscores, spaces, and dots"
+            )
+        return v
+
+    @field_validator("cron_expression")
+    @classmethod
+    def validate_cron_expression(cls, v: str) -> str:
+        """Validate cron expression is valid Quartz format."""
+        # Strip quotes that might be passed
+        v = v.strip().strip('"').strip("'")
+        if not validate_quartz_cron(v):
+            raise ValueError(
+                "Invalid Quartz cron expression. Must have 6-7 fields "
+                "(seconds minutes hours day-of-month month day-of-week [year]). "
+                "Example: '0 0 12 * * ?' for daily at noon."
+            )
+        return v
+
+
+# =============================================================================
+# LIST SCHEDULES ENDPOINTS
+# =============================================================================
+
+
+@ROUTER_DBRX_SCHEDULE.get(
+    "/schedules",
+    responses={
+        status.HTTP_200_OK: {
+            "description": "List of all schedules",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "total": 2,
+                        "schedules": [
+                            {"job_id": "123", "job_name": "daily-etl"},
+                            {"job_id": "456", "job_name": "hourly-sync"},
+                        ],
+                    }
+                }
+            },
+        },
+    },
+)
+async def list_schedules_all(
+    request: Request,
+    response: Response,
+    workspace_url: str = Depends(get_workspace_url),
+    page_size: int = Query(default=25, ge=-1, le=100, description="Number of results per page. Use -1 to fetch all."),
+    page_token: Optional[str] = Query(default=None, description="Token for pagination"),
+    pipeline_name: Optional[str] = Query(default=None, description="Filter by pipeline name"),
+) -> dict:
+    """
+    List all schedules across all pipelines.
+
+    Args:
+        page_size: Number of results per page (use -1 to fetch all)
+        page_token: Pagination token for next page
+        pipeline_name: Optional filter by pipeline name
+
+    Returns:
+        List of schedules with pagination info
+    """
+    logger.info(
+        "Listing all schedules",
+        page_size=page_size,
+        page_token=page_token,
+        pipeline_name=pipeline_name,
+        method=request.method,
+        path=request.url.path,
+        workspace_url=workspace_url,
+    )
+
+    # If filtering by pipeline name, get pipeline IDs first
+    pipeline_ids = None
+    if pipeline_name:
+        pipelines = list_pipelines_with_search_sdk(
+            dltshr_workspace_url=workspace_url,
+            filter_search=pipeline_name,
+        )
+        if pipelines:
+            pipeline_ids = [p.pipeline_id for p in pipelines if p.pipeline_id]
+        else:
+            return {
+                "total": 0,
+                "schedules": [],
+                "has_more": False,
+                "next_page_token": None,
+            }
+
+    # Fetch all schedules if page_size is -1
+    if page_size == -1:
+        all_schedules = []
+        current_token = page_token
+        while True:
+            schedules, next_token = list_schedules_sdk(
+                dltshr_workspace_url=workspace_url,
+                page_size=100,
+                page_token=current_token,
+                pipeline_ids=pipeline_ids,
+            )
+            all_schedules.extend(schedules)
+            if not next_token:
+                break
+            current_token = next_token
+
+        return {
+            "total": len(all_schedules),
+            "schedules": all_schedules,
+            "has_more": False,
+            "next_page_token": None,
+        }
+
+    # Normal paginated fetch
+    schedules, next_token = list_schedules_sdk(
+        dltshr_workspace_url=workspace_url,
+        page_size=page_size,
+        page_token=page_token,
+        pipeline_ids=pipeline_ids,
+    )
+
+    return {
+        "total": len(schedules),
+        "schedules": schedules,
+        "has_more": next_token is not None,
+        "next_page_token": next_token,
+    }
+
+
+@ROUTER_DBRX_SCHEDULE.get(
+    "/schedules/pipeline/{pipeline_name}",
+    responses={
+        status.HTTP_200_OK: {
+            "description": "List of schedules for the pipeline",
+        },
+        status.HTTP_404_NOT_FOUND: {
+            "description": "Pipeline not found",
+            "content": {"application/json": {"example": {"detail": "Pipeline not found: my-pipeline"}}},
+        },
+    },
+)
+async def list_schedules_for_pipeline(
+    request: Request,
+    response: Response,
+    pipeline_name: str,
+    workspace_url: str = Depends(get_workspace_url),
+    page_size: int = Query(default=25, ge=-1, le=100, description="Number of results per page. Use -1 to fetch all."),
+    page_token: Optional[str] = Query(default=None, description="Token for pagination"),
+) -> dict:
+    """
+    List all schedules for a specific pipeline.
+
+    Args:
+        pipeline_name: Name of the pipeline
+        page_size: Number of results per page (use -1 to fetch all)
+        page_token: Pagination token for next page
+
+    Returns:
+        List of schedules for the pipeline
+    """
+    logger.info(
+        "Listing schedules for pipeline",
+        pipeline_name=pipeline_name,
+        page_size=page_size,
+        page_token=page_token,
+        method=request.method,
+        path=request.url.path,
+        workspace_url=workspace_url,
+    )
+
+    # Check if pipeline exists
+    pipeline = get_pipeline_by_name_sdk(
+        dltshr_workspace_url=workspace_url,
+        pipeline_name=pipeline_name,
+    )
+    if not pipeline:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Pipeline not found: {pipeline_name}",
+        )
+
+    pipeline_id = pipeline.pipeline_id
+
+    # Fetch all schedules if page_size is -1
+    if page_size == -1:
+        all_schedules = []
+        current_token = page_token
+        while True:
+            schedules, next_token = list_schedules_sdk(
+                dltshr_workspace_url=workspace_url,
+                page_size=100,
+                page_token=current_token,
+                pipeline_ids=[pipeline_id],
+            )
+            all_schedules.extend(schedules)
+            if not next_token:
+                break
+            current_token = next_token
+
+        return {
+            "pipeline_name": pipeline_name,
+            "pipeline_id": pipeline_id,
+            "total": len(all_schedules),
+            "schedules": all_schedules,
+            "has_more": False,
+            "next_page_token": None,
+        }
+
+    # Normal paginated fetch
+    schedules, next_token = list_schedules_sdk(
+        dltshr_workspace_url=workspace_url,
+        page_size=page_size,
+        page_token=page_token,
+        pipeline_ids=[pipeline_id],
+    )
+
+    return {
+        "pipeline_name": pipeline_name,
+        "pipeline_id": pipeline_id,
+        "total": len(schedules),
+        "schedules": schedules,
+        "has_more": next_token is not None,
+        "next_page_token": next_token,
+    }
+
+
+# =============================================================================
+# CREATE SCHEDULE ENDPOINT
+# =============================================================================
+
+
+@ROUTER_DBRX_SCHEDULE.post(
+    "/pipelines/{pipeline_name}/schedules",
+    responses={
+        status.HTTP_201_CREATED: {
+            "description": "Schedule created successfully",
+            "content": {"application/json": {"example": {"message": "Schedule created successfully"}}},
+        },
+        status.HTTP_404_NOT_FOUND: {
+            "description": "Pipeline not found",
+            "content": {"application/json": {"example": {"detail": "Pipeline not found: my-pipeline"}}},
+        },
+        status.HTTP_409_CONFLICT: {
+            "description": "Schedule already exists or job name conflict",
+            "content": {"application/json": {"example": {"detail": "Schedule already exists: my-scheduled-job"}}},
+        },
+        status.HTTP_400_BAD_REQUEST: {
+            "description": "Failed to create schedule",
+            "content": {"application/json": {"example": {"detail": "Failed to create schedule"}}},
+        },
+    },
+)
+async def create_schedule_for_pipeline(
+    request: Request,
+    response: Response,
+    pipeline_name: str,
+    schedule_request: CreateScheduleRequest,
+    workspace_url: str = Depends(get_workspace_url),
+) -> JSONResponse:
+    """
+    Create a scheduled job for a pipeline.
+
+    Args:
+        pipeline_name: Name of the pipeline
+        schedule_request: Schedule configuration including job name, cron expression, timezone, etc.
+
+    Returns:
+        Success message with job details
+    """
+    logger.info(
+        "Creating schedule for pipeline",
+        pipeline_name=pipeline_name,
+        job_name=schedule_request.job_name,
+        cron_expression=schedule_request.cron_expression,
+        method=request.method,
+        path=request.url.path,
+        workspace_url=workspace_url,
+    )
+
+    # Check if pipeline exists
+    pipeline = get_pipeline_by_name_sdk(
+        dltshr_workspace_url=workspace_url,
+        pipeline_name=pipeline_name,
+    )
+    if not pipeline:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Pipeline not found: {pipeline_name}",
+        )
+
+    pipeline_id = pipeline.pipeline_id
+
+    # Check if a schedule with the same cron expression already exists for this pipeline
+    existing_schedules, _ = list_schedules_sdk(
+        dltshr_workspace_url=workspace_url,
+        pipeline_ids=[pipeline_id],
+    )
+
+    # Clean the cron expression for comparison
+    cron_clean = schedule_request.cron_expression.strip().strip('"').strip("'")
+
+    for schedule in existing_schedules:
+        if schedule.get("cron_schedule", {}).get("cron_expression") == cron_clean:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"A schedule with cron expression '{cron_clean}' already exists for pipeline '{pipeline_name}'",
+            )
+
+    # Create the schedule
+    result = create_schedule_for_pipeline_sdk(
+        dltshr_workspace_url=workspace_url,
+        pipeline_id=pipeline_id,
+        job_name=schedule_request.job_name,
+        quartz_cron_expression=cron_clean,
+        time_zone=schedule_request.time_zone,
+        paused=schedule_request.paused,
+        email_notifications=schedule_request.email_notifications,
+        tags=schedule_request.tags,
+    )
+
+    # Handle result (SDK returns string messages)
+    if isinstance(result, str):
+        if "already exists" in result.lower():
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=result,
+            )
+        if "error" in result.lower():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=result,
+            )
+
+    return JSONResponse(
+        status_code=status.HTTP_201_CREATED,
+        content={
+            "message": "Schedule created successfully",
+            "pipeline_name": pipeline_name,
+            "pipeline_id": pipeline_id,
+            "job_name": schedule_request.job_name,
+            "cron_expression": cron_clean,
+            "time_zone": schedule_request.time_zone,
+            "paused": schedule_request.paused,
+        },
+    )
+
+
+# =============================================================================
+# UPDATE SCHEDULE ENDPOINTS
+# =============================================================================
+
+
+@ROUTER_DBRX_SCHEDULE.patch(
+    "/pipelines/{pipeline_name}/schedules/{job_name}/cron",
+    responses={
+        status.HTTP_200_OK: {
+            "description": "Cron expression updated successfully",
+            "content": {"application/json": {"example": {"message": "Cron expression updated successfully"}}},
+        },
+        status.HTTP_404_NOT_FOUND: {
+            "description": "Pipeline or schedule not found",
+            "content": {"application/json": {"example": {"detail": "Schedule not found: my-job"}}},
+        },
+        status.HTTP_400_BAD_REQUEST: {
+            "description": "Failed to update cron expression",
+            "content": {"application/json": {"example": {"detail": "Failed to update cron expression"}}},
+        },
+        status.HTTP_403_FORBIDDEN: {
+            "description": "Permission denied",
+            "content": {"application/json": {"example": {"detail": "Permission denied: User is not the owner"}}},
+        },
+    },
+)
+async def update_cron_expression_for_schedule(
+    request: Request,
+    response: Response,
+    pipeline_name: str,
+    job_name: str,
+    cron_expression: str = Query(..., description="New Quartz cron expression"),
+    workspace_url: str = Depends(get_workspace_url),
+) -> dict:
+    """
+    Update the cron expression for a scheduled job.
+
+    Args:
+        pipeline_name: Name of the pipeline
+        job_name: Name of the scheduled job to update
+        cron_expression: New Quartz cron expression (6 fields: sec min hour day-of-month month day-of-week)
+
+    Returns:
+        Success message with updated schedule details
+    """
+    logger.info(
+        "Updating cron expression for schedule",
+        pipeline_name=pipeline_name,
+        job_name=job_name,
+        cron_expression=cron_expression,
+        method=request.method,
+        path=request.url.path,
+        workspace_url=workspace_url,
+    )
+
+    # Clean the cron expression
+    cron_expression = cron_expression.strip().strip('"').strip("'")
+
+    # Validate cron expression
+    if not validate_quartz_cron(cron_expression):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid Quartz cron expression: {cron_expression}",
+        )
+
+    # Check if pipeline exists
+    pipeline = get_pipeline_by_name_sdk(
+        dltshr_workspace_url=workspace_url,
+        pipeline_name=pipeline_name,
+    )
+    if not pipeline:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Pipeline not found: {pipeline_name}",
+        )
+
+    pipeline_id = pipeline.pipeline_id
+
+    # Find the schedule/job by name
+    schedules, _ = list_schedules_sdk(
+        dltshr_workspace_url=workspace_url,
+        pipeline_ids=[pipeline_id],
+    )
+
+    job_id = None
+    for schedule in schedules:
+        if schedule.get("job_name") == job_name:
+            job_id = schedule.get("job_id")
+            break
+
+    if not job_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Schedule not found: {job_name} for pipeline {pipeline_name}",
+        )
+
+    # Update the cron expression
+    result = update_cron_expression_for_schedule_sdk(
+        dltshr_workspace_url=workspace_url,
+        job_id=job_id,
+        cron_expression=cron_expression,
+    )
+
+    # Handle result
+    if isinstance(result, str):
+        if "permission denied" in result.lower():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=result,
+            )
+        if "error" in result.lower():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=result,
+            )
+
+    return {
+        "message": "Cron expression updated successfully",
+        "pipeline_name": pipeline_name,
+        "job_name": job_name,
+        "job_id": job_id,
+        "cron_expression": cron_expression,
+    }
+
+
+@ROUTER_DBRX_SCHEDULE.patch(
+    "/pipelines/{pipeline_name}/schedules/{job_name}/timezone",
+    responses={
+        status.HTTP_200_OK: {
+            "description": "Timezone updated successfully",
+            "content": {"application/json": {"example": {"message": "Timezone updated successfully"}}},
+        },
+        status.HTTP_404_NOT_FOUND: {
+            "description": "Pipeline or schedule not found",
+            "content": {"application/json": {"example": {"detail": "Schedule not found: my-job"}}},
+        },
+        status.HTTP_400_BAD_REQUEST: {
+            "description": "Failed to update timezone",
+            "content": {"application/json": {"example": {"detail": "Failed to update timezone"}}},
+        },
+        status.HTTP_403_FORBIDDEN: {
+            "description": "Permission denied",
+            "content": {"application/json": {"example": {"detail": "Permission denied: User is not the owner"}}},
+        },
+    },
+)
+async def update_timezone_for_schedule(
+    request: Request,
+    response: Response,
+    pipeline_name: str,
+    job_name: str,
+    time_zone: str = Query(default="UTC", description="New timezone (e.g., 'America/New_York', 'UTC')"),
+    workspace_url: str = Depends(get_workspace_url),
+) -> dict:
+    """
+    Update the timezone for a scheduled job.
+
+    Args:
+        pipeline_name: Name of the pipeline
+        job_name: Name of the scheduled job to update
+        time_zone: New timezone for the schedule (default: "UTC")
+
+    Returns:
+        Success message with updated schedule details
+    """
+    logger.info(
+        "Updating timezone for schedule",
+        pipeline_name=pipeline_name,
+        job_name=job_name,
+        time_zone=time_zone,
+        method=request.method,
+        path=request.url.path,
+        workspace_url=workspace_url,
+    )
+
+    # Check if pipeline exists
+    pipeline = get_pipeline_by_name_sdk(
+        dltshr_workspace_url=workspace_url,
+        pipeline_name=pipeline_name,
+    )
+    if not pipeline:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Pipeline not found: {pipeline_name}",
+        )
+
+    pipeline_id = pipeline.pipeline_id
+
+    # Find the schedule/job by name
+    schedules, _ = list_schedules_sdk(
+        dltshr_workspace_url=workspace_url,
+        pipeline_ids=[pipeline_id],
+    )
+
+    job_id = None
+    for schedule in schedules:
+        if schedule.get("job_name") == job_name:
+            job_id = schedule.get("job_id")
+            break
+
+    if not job_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Schedule not found: {job_name} for pipeline {pipeline_name}",
+        )
+
+    # Update the timezone
+    result = update_timezone_for_schedule_sdk(
+        dltshr_workspace_url=workspace_url,
+        job_id=job_id,
+        time_zone=time_zone,
+    )
+
+    # Handle result
+    if isinstance(result, str):
+        if "permission denied" in result.lower():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=result,
+            )
+        if "error" in result.lower():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=result,
+            )
+
+    return {
+        "message": "Timezone updated successfully",
+        "pipeline_name": pipeline_name,
+        "job_name": job_name,
+        "job_id": job_id,
+        "time_zone": time_zone,
+    }
+
+
+# =============================================================================
+# DELETE SCHEDULE ENDPOINTS
+# =============================================================================
+
+
+@ROUTER_DBRX_SCHEDULE.delete(
+    "/pipelines/{pipeline_name}/schedules/{job_name}",
+    responses={
+        status.HTTP_200_OK: {
+            "description": "Schedule deleted successfully",
+            "content": {"application/json": {"example": {"message": "Schedule deleted successfully"}}},
+        },
+        status.HTTP_404_NOT_FOUND: {
+            "description": "Pipeline or schedule not found",
+            "content": {"application/json": {"example": {"detail": "Schedule not found: my-job"}}},
+        },
+        status.HTTP_403_FORBIDDEN: {
+            "description": "Permission denied",
+            "content": {"application/json": {"example": {"detail": "Permission denied: User is not the owner"}}},
+        },
+    },
+)
+async def delete_schedule_by_job_name(
+    request: Request,
+    response: Response,
+    pipeline_name: str,
+    job_name: str,
+    workspace_url: str = Depends(get_workspace_url),
+) -> dict:
+    """
+    Delete a specific schedule for a pipeline by job name.
+
+    Args:
+        pipeline_name: Name of the pipeline
+        job_name: Name of the scheduled job to delete
+
+    Returns:
+        Success message confirming deletion
+    """
+    logger.info(
+        "Deleting schedule for pipeline",
+        pipeline_name=pipeline_name,
+        job_name=job_name,
+        method=request.method,
+        path=request.url.path,
+        workspace_url=workspace_url,
+    )
+
+    # Check if pipeline exists
+    pipeline = get_pipeline_by_name_sdk(
+        dltshr_workspace_url=workspace_url,
+        pipeline_name=pipeline_name,
+    )
+    if not pipeline:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Pipeline not found: {pipeline_name}",
+        )
+
+    pipeline_id = pipeline.pipeline_id
+
+    # Delete the schedule
+    result = delete_schedule_for_pipeline_sdk(
+        dltshr_workspace_url=workspace_url,
+        pipeline_id=pipeline_id,
+        job_name=job_name,
+    )
+
+    # Handle result
+    if isinstance(result, str):
+        if "not found" in result.lower():
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=result,
+            )
+        if "permission denied" in result.lower():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=result,
+            )
+
+    return {
+        "message": f"Schedule '{job_name}' deleted successfully",
+        "pipeline_name": pipeline_name,
+        "pipeline_id": pipeline_id,
+        "job_name": job_name,
+    }
+
+
+@ROUTER_DBRX_SCHEDULE.delete(
+    "/pipelines/{pipeline_name}/schedules",
+    responses={
+        status.HTTP_200_OK: {
+            "description": "All schedules deleted successfully",
+            "content": {"application/json": {"example": {"message": "Deleted 3 schedule(s)"}}},
+        },
+        status.HTTP_404_NOT_FOUND: {
+            "description": "Pipeline not found",
+            "content": {"application/json": {"example": {"detail": "Pipeline not found: my-pipeline"}}},
+        },
+    },
+)
+async def delete_all_schedules_for_pipeline(
+    request: Request,
+    response: Response,
+    pipeline_name: str,
+    workspace_url: str = Depends(get_workspace_url),
+) -> dict:
+    """
+    Delete all schedules for a pipeline.
+
+    Args:
+        pipeline_name: Name of the pipeline
+
+    Returns:
+        Success message with count of deleted schedules
+    """
+    logger.info(
+        "Deleting all schedules for pipeline",
+        pipeline_name=pipeline_name,
+        method=request.method,
+        path=request.url.path,
+        workspace_url=workspace_url,
+    )
+
+    # Check if pipeline exists
+    pipeline = get_pipeline_by_name_sdk(
+        dltshr_workspace_url=workspace_url,
+        pipeline_name=pipeline_name,
+    )
+    if not pipeline:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Pipeline not found: {pipeline_name}",
+        )
+
+    pipeline_id = pipeline.pipeline_id
+
+    # Delete all schedules (passing None for job_name deletes all)
+    result = delete_schedule_for_pipeline_sdk(
+        dltshr_workspace_url=workspace_url,
+        pipeline_id=pipeline_id,
+        job_name=None,
+    )
+
+    return {
+        "message": result if isinstance(result, str) else "Schedules deleted successfully",
+        "pipeline_name": pipeline_name,
+        "pipeline_id": pipeline_id,
+    }
