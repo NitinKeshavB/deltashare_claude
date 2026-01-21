@@ -1,11 +1,7 @@
 """Test suite for DLT Pipeline SDK functions."""
 
-from datetime import datetime
-from datetime import timezone
-from unittest.mock import MagicMock
 from unittest.mock import patch
 
-import pytest
 from databricks.sdk.service.pipelines import PipelineState
 
 
@@ -329,9 +325,7 @@ class TestDeletePipeline:
 
         # Assert
         assert result is None
-        mock_workspace_client_pipelines.pipelines.delete.assert_called_once_with(
-            pipeline_id="test-pipeline-id-123"
-        )
+        mock_workspace_client_pipelines.pipelines.delete.assert_called_once_with(pipeline_id="test-pipeline-id-123")
 
     def test_delete_pipeline_permission_error(
         self,

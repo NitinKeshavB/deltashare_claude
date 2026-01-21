@@ -53,6 +53,7 @@ class TestGetAuthToken:
     def test_get_auth_token_missing_credentials(self, mock_settings_class, mock_post):
         """Test raises error when credentials missing."""
         from pydantic import ValidationError
+
         exec_time = datetime.now(timezone.utc)
 
         # Mock Settings to raise ValidationError when credentials are missing

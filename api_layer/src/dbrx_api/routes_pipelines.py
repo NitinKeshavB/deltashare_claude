@@ -1,8 +1,5 @@
-import ipaddress
 from datetime import datetime
 from datetime import timezone
-from typing import List
-from typing import Optional
 from typing import Union
 
 from databricks.sdk.service.pipelines import CreatePipelineResponse
@@ -10,7 +7,6 @@ from databricks.sdk.service.pipelines import GetPipelineResponse
 from fastapi import APIRouter
 from fastapi import Depends
 from fastapi import HTTPException
-from fastapi import Query
 from fastapi import Request
 from fastapi import Response
 from fastapi import status
@@ -18,7 +14,6 @@ from fastapi.responses import JSONResponse
 from loguru import logger
 
 from dbrx_api.dependencies import get_workspace_url
-from dbrx_api.jobs.dbrx_pipelines import _handle_pipeline_error
 from dbrx_api.jobs.dbrx_pipelines import create_pipeline as create_pipeline_sdk
 from dbrx_api.jobs.dbrx_pipelines import delete_pipeline as delete_pipeline_sdk
 from dbrx_api.jobs.dbrx_pipelines import get_pipeline_by_name as get_pipeline_by_name_sdk
@@ -29,13 +24,10 @@ from dbrx_api.jobs.dbrx_pipelines import update_pipeline_continuous as update_pi
 from dbrx_api.jobs.dbrx_pipelines import update_pipeline_target_configuration as update_pipeline_configuration_sdk
 from dbrx_api.schemas import CreatePipelineRequest
 from dbrx_api.schemas import GetPipelinesQueryParams
-from dbrx_api.schemas import PipelineConfigurationModel
 from dbrx_api.schemas import UpdatePipelineConfigurationModel
 from dbrx_api.schemas import UpdatePipelineContinuousModel
 from dbrx_api.schemas import UpdatePipelineLibrariesModel
 from dbrx_api.schemas import UpdatePipelineNotificationsModel
-from dbrx_api.schemas import UpdatePipelineTagsModel
-from dbrx_api.schemas import UpdatePipelineTagsRemoveModel
 
 ROUTER_DBRX_PIPELINES = APIRouter(tags=["Pipelines"])
 

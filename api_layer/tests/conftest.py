@@ -25,6 +25,8 @@ pytest_plugins = [
     "tests.fixtures.databricks_fixtures",
     # Pipeline fixtures
     "tests.fixtures.pipeline_fixtures",
+    # Schedule fixtures
+    "tests.fixtures.schedule_fixtures",
     # Azure service mocks
     "tests.fixtures.azure_fixtures",
     # Logging mocks

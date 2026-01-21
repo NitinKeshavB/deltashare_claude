@@ -172,7 +172,9 @@ class TestPipelineFullRefreshEndpoint:
     ):
         """Test full refresh timeout."""
         with patch("dbrx_api.routes_pipelines.pipeline_full_refresh_sdk") as mock_refresh:
-            mock_refresh.return_value = "Pipeline did not stop within 600 seconds (10 minutes). Current state: STOPPING"
+            mock_refresh.return_value = (
+                "Pipeline did not stop within 600 seconds (10 minutes). Current state: STOPPING"
+            )
 
             response = client.post("/pipelines/test-pipeline/full-refresh")
 
