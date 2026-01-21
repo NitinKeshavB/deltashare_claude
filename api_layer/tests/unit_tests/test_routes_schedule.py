@@ -2,7 +2,6 @@
 
 from unittest.mock import patch
 
-import pytest
 from fastapi import status
 
 
@@ -228,9 +227,7 @@ class TestCreateScheduleEndpoint:
         mock_schedule_info,
     ):
         """Test creating schedule with duplicate cron expression."""
-        existing_schedule = mock_schedule_info(
-            cron_expression=sample_create_schedule_request["cron_expression"]
-        )
+        existing_schedule = mock_schedule_info(cron_expression=sample_create_schedule_request["cron_expression"])
 
         with (
             patch("dbrx_api.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
@@ -331,9 +328,7 @@ class TestUpdateCronExpressionEndpoint:
             mock_list.return_value = ([schedule], None)
             mock_update.return_value = "Schedule updated successfully"
 
-            response = client.patch(
-                "/pipelines/test-pipeline/schedules/test-job/cron?cron_expression=0 0 6 * * ?"
-            )
+            response = client.patch("/pipelines/test-pipeline/schedules/test-job/cron?cron_expression=0 0 6 * * ?")
 
             assert response.status_code == status.HTTP_200_OK
             data = response.json()
@@ -378,9 +373,7 @@ class TestUpdateCronExpressionEndpoint:
         with patch("dbrx_api.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline:
             mock_get_pipeline.return_value = mock_pipeline_for_schedule
 
-            response = client.patch(
-                "/pipelines/test-pipeline/schedules/test-job/cron?cron_expression=invalid"
-            )
+            response = client.patch("/pipelines/test-pipeline/schedules/test-job/cron?cron_expression=invalid")
 
             assert response.status_code == status.HTTP_400_BAD_REQUEST
 
@@ -406,9 +399,7 @@ class TestUpdateTimezoneEndpoint:
             mock_list.return_value = ([schedule], None)
             mock_update.return_value = "Timezone updated successfully"
 
-            response = client.patch(
-                "/pipelines/test-pipeline/schedules/test-job/timezone?time_zone=America/New_York"
-            )
+            response = client.patch("/pipelines/test-pipeline/schedules/test-job/timezone?time_zone=America/New_York")
 
             assert response.status_code == status.HTTP_200_OK
             data = response.json()
@@ -432,9 +423,7 @@ class TestUpdateTimezoneEndpoint:
             mock_list.return_value = ([schedule], None)
             mock_update.return_value = "Timezone updated successfully"
 
-            response = client.patch(
-                "/pipelines/test-pipeline/schedules/test-job/timezone"
-            )
+            response = client.patch("/pipelines/test-pipeline/schedules/test-job/timezone")
 
             assert response.status_code == status.HTTP_200_OK
             data = response.json()
@@ -445,9 +434,7 @@ class TestUpdateTimezoneEndpoint:
         with patch("dbrx_api.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline:
             mock_get_pipeline.return_value = None
 
-            response = client.patch(
-                "/pipelines/nonexistent-pipeline/schedules/test-job/timezone?time_zone=UTC"
-            )
+            response = client.patch("/pipelines/nonexistent-pipeline/schedules/test-job/timezone?time_zone=UTC")
 
             assert response.status_code == status.HTTP_404_NOT_FOUND
 
@@ -464,9 +451,7 @@ class TestUpdateTimezoneEndpoint:
             mock_get_pipeline.return_value = mock_pipeline_for_schedule
             mock_list.return_value = ([], None)
 
-            response = client.patch(
-                "/pipelines/test-pipeline/schedules/nonexistent-job/timezone?time_zone=UTC"
-            )
+            response = client.patch("/pipelines/test-pipeline/schedules/nonexistent-job/timezone?time_zone=UTC")
 
             assert response.status_code == status.HTTP_404_NOT_FOUND
 
