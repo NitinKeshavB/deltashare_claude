@@ -11,7 +11,7 @@ class TestScheduleAuthenticationHeaders:
     def test_missing_workspace_url_header(self, unauthenticated_client):
         """Test that requests without X-Workspace-URL header are rejected."""
         response = unauthenticated_client.get("/schedules")
-        assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+        assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
 
 class TestListAllSchedulesEndpoint:
@@ -23,7 +23,7 @@ class TestListAllSchedulesEndpoint:
         sample_schedule_list,
     ):
         """Test successfully listing all schedules."""
-        with patch("dbrx_api.routes_schedule.list_schedules_sdk") as mock_list:
+        with patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list:
             mock_list.return_value = (sample_schedule_list, None)
 
             response = client.get("/schedules")
@@ -33,37 +33,53 @@ class TestListAllSchedulesEndpoint:
             assert data["total"] == 3
             assert len(data["schedules"]) == 3
 
-    def test_list_all_schedules_with_pagination(
+    def test_list_all_schedules_auto_pagination(
         self,
         client,
         sample_schedule_list,
     ):
-        """Test listing schedules with pagination."""
-        with patch("dbrx_api.routes_schedule.list_schedules_sdk") as mock_list:
-            mock_list.return_value = (sample_schedule_list[:2], "next-page-token")
+        """Test auto-pagination fetches all schedules across multiple pages."""
+        with patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list:
+            # Simulate multiple pages: first call returns 2 items with token, second returns 1 item with no token
+            mock_list.side_effect = [
+                (sample_schedule_list[:2], "next-page-token"),
+                (sample_schedule_list[2:], None),
+            ]
 
-            response = client.get("/schedules?page_size=2")
+            response = client.get("/schedules")
 
             assert response.status_code == status.HTTP_200_OK
             data = response.json()
-            assert data["total"] == 2
-            assert data["has_more"] is True
-            assert data["next_page_token"] == "next-page-token"
+            assert data["total"] == 3
+            assert len(data["schedules"]) == 3
+            # Response should not include pagination fields (auto-paginated)
+            assert "has_more" not in data
+            assert "next_page_token" not in data
+            # Verify SDK was called twice for pagination
+            assert mock_list.call_count == 2
 
-    def test_list_all_schedules_fetch_all(
+    def test_list_all_schedules_custom_page_size(
         self,
         client,
         sample_schedule_list,
     ):
-        """Test fetching all schedules with page_size=-1."""
-        with patch("dbrx_api.routes_schedule.list_schedules_sdk") as mock_list:
+        """Test custom page_size parameter for internal batching."""
+        with patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list:
             mock_list.return_value = (sample_schedule_list, None)
 
-            response = client.get("/schedules?page_size=-1")
+            response = client.get("/schedules?page_size=50")
 
             assert response.status_code == status.HTTP_200_OK
-            data = response.json()
-            assert data["has_more"] is False
+            # Verify SDK was called with custom page_size (max_results)
+            mock_list.assert_called_once()
+            call_kwargs = mock_list.call_args[1]
+            assert call_kwargs["max_results"] == 50
+
+    def test_list_all_schedules_invalid_page_size(self, client):
+        """Test that page_size=-1 is no longer valid."""
+        response = client.get("/schedules?page_size=-1")
+
+        assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
     def test_list_all_schedules_filter_by_pipeline(
         self,
@@ -73,8 +89,8 @@ class TestListAllSchedulesEndpoint:
     ):
         """Test filtering schedules by pipeline name."""
         with (
-            patch("dbrx_api.routes_schedule.list_pipelines_with_search_sdk") as mock_search,
-            patch("dbrx_api.routes_schedule.list_schedules_sdk") as mock_list,
+            patch("dbrx_api.routes.routes_schedule.list_pipelines_with_search_sdk") as mock_search,
+            patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
         ):
             mock_search.return_value = [mock_pipeline_for_schedule]
             mock_list.return_value = (sample_schedule_list[:1], None)
@@ -85,7 +101,7 @@ class TestListAllSchedulesEndpoint:
 
     def test_list_all_schedules_no_matching_pipeline(self, client):
         """Test filtering by non-existent pipeline."""
-        with patch("dbrx_api.routes_schedule.list_pipelines_with_search_sdk") as mock_search:
+        with patch("dbrx_api.routes.routes_schedule.list_pipelines_with_search_sdk") as mock_search:
             mock_search.return_value = []
 
             response = client.get("/schedules?pipeline_name=nonexistent")
@@ -106,8 +122,8 @@ class TestListSchedulesForPipelineEndpoint:
     ):
         """Test successfully listing schedules for a pipeline."""
         with (
-            patch("dbrx_api.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
-            patch("dbrx_api.routes_schedule.list_schedules_sdk") as mock_list,
+            patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
+            patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
         ):
             mock_get_pipeline.return_value = mock_pipeline_for_schedule
             mock_list.return_value = (sample_schedule_list, None)
@@ -119,6 +135,36 @@ class TestListSchedulesForPipelineEndpoint:
             assert data["pipeline_name"] == "test-pipeline"
             assert data["total"] == 3
             assert len(data["schedules"]) == 3
+            # Response should not include pagination fields (auto-paginated)
+            assert "has_more" not in data
+            assert "next_page_token" not in data
+
+    def test_list_schedules_auto_pagination(
+        self,
+        client,
+        mock_pipeline_for_schedule,
+        sample_schedule_list,
+    ):
+        """Test auto-pagination fetches all schedules for pipeline across multiple pages."""
+        with (
+            patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
+            patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
+        ):
+            mock_get_pipeline.return_value = mock_pipeline_for_schedule
+            # Simulate multiple pages
+            mock_list.side_effect = [
+                (sample_schedule_list[:2], "next-page-token"),
+                (sample_schedule_list[2:], None),
+            ]
+
+            response = client.get("/schedules/pipeline/test-pipeline")
+
+            assert response.status_code == status.HTTP_200_OK
+            data = response.json()
+            assert data["total"] == 3
+            assert len(data["schedules"]) == 3
+            # Verify SDK was called twice for pagination
+            assert mock_list.call_count == 2
 
     def test_list_schedules_empty(
         self,
@@ -127,8 +173,8 @@ class TestListSchedulesForPipelineEndpoint:
     ):
         """Test listing schedules when none exist."""
         with (
-            patch("dbrx_api.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
-            patch("dbrx_api.routes_schedule.list_schedules_sdk") as mock_list,
+            patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
+            patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
         ):
             mock_get_pipeline.return_value = mock_pipeline_for_schedule
             mock_list.return_value = ([], None)
@@ -142,13 +188,22 @@ class TestListSchedulesForPipelineEndpoint:
 
     def test_list_schedules_pipeline_not_found(self, client):
         """Test listing schedules for non-existent pipeline."""
-        with patch("dbrx_api.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline:
+        with patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline:
             mock_get_pipeline.return_value = None
 
             response = client.get("/schedules/pipeline/nonexistent-pipeline")
 
             assert response.status_code == status.HTTP_404_NOT_FOUND
             assert "not found" in response.json()["detail"].lower()
+
+    def test_list_schedules_invalid_page_size(self, client, mock_pipeline_for_schedule):
+        """Test that page_size=-1 is no longer valid for pipeline schedules."""
+        with patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline:
+            mock_get_pipeline.return_value = mock_pipeline_for_schedule
+
+            response = client.get("/schedules/pipeline/test-pipeline?page_size=-1")
+
+            assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
 
 class TestCreateScheduleEndpoint:
@@ -162,9 +217,9 @@ class TestCreateScheduleEndpoint:
     ):
         """Test successfully creating a schedule."""
         with (
-            patch("dbrx_api.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
-            patch("dbrx_api.routes_schedule.list_schedules_sdk") as mock_list,
-            patch("dbrx_api.routes_schedule.create_schedule_for_pipeline_sdk") as mock_create,
+            patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
+            patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
+            patch("dbrx_api.routes.routes_schedule.create_schedule_for_pipeline_sdk") as mock_create,
         ):
             mock_get_pipeline.return_value = mock_pipeline_for_schedule
             mock_list.return_value = ([], None)
@@ -188,9 +243,9 @@ class TestCreateScheduleEndpoint:
     ):
         """Test creating a schedule with minimal required fields."""
         with (
-            patch("dbrx_api.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
-            patch("dbrx_api.routes_schedule.list_schedules_sdk") as mock_list,
-            patch("dbrx_api.routes_schedule.create_schedule_for_pipeline_sdk") as mock_create,
+            patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
+            patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
+            patch("dbrx_api.routes.routes_schedule.create_schedule_for_pipeline_sdk") as mock_create,
         ):
             mock_get_pipeline.return_value = mock_pipeline_for_schedule
             mock_list.return_value = ([], None)
@@ -209,7 +264,7 @@ class TestCreateScheduleEndpoint:
         sample_create_schedule_request,
     ):
         """Test creating schedule for non-existent pipeline."""
-        with patch("dbrx_api.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline:
+        with patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline:
             mock_get_pipeline.return_value = None
 
             response = client.post(
@@ -230,8 +285,8 @@ class TestCreateScheduleEndpoint:
         existing_schedule = mock_schedule_info(cron_expression=sample_create_schedule_request["cron_expression"])
 
         with (
-            patch("dbrx_api.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
-            patch("dbrx_api.routes_schedule.list_schedules_sdk") as mock_list,
+            patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
+            patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
         ):
             mock_get_pipeline.return_value = mock_pipeline_for_schedule
             mock_list.return_value = ([existing_schedule], None)
@@ -252,9 +307,9 @@ class TestCreateScheduleEndpoint:
     ):
         """Test creating schedule when job name already exists."""
         with (
-            patch("dbrx_api.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
-            patch("dbrx_api.routes_schedule.list_schedules_sdk") as mock_list,
-            patch("dbrx_api.routes_schedule.create_schedule_for_pipeline_sdk") as mock_create,
+            patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
+            patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
+            patch("dbrx_api.routes.routes_schedule.create_schedule_for_pipeline_sdk") as mock_create,
         ):
             mock_get_pipeline.return_value = mock_pipeline_for_schedule
             mock_list.return_value = ([], None)
@@ -269,7 +324,7 @@ class TestCreateScheduleEndpoint:
 
     def test_create_schedule_invalid_cron(self, client, mock_pipeline_for_schedule):
         """Test creating schedule with invalid cron expression."""
-        with patch("dbrx_api.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline:
+        with patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline:
             mock_get_pipeline.return_value = mock_pipeline_for_schedule
 
             response = client.post(
@@ -280,11 +335,11 @@ class TestCreateScheduleEndpoint:
                 },
             )
 
-            assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+            assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
     def test_create_schedule_invalid_job_name(self, client, mock_pipeline_for_schedule):
         """Test creating schedule with invalid job name."""
-        with patch("dbrx_api.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline:
+        with patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline:
             mock_get_pipeline.return_value = mock_pipeline_for_schedule
 
             response = client.post(
@@ -295,7 +350,7 @@ class TestCreateScheduleEndpoint:
                 },
             )
 
-            assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+            assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
     def test_create_schedule_missing_required_fields(self, client):
         """Test creating schedule without required fields."""
@@ -304,7 +359,7 @@ class TestCreateScheduleEndpoint:
             json={},
         )
 
-        assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+        assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
 
 class TestUpdateCronExpressionEndpoint:
@@ -320,9 +375,9 @@ class TestUpdateCronExpressionEndpoint:
         schedule = mock_schedule_info(job_name="test-job", job_id="123")
 
         with (
-            patch("dbrx_api.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
-            patch("dbrx_api.routes_schedule.list_schedules_sdk") as mock_list,
-            patch("dbrx_api.routes_schedule.update_cron_expression_for_schedule_sdk") as mock_update,
+            patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
+            patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
+            patch("dbrx_api.routes.routes_schedule.update_cron_expression_for_schedule_sdk") as mock_update,
         ):
             mock_get_pipeline.return_value = mock_pipeline_for_schedule
             mock_list.return_value = ([schedule], None)
@@ -336,7 +391,7 @@ class TestUpdateCronExpressionEndpoint:
 
     def test_update_cron_pipeline_not_found(self, client):
         """Test updating cron for non-existent pipeline."""
-        with patch("dbrx_api.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline:
+        with patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline:
             mock_get_pipeline.return_value = None
 
             response = client.patch(
@@ -352,8 +407,8 @@ class TestUpdateCronExpressionEndpoint:
     ):
         """Test updating cron for non-existent schedule."""
         with (
-            patch("dbrx_api.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
-            patch("dbrx_api.routes_schedule.list_schedules_sdk") as mock_list,
+            patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
+            patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
         ):
             mock_get_pipeline.return_value = mock_pipeline_for_schedule
             mock_list.return_value = ([], None)
@@ -370,12 +425,36 @@ class TestUpdateCronExpressionEndpoint:
         mock_pipeline_for_schedule,
     ):
         """Test updating with invalid cron expression."""
-        with patch("dbrx_api.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline:
+        with patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline:
             mock_get_pipeline.return_value = mock_pipeline_for_schedule
 
             response = client.patch("/pipelines/test-pipeline/schedules/test-job/cron?cron_expression=invalid")
 
             assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+    def test_update_cron_same_value_conflict(
+        self,
+        client,
+        mock_pipeline_for_schedule,
+        mock_schedule_info,
+    ):
+        """Test updating cron expression with same value returns 409 conflict."""
+        existing_cron = "0 0 12 * * ?"
+        schedule = mock_schedule_info(job_name="test-job", job_id="123", cron_expression=existing_cron)
+
+        with (
+            patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
+            patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
+        ):
+            mock_get_pipeline.return_value = mock_pipeline_for_schedule
+            mock_list.return_value = ([schedule], None)
+
+            response = client.patch(
+                f"/pipelines/test-pipeline/schedules/test-job/cron?cron_expression={existing_cron}"
+            )
+
+            assert response.status_code == status.HTTP_409_CONFLICT
+            assert "already has cron expression" in response.json()["detail"].lower()
 
 
 class TestUpdateTimezoneEndpoint:
@@ -391,9 +470,9 @@ class TestUpdateTimezoneEndpoint:
         schedule = mock_schedule_info(job_name="test-job", job_id="123")
 
         with (
-            patch("dbrx_api.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
-            patch("dbrx_api.routes_schedule.list_schedules_sdk") as mock_list,
-            patch("dbrx_api.routes_schedule.update_timezone_for_schedule_sdk") as mock_update,
+            patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
+            patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
+            patch("dbrx_api.routes.routes_schedule.update_timezone_for_schedule_sdk") as mock_update,
         ):
             mock_get_pipeline.return_value = mock_pipeline_for_schedule
             mock_list.return_value = ([schedule], None)
@@ -411,13 +490,14 @@ class TestUpdateTimezoneEndpoint:
         mock_pipeline_for_schedule,
         mock_schedule_info,
     ):
-        """Test updating timezone defaults to UTC."""
-        schedule = mock_schedule_info(job_name="test-job", job_id="123")
+        """Test updating timezone defaults to UTC when current timezone is different."""
+        # Schedule has America/New_York timezone, updating without param should use UTC
+        schedule = mock_schedule_info(job_name="test-job", job_id="123", timezone="America/New_York")
 
         with (
-            patch("dbrx_api.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
-            patch("dbrx_api.routes_schedule.list_schedules_sdk") as mock_list,
-            patch("dbrx_api.routes_schedule.update_timezone_for_schedule_sdk") as mock_update,
+            patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
+            patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
+            patch("dbrx_api.routes.routes_schedule.update_timezone_for_schedule_sdk") as mock_update,
         ):
             mock_get_pipeline.return_value = mock_pipeline_for_schedule
             mock_list.return_value = ([schedule], None)
@@ -431,7 +511,7 @@ class TestUpdateTimezoneEndpoint:
 
     def test_update_timezone_pipeline_not_found(self, client):
         """Test updating timezone for non-existent pipeline."""
-        with patch("dbrx_api.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline:
+        with patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline:
             mock_get_pipeline.return_value = None
 
             response = client.patch("/pipelines/nonexistent-pipeline/schedules/test-job/timezone?time_zone=UTC")
@@ -445,8 +525,8 @@ class TestUpdateTimezoneEndpoint:
     ):
         """Test updating timezone for non-existent schedule."""
         with (
-            patch("dbrx_api.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
-            patch("dbrx_api.routes_schedule.list_schedules_sdk") as mock_list,
+            patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
+            patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
         ):
             mock_get_pipeline.return_value = mock_pipeline_for_schedule
             mock_list.return_value = ([], None)
@@ -454,6 +534,51 @@ class TestUpdateTimezoneEndpoint:
             response = client.patch("/pipelines/test-pipeline/schedules/nonexistent-job/timezone?time_zone=UTC")
 
             assert response.status_code == status.HTTP_404_NOT_FOUND
+
+    def test_update_timezone_same_value_conflict(
+        self,
+        client,
+        mock_pipeline_for_schedule,
+        mock_schedule_info,
+    ):
+        """Test updating timezone with same value returns 409 conflict."""
+        existing_timezone = "America/New_York"
+        schedule = mock_schedule_info(job_name="test-job", job_id="123", timezone=existing_timezone)
+
+        with (
+            patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
+            patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
+        ):
+            mock_get_pipeline.return_value = mock_pipeline_for_schedule
+            mock_list.return_value = ([schedule], None)
+
+            response = client.patch(
+                f"/pipelines/test-pipeline/schedules/test-job/timezone?time_zone={existing_timezone}"
+            )
+
+            assert response.status_code == status.HTTP_409_CONFLICT
+            assert "already has timezone" in response.json()["detail"].lower()
+
+    def test_update_timezone_same_utc_conflict(
+        self,
+        client,
+        mock_pipeline_for_schedule,
+        mock_schedule_info,
+    ):
+        """Test updating timezone to UTC when already UTC returns 409 conflict."""
+        schedule = mock_schedule_info(job_name="test-job", job_id="123", timezone="UTC")
+
+        with (
+            patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
+            patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
+        ):
+            mock_get_pipeline.return_value = mock_pipeline_for_schedule
+            mock_list.return_value = ([schedule], None)
+
+            response = client.patch("/pipelines/test-pipeline/schedules/test-job/timezone?time_zone=UTC")
+
+            assert response.status_code == status.HTTP_409_CONFLICT
+            assert "already has timezone" in response.json()["detail"].lower()
 
 
 class TestDeleteScheduleEndpoint:
@@ -466,8 +591,8 @@ class TestDeleteScheduleEndpoint:
     ):
         """Test successfully deleting a schedule."""
         with (
-            patch("dbrx_api.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
-            patch("dbrx_api.routes_schedule.delete_schedule_for_pipeline_sdk") as mock_delete,
+            patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
+            patch("dbrx_api.routes.routes_schedule.delete_schedule_for_pipeline_sdk") as mock_delete,
         ):
             mock_get_pipeline.return_value = mock_pipeline_for_schedule
             mock_delete.return_value = "Schedule deleted successfully"
@@ -485,8 +610,8 @@ class TestDeleteScheduleEndpoint:
     ):
         """Test deleting non-existent schedule."""
         with (
-            patch("dbrx_api.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
-            patch("dbrx_api.routes_schedule.delete_schedule_for_pipeline_sdk") as mock_delete,
+            patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
+            patch("dbrx_api.routes.routes_schedule.delete_schedule_for_pipeline_sdk") as mock_delete,
         ):
             mock_get_pipeline.return_value = mock_pipeline_for_schedule
             mock_delete.return_value = "Job not found: test-job"
@@ -502,8 +627,8 @@ class TestDeleteScheduleEndpoint:
     ):
         """Test deleting schedule with permission denied."""
         with (
-            patch("dbrx_api.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
-            patch("dbrx_api.routes_schedule.delete_schedule_for_pipeline_sdk") as mock_delete,
+            patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
+            patch("dbrx_api.routes.routes_schedule.delete_schedule_for_pipeline_sdk") as mock_delete,
         ):
             mock_get_pipeline.return_value = mock_pipeline_for_schedule
             mock_delete.return_value = "Permission denied: not an owner"
@@ -514,7 +639,7 @@ class TestDeleteScheduleEndpoint:
 
     def test_delete_schedule_pipeline_not_found(self, client):
         """Test deleting schedule for non-existent pipeline."""
-        with patch("dbrx_api.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline:
+        with patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline:
             mock_get_pipeline.return_value = None
 
             response = client.delete("/pipelines/nonexistent-pipeline/schedules/test-job")
@@ -532,8 +657,8 @@ class TestDeleteAllSchedulesEndpoint:
     ):
         """Test successfully deleting all schedules."""
         with (
-            patch("dbrx_api.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
-            patch("dbrx_api.routes_schedule.delete_schedule_for_pipeline_sdk") as mock_delete,
+            patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
+            patch("dbrx_api.routes.routes_schedule.delete_schedule_for_pipeline_sdk") as mock_delete,
         ):
             mock_get_pipeline.return_value = mock_pipeline_for_schedule
             mock_delete.return_value = "Deleted 3 schedule(s)"
@@ -551,8 +676,8 @@ class TestDeleteAllSchedulesEndpoint:
     ):
         """Test deleting all schedules when none exist."""
         with (
-            patch("dbrx_api.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
-            patch("dbrx_api.routes_schedule.delete_schedule_for_pipeline_sdk") as mock_delete,
+            patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
+            patch("dbrx_api.routes.routes_schedule.delete_schedule_for_pipeline_sdk") as mock_delete,
         ):
             mock_get_pipeline.return_value = mock_pipeline_for_schedule
             mock_delete.return_value = "No schedules found for pipeline"
@@ -563,7 +688,7 @@ class TestDeleteAllSchedulesEndpoint:
 
     def test_delete_all_schedules_pipeline_not_found(self, client):
         """Test deleting all schedules for non-existent pipeline."""
-        with patch("dbrx_api.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline:
+        with patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline:
             mock_get_pipeline.return_value = None
 
             response = client.delete("/pipelines/nonexistent-pipeline/schedules")
@@ -586,9 +711,9 @@ class TestCreateScheduleRequestValidation:
 
         for cron in valid_crons:
             with (
-                patch("dbrx_api.routes_schedule.get_pipeline_by_name_sdk") as mock_get,
-                patch("dbrx_api.routes_schedule.list_schedules_sdk") as mock_list,
-                patch("dbrx_api.routes_schedule.create_schedule_for_pipeline_sdk") as mock_create,
+                patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get,
+                patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
+                patch("dbrx_api.routes.routes_schedule.create_schedule_for_pipeline_sdk") as mock_create,
             ):
                 mock_get.return_value = mock_pipeline_for_schedule
                 mock_list.return_value = ([], None)
@@ -610,7 +735,7 @@ class TestCreateScheduleRequestValidation:
             "",  # Empty
         ]
 
-        with patch("dbrx_api.routes_schedule.get_pipeline_by_name_sdk") as mock_get:
+        with patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get:
             mock_get.return_value = mock_pipeline_for_schedule
 
             for cron in invalid_crons:
@@ -619,7 +744,7 @@ class TestCreateScheduleRequestValidation:
                     json={"job_name": "test-job", "cron_expression": cron},
                 )
 
-                assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY, f"Should fail for cron: {cron}"
+                assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, f"Should fail for cron: {cron}"
 
     def test_valid_job_names(self, client, mock_pipeline_for_schedule):
         """Test various valid job names."""
@@ -633,9 +758,9 @@ class TestCreateScheduleRequestValidation:
 
         for name in valid_names:
             with (
-                patch("dbrx_api.routes_schedule.get_pipeline_by_name_sdk") as mock_get,
-                patch("dbrx_api.routes_schedule.list_schedules_sdk") as mock_list,
-                patch("dbrx_api.routes_schedule.create_schedule_for_pipeline_sdk") as mock_create,
+                patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get,
+                patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
+                patch("dbrx_api.routes.routes_schedule.create_schedule_for_pipeline_sdk") as mock_create,
             ):
                 mock_get.return_value = mock_pipeline_for_schedule
                 mock_list.return_value = ([], None)
@@ -658,7 +783,7 @@ class TestCreateScheduleRequestValidation:
             "   ",  # Whitespace only
         ]
 
-        with patch("dbrx_api.routes_schedule.get_pipeline_by_name_sdk") as mock_get:
+        with patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get:
             mock_get.return_value = mock_pipeline_for_schedule
 
             for name in invalid_names:
@@ -667,4 +792,171 @@ class TestCreateScheduleRequestValidation:
                     json={"job_name": name, "cron_expression": "0 0 12 * * ?"},
                 )
 
-                assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY, f"Should fail for name: {name}"
+                assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, f"Should fail for name: {name}"
+
+
+class TestScheduleErrorHandling:
+    """Tests for error handling in schedule endpoints."""
+
+    def test_create_schedule_sdk_error(
+        self,
+        client,
+        mock_pipeline_for_schedule,
+        sample_create_schedule_request,
+    ):
+        """Test create schedule when SDK returns an error."""
+        with (
+            patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
+            patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
+            patch("dbrx_api.routes.routes_schedule.create_schedule_for_pipeline_sdk") as mock_create,
+        ):
+            mock_get_pipeline.return_value = mock_pipeline_for_schedule
+            mock_list.return_value = ([], None)
+            mock_create.return_value = "Error: Failed to create schedule due to network issue"
+
+            response = client.post(
+                "/pipelines/test-pipeline/schedules",
+                json=sample_create_schedule_request,
+            )
+
+            assert response.status_code == status.HTTP_400_BAD_REQUEST
+            assert "error" in response.json()["detail"].lower()
+
+    def test_update_cron_permission_denied(
+        self,
+        client,
+        mock_pipeline_for_schedule,
+        mock_schedule_info,
+    ):
+        """Test updating cron expression with permission denied."""
+        schedule = mock_schedule_info(job_name="test-job", job_id="123")
+
+        with (
+            patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
+            patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
+            patch("dbrx_api.routes.routes_schedule.update_cron_expression_for_schedule_sdk") as mock_update,
+        ):
+            mock_get_pipeline.return_value = mock_pipeline_for_schedule
+            mock_list.return_value = ([schedule], None)
+            mock_update.return_value = "Permission denied: User is not the owner of this job"
+
+            response = client.patch("/pipelines/test-pipeline/schedules/test-job/cron?cron_expression=0 0 6 * * ?")
+
+            assert response.status_code == status.HTTP_403_FORBIDDEN
+            assert "permission denied" in response.json()["detail"].lower()
+
+    def test_update_cron_sdk_error(
+        self,
+        client,
+        mock_pipeline_for_schedule,
+        mock_schedule_info,
+    ):
+        """Test updating cron expression when SDK returns an error."""
+        schedule = mock_schedule_info(job_name="test-job", job_id="123")
+
+        with (
+            patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
+            patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
+            patch("dbrx_api.routes.routes_schedule.update_cron_expression_for_schedule_sdk") as mock_update,
+        ):
+            mock_get_pipeline.return_value = mock_pipeline_for_schedule
+            mock_list.return_value = ([schedule], None)
+            mock_update.return_value = "Error: Failed to update schedule"
+
+            response = client.patch("/pipelines/test-pipeline/schedules/test-job/cron?cron_expression=0 0 6 * * ?")
+
+            assert response.status_code == status.HTTP_400_BAD_REQUEST
+            assert "error" in response.json()["detail"].lower()
+
+    def test_update_timezone_permission_denied(
+        self,
+        client,
+        mock_pipeline_for_schedule,
+        mock_schedule_info,
+    ):
+        """Test updating timezone with permission denied."""
+        schedule = mock_schedule_info(job_name="test-job", job_id="123", timezone="America/New_York")
+
+        with (
+            patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
+            patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
+            patch("dbrx_api.routes.routes_schedule.update_timezone_for_schedule_sdk") as mock_update,
+        ):
+            mock_get_pipeline.return_value = mock_pipeline_for_schedule
+            mock_list.return_value = ([schedule], None)
+            mock_update.return_value = "Permission denied: User is not the owner of this job"
+
+            response = client.patch("/pipelines/test-pipeline/schedules/test-job/timezone?time_zone=UTC")
+
+            assert response.status_code == status.HTTP_403_FORBIDDEN
+            assert "permission denied" in response.json()["detail"].lower()
+
+    def test_update_timezone_sdk_error(
+        self,
+        client,
+        mock_pipeline_for_schedule,
+        mock_schedule_info,
+    ):
+        """Test updating timezone when SDK returns an error."""
+        schedule = mock_schedule_info(job_name="test-job", job_id="123", timezone="America/New_York")
+
+        with (
+            patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
+            patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
+            patch("dbrx_api.routes.routes_schedule.update_timezone_for_schedule_sdk") as mock_update,
+        ):
+            mock_get_pipeline.return_value = mock_pipeline_for_schedule
+            mock_list.return_value = ([schedule], None)
+            mock_update.return_value = "Error: Failed to update timezone"
+
+            response = client.patch("/pipelines/test-pipeline/schedules/test-job/timezone?time_zone=UTC")
+
+            assert response.status_code == status.HTTP_400_BAD_REQUEST
+            assert "error" in response.json()["detail"].lower()
+
+
+class TestQuartzCronValidationFunction:
+    """Tests for validate_quartz_cron function directly."""
+
+    def test_validate_quartz_cron_valid(self):
+        """Test valid Quartz cron expressions."""
+        from dbrx_api.routes.routes_schedule import validate_quartz_cron
+
+        valid_crons = [
+            "0 0 12 * * ?",
+            "0 30 9 ? * MON-FRI",
+            "0 0 0 1 * ?",
+            "0 0 */2 * * ?",
+            "0 15 10 ? * * 2024",  # 7 fields with year
+        ]
+
+        for cron in valid_crons:
+            assert validate_quartz_cron(cron) is True, f"Should be valid: {cron}"
+
+    def test_validate_quartz_cron_invalid_pattern(self):
+        """Test cron expressions that fail pattern match."""
+        from dbrx_api.routes.routes_schedule import validate_quartz_cron
+
+        invalid_crons = [
+            "invalid",
+            "* * * * *",  # Only 5 fields
+            "",
+            "   ",
+        ]
+
+        for cron in invalid_crons:
+            assert validate_quartz_cron(cron) is False, f"Should be invalid: {cron}"
+
+    def test_validate_quartz_cron_invalid_parts(self):
+        """Test cron expressions with invalid characters in parts."""
+        from dbrx_api.routes.routes_schedule import validate_quartz_cron
+
+        # These should fail the individual part validation (line 52)
+        invalid_crons = [
+            "0 0 12 * * @",  # @ not allowed
+            "0 0 12 * * $SUN",  # $ not allowed
+            "0 0 12 * * !MON",  # ! not allowed
+        ]
+
+        for cron in invalid_crons:
+            assert validate_quartz_cron(cron) is False, f"Should be invalid: {cron}"

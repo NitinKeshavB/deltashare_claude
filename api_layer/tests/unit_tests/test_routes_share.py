@@ -584,7 +584,7 @@ class TestDatabricksErrorHandling:
         from databricks.sdk.errors import Unauthenticated
 
         # Mock the business logic to raise Unauthenticated
-        with patch("dbrx_api.routes_share.get_shares") as mock_get:
+        with patch("dbrx_api.routes.routes_share.get_shares") as mock_get:
             mock_get.side_effect = Unauthenticated("Invalid token")
 
             response = client.get("/shares/test_share")
@@ -598,7 +598,7 @@ class TestDatabricksErrorHandling:
 
         from databricks.sdk.errors import PermissionDenied
 
-        with patch("dbrx_api.routes_share.get_shares") as mock_get:
+        with patch("dbrx_api.routes.routes_share.get_shares") as mock_get:
             mock_get.side_effect = PermissionDenied("User not authorized")
 
             response = client.get("/shares/test_share")
@@ -612,7 +612,7 @@ class TestDatabricksErrorHandling:
 
         from databricks.sdk.errors import NotFound
 
-        with patch("dbrx_api.routes_share.get_shares") as mock_get:
+        with patch("dbrx_api.routes.routes_share.get_shares") as mock_get:
             mock_get.side_effect = NotFound("Resource not found")
 
             response = client.get("/shares/test_share")
@@ -626,7 +626,7 @@ class TestDatabricksErrorHandling:
 
         from databricks.sdk.errors import BadRequest
 
-        with patch("dbrx_api.routes_share.get_shares") as mock_get:
+        with patch("dbrx_api.routes.routes_share.get_shares") as mock_get:
             mock_get.side_effect = BadRequest("Invalid parameter")
 
             response = client.get("/shares/test_share")
@@ -639,7 +639,7 @@ class TestDatabricksErrorHandling:
 
         from databricks.sdk.errors import DatabricksError
 
-        with patch("dbrx_api.routes_share.get_shares") as mock_get:
+        with patch("dbrx_api.routes.routes_share.get_shares") as mock_get:
             mock_get.side_effect = DatabricksError("Some internal error")
 
             response = client.get("/shares/test_share")

@@ -353,7 +353,7 @@ class TestIntegrationLogging:
 
     def test_api_logs_on_request(self, client, mock_share_business_logic):
         """Test that API logs are created on request."""
-        with patch("dbrx_api.routes_share.logger") as mock_logger:
+        with patch("dbrx_api.routes.routes_share.logger") as mock_logger:
             response = client.get("/shares/test_share")
 
             assert response.status_code == 200
@@ -365,7 +365,7 @@ class TestIntegrationLogging:
         """Test that API logs errors appropriately."""
         mock_share_business_logic["get"].return_value = None
 
-        with patch("dbrx_api.routes_share.logger") as mock_logger:
+        with patch("dbrx_api.routes.routes_share.logger") as mock_logger:
             response = client.get("/shares/nonexistent_share")
 
             assert response.status_code == 404

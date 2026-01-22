@@ -443,11 +443,21 @@ def delete_schedule_for_pipeline(
                 # Get job details to check if it's for our pipeline
                 job_details = w_client.jobs.get(job_id=job.job_id)
                 if job_details.settings and job_details.settings.tasks:
+                    is_pipeline_job = False
                     for task in job_details.settings.tasks:
-                        if task.pipeline_task and task.pipeline_task.pipeline_id == pipeline_id:
-                            w_client.jobs.delete(job_id=job.job_id)
-                            deleted_jobs.append(job_details.settings.name or str(job.job_id))
-                            break  # Job deleted, move to next job
+                        # Check if this task is a pipeline task for our specific pipeline
+                        if (
+                            task.pipeline_task is not None
+                            and task.pipeline_task.pipeline_id is not None
+                            and str(task.pipeline_task.pipeline_id) == str(pipeline_id)
+                        ):
+                            is_pipeline_job = True
+                            break
+
+                    # Only delete if this job is specifically for our pipeline
+                    if is_pipeline_job:
+                        w_client.jobs.delete(job_id=job.job_id)
+                        deleted_jobs.append(job_details.settings.name or str(job.job_id))
 
             if not deleted_jobs:
                 return f"No schedules found for pipeline: {pipeline_id}"

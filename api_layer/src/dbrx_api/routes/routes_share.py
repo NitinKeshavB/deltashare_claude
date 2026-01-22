@@ -22,9 +22,9 @@ from dbrx_api.dltshr.share import get_shares
 from dbrx_api.dltshr.share import list_shares_all
 from dbrx_api.dltshr.share import remove_recipients_from_share as removing_recipients_from_share
 from dbrx_api.dltshr.share import revoke_data_object_from_share
-from dbrx_api.schemas import AddDataObjectsRequest
-from dbrx_api.schemas import GetSharesQueryParams
-from dbrx_api.schemas import GetSharesResponse
+from dbrx_api.schemas.schemas import AddDataObjectsRequest
+from dbrx_api.schemas.schemas import GetSharesQueryParams
+from dbrx_api.schemas.schemas import GetSharesResponse
 
 ROUTER_SHARE = APIRouter(tags=["Shares"])
 
