@@ -25,8 +25,8 @@ from dbrx_api.dltshr.recipient import revoke_recipient_ip
 from dbrx_api.dltshr.recipient import rotate_recipient_token
 from dbrx_api.dltshr.recipient import update_recipient_description
 from dbrx_api.dltshr.recipient import update_recipient_expiration_time
-from dbrx_api.schemas import GetRecipientsQueryParams
-from dbrx_api.schemas import GetRecipientsResponse
+from dbrx_api.schemas.schemas import GetRecipientsQueryParams
+from dbrx_api.schemas.schemas import GetRecipientsResponse
 
 ROUTER_RECIPIENT = APIRouter(tags=["Recipients"])
 

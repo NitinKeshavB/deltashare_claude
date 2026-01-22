@@ -32,6 +32,7 @@ ROUTER_DBRX_SCHEDULE = APIRouter(tags=["Schedule"])
 DATABRICKS_JOB_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_\-\s\.]+$")
 DATABRICKS_JOB_NAME_MAX_LENGTH = 256
 
+# Quartz cron pattern: 6 required fields + optional 7th (year)
 QUARTZ_CRON_PATTERN = re.compile(r"^(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)(\s+\S+)?$")
 
 
@@ -111,7 +112,7 @@ class CreateScheduleRequest(BaseModel):
     "/schedules",
     responses={
         status.HTTP_200_OK: {
-            "description": "List of all schedules",
+            "description": "List of all schedules (auto-paginated)",
             "content": {
                 "application/json": {
                     "example": {
@@ -130,25 +131,30 @@ async def list_schedules_all(
     request: Request,
     response: Response,
     workspace_url: str = Depends(get_workspace_url),
-    page_size: int = Query(default=25, ge=-1, le=100, description="Number of results per page. Use -1 to fetch all."),
-    page_token: Optional[str] = Query(default=None, description="Token for pagination"),
+    page_size: int = Query(
+        default=100,
+        ge=1,
+        le=100,
+        description="Number of results to fetch per internal API call (default: 100)",
+    ),
     pipeline_name: Optional[str] = Query(default=None, description="Filter by pipeline name"),
 ) -> dict:
     """
     List all schedules across all pipelines.
 
+    This endpoint automatically handles pagination internally and returns all schedules.
+    The page_size parameter controls the batch size for internal API calls.
+
     Args:
-        page_size: Number of results per page (use -1 to fetch all)
-        page_token: Pagination token for next page
+        page_size: Number of results per internal API call (default: 100)
         pipeline_name: Optional filter by pipeline name
 
     Returns:
-        List of schedules with pagination info
+        Complete list of all schedules
     """
     logger.info(
-        "Listing all schedules",
+        "Listing all schedules (auto-paginated)",
         page_size=page_size,
-        page_token=page_token,
         pipeline_name=pipeline_name,
         method=request.method,
         path=request.url.path,
@@ -160,7 +166,7 @@ async def list_schedules_all(
     if pipeline_name:
         pipelines = list_pipelines_with_search_sdk(
             dltshr_workspace_url=workspace_url,
-            filter_search=pipeline_name,
+            filter_expr=pipeline_name,
         )
         if pipelines:
             pipeline_ids = [p.pipeline_id for p in pipelines if p.pipeline_id]
@@ -168,46 +174,39 @@ async def list_schedules_all(
             return {
                 "total": 0,
                 "schedules": [],
-                "has_more": False,
-                "next_page_token": None,
             }
 
-    # Fetch all schedules if page_size is -1
-    if page_size == -1:
-        all_schedules = []
-        current_token = page_token
-        while True:
-            schedules, next_token = list_schedules_sdk(
-                dltshr_workspace_url=workspace_url,
-                page_size=100,
-                page_token=current_token,
-                pipeline_ids=pipeline_ids,
-            )
-            all_schedules.extend(schedules)
-            if not next_token:
-                break
-            current_token = next_token
+    # Automatically fetch all schedules using pagination
+    all_schedules: List[dict] = []
+    current_token: Optional[str] = None
 
-        return {
-            "total": len(all_schedules),
-            "schedules": all_schedules,
-            "has_more": False,
-            "next_page_token": None,
-        }
+    while True:
+        schedules, next_token = list_schedules_sdk(
+            dltshr_workspace_url=workspace_url,
+            max_results=page_size,
+            page_token=current_token,
+            pipeline_ids=pipeline_ids,
+        )
+        all_schedules.extend(schedules)
 
-    # Normal paginated fetch
-    schedules, next_token = list_schedules_sdk(
-        dltshr_workspace_url=workspace_url,
-        page_size=page_size,
-        page_token=page_token,
-        pipeline_ids=pipeline_ids,
+        if not next_token:
+            break
+        current_token = next_token
+
+        logger.debug(
+            "Fetching next page of schedules",
+            fetched_so_far=len(all_schedules),
+            has_more=True,
+        )
+
+    logger.info(
+        "Completed fetching all schedules",
+        total_schedules=len(all_schedules),
     )
 
     return {
-        "total": len(schedules),
-        "schedules": schedules,
-        "has_more": next_token is not None,
-        "next_page_token": next_token,
+        "total": len(all_schedules),
+        "schedules": all_schedules,
     }
 
 
@@ -215,7 +214,7 @@ async def list_schedules_all(
     "/schedules/pipeline/{pipeline_name}",
     responses={
         status.HTTP_200_OK: {
-            "description": "List of schedules for the pipeline",
+            "description": "List of schedules for the pipeline (auto-paginated)",
         },
         status.HTTP_404_NOT_FOUND: {
             "description": "Pipeline not found",
@@ -228,25 +227,30 @@ async def list_schedules_for_pipeline(
     response: Response,
     pipeline_name: str,
     workspace_url: str = Depends(get_workspace_url),
-    page_size: int = Query(default=25, ge=-1, le=100, description="Number of results per page. Use -1 to fetch all."),
-    page_token: Optional[str] = Query(default=None, description="Token for pagination"),
+    page_size: int = Query(
+        default=100,
+        ge=1,
+        le=100,
+        description="Number of results to fetch per internal API call (default: 100)",
+    ),
 ) -> dict:
     """
     List all schedules for a specific pipeline.
 
+    This endpoint automatically handles pagination internally and returns all schedules.
+    The page_size parameter controls the batch size for internal API calls.
+
     Args:
         pipeline_name: Name of the pipeline
-        page_size: Number of results per page (use -1 to fetch all)
-        page_token: Pagination token for next page
+        page_size: Number of results per internal API call (default: 100)
 
     Returns:
-        List of schedules for the pipeline
+        Complete list of all schedules for the pipeline
     """
     logger.info(
-        "Listing schedules for pipeline",
+        "Listing schedules for pipeline (auto-paginated)",
         pipeline_name=pipeline_name,
         page_size=page_size,
-        page_token=page_token,
         method=request.method,
         path=request.url.path,
         workspace_url=workspace_url,
@@ -265,46 +269,41 @@ async def list_schedules_for_pipeline(
 
     pipeline_id = pipeline.pipeline_id
 
-    # Fetch all schedules if page_size is -1
-    if page_size == -1:
-        all_schedules = []
-        current_token = page_token
-        while True:
-            schedules, next_token = list_schedules_sdk(
-                dltshr_workspace_url=workspace_url,
-                page_size=100,
-                page_token=current_token,
-                pipeline_ids=[pipeline_id],
-            )
-            all_schedules.extend(schedules)
-            if not next_token:
-                break
-            current_token = next_token
+    # Automatically fetch all schedules using pagination
+    all_schedules: List[dict] = []
+    current_token: Optional[str] = None
 
-        return {
-            "pipeline_name": pipeline_name,
-            "pipeline_id": pipeline_id,
-            "total": len(all_schedules),
-            "schedules": all_schedules,
-            "has_more": False,
-            "next_page_token": None,
-        }
+    while True:
+        schedules, next_token = list_schedules_sdk(
+            dltshr_workspace_url=workspace_url,
+            max_results=page_size,
+            page_token=current_token,
+            pipeline_ids=[pipeline_id],
+        )
+        all_schedules.extend(schedules)
 
-    # Normal paginated fetch
-    schedules, next_token = list_schedules_sdk(
-        dltshr_workspace_url=workspace_url,
-        page_size=page_size,
-        page_token=page_token,
-        pipeline_ids=[pipeline_id],
+        if not next_token:
+            break
+        current_token = next_token
+
+        logger.debug(
+            "Fetching next page of schedules for pipeline",
+            pipeline_name=pipeline_name,
+            fetched_so_far=len(all_schedules),
+            has_more=True,
+        )
+
+    logger.info(
+        "Completed fetching all schedules for pipeline",
+        pipeline_name=pipeline_name,
+        total_schedules=len(all_schedules),
     )
 
     return {
         "pipeline_name": pipeline_name,
         "pipeline_id": pipeline_id,
-        "total": len(schedules),
-        "schedules": schedules,
-        "has_more": next_token is not None,
-        "next_page_token": next_token,
+        "total": len(all_schedules),
+        "schedules": all_schedules,
     }
 
 
@@ -395,7 +394,7 @@ async def create_schedule_for_pipeline(
         dltshr_workspace_url=workspace_url,
         pipeline_id=pipeline_id,
         job_name=schedule_request.job_name,
-        quartz_cron_expression=cron_clean,
+        cron_expression=cron_clean,
         time_zone=schedule_request.time_zone,
         paused=schedule_request.paused,
         email_notifications=schedule_request.email_notifications,
@@ -452,6 +451,12 @@ async def create_schedule_for_pipeline(
         status.HTTP_403_FORBIDDEN: {
             "description": "Permission denied",
             "content": {"application/json": {"example": {"detail": "Permission denied: User is not the owner"}}},
+        },
+        status.HTTP_409_CONFLICT: {
+            "description": "Schedule already has this cron expression",
+            "content": {
+                "application/json": {"example": {"detail": "Schedule already has cron expression: 0 0 12 * * ?"}}
+            },
         },
     },
 )
@@ -514,15 +519,26 @@ async def update_cron_expression_for_schedule(
     )
 
     job_id = None
+    existing_cron = None
     for schedule in schedules:
         if schedule.get("job_name") == job_name:
             job_id = schedule.get("job_id")
+            # Get existing cron expression from schedule
+            cron_schedule = schedule.get("cron_schedule", {})
+            existing_cron = cron_schedule.get("cron_expression") if cron_schedule else None
             break
 
     if not job_id:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Schedule not found: {job_name} for pipeline {pipeline_name}",
+        )
+
+    # Check if the new cron expression is the same as the existing one
+    if existing_cron and existing_cron == cron_expression:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Schedule '{job_name}' already has cron expression: {cron_expression}",
         )
 
     # Update the cron expression
@@ -572,6 +588,10 @@ async def update_cron_expression_for_schedule(
         status.HTTP_403_FORBIDDEN: {
             "description": "Permission denied",
             "content": {"application/json": {"example": {"detail": "Permission denied: User is not the owner"}}},
+        },
+        status.HTTP_409_CONFLICT: {
+            "description": "Schedule already has this timezone",
+            "content": {"application/json": {"example": {"detail": "Schedule already has timezone: UTC"}}},
         },
     },
 )
@@ -624,15 +644,26 @@ async def update_timezone_for_schedule(
     )
 
     job_id = None
+    existing_timezone = None
     for schedule in schedules:
         if schedule.get("job_name") == job_name:
             job_id = schedule.get("job_id")
+            # Get existing timezone from schedule (field is "timezone" in SDK response)
+            cron_schedule = schedule.get("cron_schedule", {})
+            existing_timezone = cron_schedule.get("timezone") if cron_schedule else None
             break
 
     if not job_id:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Schedule not found: {job_name} for pipeline {pipeline_name}",
+        )
+
+    # Check if the new timezone is the same as the existing one
+    if existing_timezone and existing_timezone == time_zone:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Schedule '{job_name}' already has timezone: {time_zone}",
         )
 
     # Update the timezone

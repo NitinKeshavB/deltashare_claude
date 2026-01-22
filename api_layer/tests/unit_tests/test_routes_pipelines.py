@@ -29,7 +29,7 @@ class TestUpdatePipelineContinuousEndpoint:
         sample_update_continuous_request,
     ):
         """Test successfully updating pipeline to continuous mode."""
-        with patch("dbrx_api.routes_pipelines.update_pipeline_continuous_sdk") as mock_update:
+        with patch("dbrx_api.routes.routes_pipelines.update_pipeline_continuous_sdk") as mock_update:
             mock_update.return_value = None  # Success
 
             response = client.put(
@@ -50,7 +50,7 @@ class TestUpdatePipelineContinuousEndpoint:
         mock_auth_token,
     ):
         """Test successfully updating pipeline to triggered mode."""
-        with patch("dbrx_api.routes_pipelines.update_pipeline_continuous_sdk") as mock_update:
+        with patch("dbrx_api.routes.routes_pipelines.update_pipeline_continuous_sdk") as mock_update:
             mock_update.return_value = None  # Success
 
             response = client.put(
@@ -70,7 +70,7 @@ class TestUpdatePipelineContinuousEndpoint:
         sample_update_continuous_request,
     ):
         """Test updating continuous mode when pipeline doesn't exist."""
-        with patch("dbrx_api.routes_pipelines.update_pipeline_continuous_sdk") as mock_update:
+        with patch("dbrx_api.routes.routes_pipelines.update_pipeline_continuous_sdk") as mock_update:
             mock_update.return_value = "Pipeline not found: nonexistent-pipeline"
 
             response = client.put(
@@ -88,7 +88,7 @@ class TestUpdatePipelineContinuousEndpoint:
         sample_update_continuous_request,
     ):
         """Test updating continuous mode with permission denied."""
-        with patch("dbrx_api.routes_pipelines.update_pipeline_continuous_sdk") as mock_update:
+        with patch("dbrx_api.routes.routes_pipelines.update_pipeline_continuous_sdk") as mock_update:
             mock_update.return_value = "Permission denied: User is not an owner"
 
             response = client.put(
@@ -136,7 +136,7 @@ class TestPipelineFullRefreshEndpoint:
         mock_start_update_response,
     ):
         """Test successfully starting full refresh."""
-        with patch("dbrx_api.routes_pipelines.pipeline_full_refresh_sdk") as mock_refresh:
+        with patch("dbrx_api.routes.routes_pipelines.pipeline_full_refresh_sdk") as mock_refresh:
             mock_refresh.return_value = mock_start_update_response()
 
             response = client.post("/pipelines/test-pipeline/full-refresh")
@@ -157,7 +157,7 @@ class TestPipelineFullRefreshEndpoint:
         mock_auth_token,
     ):
         """Test full refresh when pipeline doesn't exist."""
-        with patch("dbrx_api.routes_pipelines.pipeline_full_refresh_sdk") as mock_refresh:
+        with patch("dbrx_api.routes.routes_pipelines.pipeline_full_refresh_sdk") as mock_refresh:
             mock_refresh.return_value = "Pipeline not found: nonexistent-pipeline"
 
             response = client.post("/pipelines/nonexistent-pipeline/full-refresh")
@@ -171,7 +171,7 @@ class TestPipelineFullRefreshEndpoint:
         mock_auth_token,
     ):
         """Test full refresh timeout."""
-        with patch("dbrx_api.routes_pipelines.pipeline_full_refresh_sdk") as mock_refresh:
+        with patch("dbrx_api.routes.routes_pipelines.pipeline_full_refresh_sdk") as mock_refresh:
             mock_refresh.return_value = (
                 "Pipeline did not stop within 600 seconds (10 minutes). Current state: STOPPING"
             )
@@ -187,7 +187,7 @@ class TestPipelineFullRefreshEndpoint:
         mock_auth_token,
     ):
         """Test full refresh with permission denied."""
-        with patch("dbrx_api.routes_pipelines.pipeline_full_refresh_sdk") as mock_refresh:
+        with patch("dbrx_api.routes.routes_pipelines.pipeline_full_refresh_sdk") as mock_refresh:
             mock_refresh.return_value = "Permission denied: User is not the owner"
 
             response = client.post("/pipelines/test-pipeline/full-refresh")
@@ -201,7 +201,7 @@ class TestPipelineFullRefreshEndpoint:
         mock_auth_token,
     ):
         """Test full refresh with generic error."""
-        with patch("dbrx_api.routes_pipelines.pipeline_full_refresh_sdk") as mock_refresh:
+        with patch("dbrx_api.routes.routes_pipelines.pipeline_full_refresh_sdk") as mock_refresh:
             mock_refresh.return_value = "Some unexpected error occurred"
 
             response = client.post("/pipelines/test-pipeline/full-refresh")
@@ -220,8 +220,8 @@ class TestDeletePipelineEndpoint:
         mock_pipeline_state_info,
     ):
         """Test successfully deleting a pipeline."""
-        with patch("dbrx_api.routes_pipelines.get_pipeline_by_name_sdk") as mock_get:
-            with patch("dbrx_api.routes_pipelines.delete_pipeline_sdk") as mock_delete:
+        with patch("dbrx_api.routes.routes_pipelines.get_pipeline_by_name_sdk") as mock_get:
+            with patch("dbrx_api.routes.routes_pipelines.delete_pipeline_sdk") as mock_delete:
                 mock_get.return_value = mock_pipeline_state_info()
                 mock_delete.return_value = None  # Success
 
@@ -241,7 +241,7 @@ class TestDeletePipelineEndpoint:
         mock_auth_token,
     ):
         """Test deleting non-existent pipeline."""
-        with patch("dbrx_api.routes_pipelines.get_pipeline_by_name_sdk") as mock_get:
+        with patch("dbrx_api.routes.routes_pipelines.get_pipeline_by_name_sdk") as mock_get:
             mock_get.return_value = None
 
             response = client.delete("/pipelines/nonexistent-pipeline")
@@ -256,8 +256,8 @@ class TestDeletePipelineEndpoint:
         mock_pipeline_state_info,
     ):
         """Test deleting pipeline with permission denied."""
-        with patch("dbrx_api.routes_pipelines.get_pipeline_by_name_sdk") as mock_get:
-            with patch("dbrx_api.routes_pipelines.delete_pipeline_sdk") as mock_delete:
+        with patch("dbrx_api.routes.routes_pipelines.get_pipeline_by_name_sdk") as mock_get:
+            with patch("dbrx_api.routes.routes_pipelines.delete_pipeline_sdk") as mock_delete:
                 mock_get.return_value = mock_pipeline_state_info()
                 mock_delete.return_value = "User is not an owner of the pipeline"
 
@@ -277,7 +277,7 @@ class TestGetPipelineByNameEndpoint:
         mock_get_pipeline_response,
     ):
         """Test successfully retrieving a pipeline by name."""
-        with patch("dbrx_api.routes_pipelines.get_pipeline_by_name_sdk") as mock_get:
+        with patch("dbrx_api.routes.routes_pipelines.get_pipeline_by_name_sdk") as mock_get:
             pipeline = mock_get_pipeline_response()
             mock_get.return_value = pipeline
 
@@ -292,7 +292,7 @@ class TestGetPipelineByNameEndpoint:
         mock_auth_token,
     ):
         """Test retrieving non-existent pipeline."""
-        with patch("dbrx_api.routes_pipelines.get_pipeline_by_name_sdk") as mock_get:
+        with patch("dbrx_api.routes.routes_pipelines.get_pipeline_by_name_sdk") as mock_get:
             mock_get.return_value = None
 
             response = client.get("/pipelines/nonexistent-pipeline")
@@ -330,7 +330,7 @@ class TestListPipelinesEndpoint:
         mock_auth_token,
     ):
         """Test listing pipelines when none exist."""
-        with patch("dbrx_api.routes_pipelines.list_pipelines_sdk") as mock_list:
+        with patch("dbrx_api.routes.routes_pipelines.list_pipelines_sdk") as mock_list:
             mock_list.return_value = []
 
             response = client.get("/pipelines")

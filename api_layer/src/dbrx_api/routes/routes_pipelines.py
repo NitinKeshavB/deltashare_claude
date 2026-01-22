@@ -22,12 +22,12 @@ from dbrx_api.jobs.dbrx_pipelines import list_pipelines_with_search_criteria as 
 from dbrx_api.jobs.dbrx_pipelines import pipeline_full_refresh as pipeline_full_refresh_sdk
 from dbrx_api.jobs.dbrx_pipelines import update_pipeline_continuous as update_pipeline_continuous_sdk
 from dbrx_api.jobs.dbrx_pipelines import update_pipeline_target_configuration as update_pipeline_configuration_sdk
-from dbrx_api.schemas import CreatePipelineRequest
-from dbrx_api.schemas import GetPipelinesQueryParams
-from dbrx_api.schemas import UpdatePipelineConfigurationModel
-from dbrx_api.schemas import UpdatePipelineContinuousModel
-from dbrx_api.schemas import UpdatePipelineLibrariesModel
-from dbrx_api.schemas import UpdatePipelineNotificationsModel
+from dbrx_api.schemas.schemas import CreatePipelineRequest
+from dbrx_api.schemas.schemas import GetPipelinesQueryParams
+from dbrx_api.schemas.schemas import UpdatePipelineConfigurationModel
+from dbrx_api.schemas.schemas import UpdatePipelineContinuousModel
+from dbrx_api.schemas.schemas import UpdatePipelineLibrariesModel
+from dbrx_api.schemas.schemas import UpdatePipelineNotificationsModel
 
 ROUTER_DBRX_PIPELINES = APIRouter(tags=["Pipelines"])
 
