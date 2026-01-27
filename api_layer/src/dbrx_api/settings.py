@@ -1,9 +1,16 @@
 """Settings for the files API."""
 
+import os
+from typing import Any
+from typing import Dict
 from typing import Optional
 
+from loguru import logger
 from pydantic_settings import BaseSettings
 from pydantic_settings import SettingsConfigDict
+
+from dbrx_api.config.keyvault_loader import KeyVaultError
+from dbrx_api.config.keyvault_loader import KeyVaultLoader
 
 
 class Settings(BaseSettings):
@@ -15,12 +22,20 @@ class Settings(BaseSettings):
     including environment variables.
 
     This class automatically reads from:
-    1. Environment variables (production - Azure Web App Configuration)
-    2. .env file (local development)
+    1. Azure Key Vault (if AZURE_KEYVAULT_URL is set) - highest priority
+    2. Environment variables (production - Azure Web App Configuration)
+    3. .env file (local development) - if env var not set
 
     Environment variable names are treated case-insensitively, but the canonical
     names used in this project are lowercase (client_id, client_secret, account_id).
+
+    Key Vault secret names use hyphens (e.g., 'client-id') and are automatically
+    converted to underscore format (e.g., 'client_id') for Settings compatibility.
     """
+
+    # Key Vault Configuration (not loaded from Key Vault itself)
+    azure_keyvault_url: Optional[str] = None
+    """Azure Key Vault URL. If set, all settings will be loaded from Key Vault."""
 
     # Databricks Workspace Configuration (DEPRECATED - use X-Workspace-URL header instead)
     dltshr_workspace_url: Optional[str] = None
@@ -74,3 +89,88 @@ class Settings(BaseSettings):
         # In production, .env file won't exist and pydantic will read from system environment variables
         validate_default=True,  # Validate default values
     )
+
+    def __init__(self, **kwargs: Any) -> None:
+        """
+        Initialize Settings with Key Vault support.
+
+        If AZURE_KEYVAULT_URL environment variable is set, loads all settings
+        from Azure Key Vault. Otherwise, uses standard Pydantic Settings behavior
+        (environment variables and .env file).
+        """
+        # Check for Key Vault URL in environment or kwargs
+        keyvault_url = kwargs.get("azure_keyvault_url") or os.getenv("AZURE_KEYVAULT_URL")
+
+        if keyvault_url:
+            # Load from Key Vault
+            try:
+                logger.info("Loading settings from Azure Key Vault", vault_url=keyvault_url)
+                loader = KeyVaultLoader(keyvault_url)
+                keyvault_secrets = loader.load_all_secrets()
+
+                # Convert all keys to lowercase for case-insensitive matching
+                kv_values_lower = {k.lower(): v for k, v in keyvault_secrets.items()}
+                kwargs_lower = {k.lower(): v for k, v in kwargs.items()}
+
+                # Merge: Key Vault values first, then kwargs (allows explicit overrides for testing)
+                merged_values = {**kv_values_lower, **kwargs_lower}
+
+                # Set azure_keyvault_url in merged values
+                merged_values["azure_keyvault_url"] = keyvault_url
+
+                # Validate required fields are present
+                self._validate_required_secrets(merged_values, keyvault_url)
+
+                # Initialize with merged values
+                super().__init__(**merged_values)
+
+                logger.info(
+                    "Settings loaded from Key Vault",
+                    vault_url=keyvault_url,
+                    secret_count=len(keyvault_secrets),
+                )
+            except KeyVaultError as e:
+                error_msg = (
+                    f"Failed to load settings from Azure Key Vault '{keyvault_url}': {e}. "
+                    "Please ensure: "
+                    "1. The Key Vault URL is correct, "
+                    "2. Managed identity has 'Get' and 'List' permissions on secrets, "
+                    "3. All required secrets exist in Key Vault."
+                )
+                logger.error(error_msg, vault_url=keyvault_url, error=str(e))
+                raise ValueError(error_msg) from e
+        else:
+            # Standard Pydantic Settings behavior (env vars and .env file)
+            super().__init__(**kwargs)
+
+    @staticmethod
+    def _validate_required_secrets(values: Dict[str, Any], vault_url: str) -> None:
+        """
+        Validate that all required Settings fields are present in Key Vault values.
+
+        Args:
+            values: Dictionary of settings values (lowercase keys)
+            vault_url: Key Vault URL for error messages
+
+        Raises:
+            ValueError: If required secrets are missing
+        """
+        required_fields = ["client_id", "client_secret", "account_id"]
+        missing_fields = []
+
+        for field in required_fields:
+            field_lower = field.lower()
+            if field_lower not in values or not values[field_lower]:
+                # Convert back to hyphenated format for Key Vault naming
+                secret_name = field.replace("_", "-")
+                missing_fields.append(secret_name)
+
+        if missing_fields:
+            missing_list = ", ".join(f"'{name}'" for name in missing_fields)
+            error_msg = (
+                f"Required secrets missing from Azure Key Vault '{vault_url}': {missing_list}. "
+                f"Please ensure these secrets exist in Key Vault with hyphenated names "
+                f"(e.g., 'client-id', 'client-secret', 'account-id')."
+            )
+            logger.error(error_msg, vault_url=vault_url, missing_secrets=missing_fields)
+            raise ValueError(error_msg)
