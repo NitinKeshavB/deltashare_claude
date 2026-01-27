@@ -242,13 +242,30 @@ def _remove_null_values(obj: Any) -> Any:
     return obj
 
 
-def generate_openapi_spec(env: str = "dev") -> dict[str, Any]:
+def generate_openapi_spec(env: str = "dev", skip_auth: bool = False) -> dict[str, Any]:
     """Generate the complete OpenAPI specification."""
     print(f"🔄 Generating OpenAPI spec for environment: {env}")
 
-    # Create minimal settings for app initialization
-    # We don't need real credentials since we're just generating the spec
-    settings = Settings(client_id="dummy", client_secret="dummy", account_id="dummy")
+    # Load settings from environment variables or .env file
+    # This ensures we use real credentials for proper app initialization
+    if skip_auth:
+        print("⚠️  Using minimal credentials for testing (skip-auth-validation enabled)")
+        settings = Settings(
+            client_id="test-client-id", client_secret="test-client-secret", account_id="test-account-id"
+        )
+    else:
+        try:
+            settings = Settings()
+            print("✅ Loaded credentials from environment/configuration")
+        except Exception as e:
+            print(f"❌ Failed to load credentials: {e}")
+            print("Make sure you have set the required environment variables:")
+            print("  - CLIENT_ID (or client_id)")
+            print("  - CLIENT_SECRET (or client_secret)")
+            print("  - ACCOUNT_ID (or account_id)")
+            print("Or create a .env file with these values for local development")
+            print("Alternatively, use --skip-auth-validation for testing (not recommended for production)")
+            raise
 
     # Create FastAPI app
     app = create_app(settings)
@@ -284,12 +301,17 @@ def main() -> None:
         help="Environment to generate spec for (default: dev)",
     )
     parser.add_argument("--pretty", "-p", action="store_true", help="Pretty print JSON output")
+    parser.add_argument(
+        "--skip-auth-validation",
+        action="store_true",
+        help="Skip authentication validation (for testing - uses minimal dummy credentials)",
+    )
 
     args = parser.parse_args()
 
     try:
         # Generate OpenAPI spec
-        openapi_spec = generate_openapi_spec(args.env)
+        openapi_spec = generate_openapi_spec(args.env, args.skip_auth_validation)
 
         # Write to file
         output_path = Path(args.output)

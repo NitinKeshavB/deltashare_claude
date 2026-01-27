@@ -9,7 +9,7 @@ include:
   - resources/*/*.yml
 
 variables:
-  catalog: 
+  catalog:
     default: dltshr_dev
   dev_flag:
     default: true

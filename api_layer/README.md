@@ -187,7 +187,7 @@ The app will automatically detect Azure Web App and read from App Settings.
 | `make generate-openapi-prod` | Generate OpenAPI spec for production environment |
 | `make generate-openapi-all` | Generate OpenAPI specs for all environments |
 
-**Note**: The generation script is located in `scripts/generate_openapi.py` and outputs JSON files to the `apim_openapi/` directory. See [`apim_openapi/README.md`](apim_openapi/README.md) for detailed documentation.
+**Note**: The generation script is located in `scripts/generate_openapi.py` and outputs JSON files to the `apim_openapi/` directory. See [`scripts/README.md`](scripts/README.md) for detailed documentation.
 
 ## 🧪 Testing
 
