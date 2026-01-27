@@ -89,6 +89,7 @@ The app automatically detects where to load configuration from:
 | **Azure Web App** | `WEBSITE_INSTANCE_ID` exists | App Settings |
 | **Local (with .env)** | `.env` file exists | `.env` file |
 | **Local (no .env)** | Neither | Shell environment variables |
+| **Azure Key Vault** | `AZURE_KEYVAULT_URL` is set | Azure Key Vault (highest priority) |
 
 ### Environment Variables
 
@@ -154,6 +155,47 @@ postgresql_min_log_level=WARNING
 
 ### Azure Web App Deployment
 
+#### Option 1: Azure Key Vault (Recommended)
+
+For secure secret management, use Azure Key Vault:
+
+1. **Create Azure Key Vault** and store all secrets with **hyphenated names**:
+   - `client-id` (maps to `client_id`)
+   - `client-secret` (maps to `client_secret`)
+   - `account-id` (maps to `account_id`)
+   - `dltshr-workspace-url` (maps to `dltshr_workspace_url`)
+   - `azure-storage-account-url` (maps to `azure_storage_account_url`)
+   - `postgresql-connection-string` (maps to `postgresql_connection_string`)
+   - etc.
+
+   **Note**: Secret names are case-insensitive and use hyphens. They are automatically converted to underscore format for Settings compatibility.
+
+2. **Enable Managed Identity** on your Azure Web App:
+   - Go to **Identity** → **System assigned** → **On**
+   - Note the **Object (principal) ID**
+
+3. **Grant Key Vault Access** to the managed identity:
+   - Go to your Key Vault → **Access control (IAM)**
+   - Add role assignment: **Key Vault Secrets User** (or **Get** and **List** permissions)
+   - Assign to the Web App's managed identity
+
+4. **Set only one environment variable** in **Configuration > Application settings**:
+   ```
+   AZURE_KEYVAULT_URL = https://<your-vault-name>.vault.azure.net/
+   ```
+
+5. **Deploy and verify**: The app will automatically load all settings from Key Vault on startup.
+
+**Benefits**:
+- Centralized secret management
+- Automatic secret rotation support
+- Audit logging in Key Vault
+- No secrets in App Settings
+
+**Error Handling**: If Key Vault is unavailable or required secrets are missing, the application will fail to start with a clear error message listing missing secrets.
+
+#### Option 2: App Settings (Legacy)
+
 Set these in **Configuration > Application settings**:
 
 ```
@@ -163,6 +205,8 @@ account_id = <your-account-id>
 ```
 
 The app will automatically detect Azure Web App and read from App Settings.
+
+**Note**: If `AZURE_KEYVAULT_URL` is set, Key Vault takes precedence over App Settings.
 
 ## Make Commands
 

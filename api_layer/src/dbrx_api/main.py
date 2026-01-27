@@ -42,24 +42,34 @@ def _detect_environment() -> str:
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Create a FastAPI application.
 
-    Configuration is loaded directly from environment variables via pydantic-settings.
-    - Azure Web App: Set variables as App Settings (Configuration > Application settings)
-    - Local development: Use a .env file in the api_layer directory
+    Configuration is loaded from:
+    - Azure Key Vault (if AZURE_KEYVAULT_URL is set) - highest priority
+    - Environment variables (Azure Web App App Settings)
+    - .env file (local development) - if env var not set
     """
     # Detect environment
     environment = _detect_environment()
 
-    # Initialize settings from environment variables
-    # pydantic-settings automatically reads from:
-    # 1. Environment variables (Azure Web App App Settings) - highest priority
-    # 2. .env file (local development) - if env var not set
-    # 3. Default values - lowest priority
+    # Initialize settings
+    # Settings class automatically handles:
+    # 1. Azure Key Vault (if AZURE_KEYVAULT_URL is set) - highest priority
+    # 2. Environment variables (Azure Web App App Settings)
+    # 3. .env file (local development) - if env var not set
+    # 4. Default values - lowest priority
     settings = settings or Settings()
+
+    # Determine configuration source for logging
+    if settings.azure_keyvault_url:
+        config_source = f"Azure Key Vault ({settings.azure_keyvault_url})"
+    elif environment == "azure-web-app":
+        config_source = "Azure App Settings"
+    else:
+        config_source = ".env file"
 
     logger.info(
         "Configuration loaded successfully",
         environment=environment,
-        config_source="Azure App Settings" if environment == "azure-web-app" else ".env file",
+        config_source=config_source,
         client_id_set=bool(settings.client_id),
         account_id_set=bool(settings.account_id),
         blob_logging=settings.enable_blob_logging,
@@ -243,7 +253,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.middleware("http")(handle_broad_exceptions)
 
     # Override OpenAPI schema generation to produce 3.0.3 compatible spec
-    app.openapi = lambda: custom_openapi_schema(app)
+    # Wrap in error handling to prevent failures
+    def safe_openapi():
+        try:
+            return custom_openapi_schema(app)
+        except Exception as e:
+            logger.error(f"Error generating OpenAPI schema: {e}", exc_info=True)
+            # Return a minimal valid OpenAPI schema on error
+            return {
+                "openapi": "3.0.3",
+                "info": {
+                    "title": app.title,
+                    "version": app.version,
+                    "description": "Error generating OpenAPI schema. Please check server logs.",
+                },
+                "paths": {},
+                "components": {"schemas": {}},
+            }
+
+    app.openapi = safe_openapi
+
+    # Explicitly expose /openapi.json endpoint with error handling
+    # This ensures the endpoint is always accessible even if schema generation fails
+    @app.get("/openapi.json", include_in_schema=False, tags=["Internal"])
+    async def get_openapi_json():
+        """Get OpenAPI JSON schema."""
+        return app.openapi()
 
     return app
 

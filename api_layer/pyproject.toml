@@ -38,6 +38,7 @@ api = ["uvicorn"]
 azure = [
     "azure-storage-blob",
     "azure-identity",
+    "azure-keyvault-secrets",
     "asyncpg",
 ]
 test = [
