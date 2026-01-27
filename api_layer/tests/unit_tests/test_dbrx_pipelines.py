@@ -13,13 +13,19 @@ class TestGetPipelineByName:
         mock_auth_token,
         mock_workspace_client_pipelines,
         mock_pipeline_state_info,
+        mock_get_pipeline_response,
     ):
         """Test successful retrieval of pipeline by name."""
         from dbrx_api.jobs.dbrx_pipelines import get_pipeline_by_name
 
         # Setup
-        expected_pipeline = mock_pipeline_state_info(pipeline_name="test-pipeline")
-        mock_workspace_client_pipelines.pipelines.list_pipelines.return_value = [expected_pipeline]
+        pipeline_state_info = mock_pipeline_state_info(pipeline_name="test-pipeline")
+        expected_pipeline = mock_get_pipeline_response(pipeline_name="test-pipeline")
+
+        # Mock list_pipelines to return PipelineStateInfo
+        mock_workspace_client_pipelines.pipelines.list_pipelines.return_value = [pipeline_state_info]
+        # Mock get to return GetPipelineResponse
+        mock_workspace_client_pipelines.pipelines.get.return_value = expected_pipeline
 
         # Execute
         result = get_pipeline_by_name("https://test.databricks.net", "test-pipeline")
@@ -28,6 +34,7 @@ class TestGetPipelineByName:
         assert result == expected_pipeline
         assert result.name == "test-pipeline"
         mock_workspace_client_pipelines.pipelines.list_pipelines.assert_called_once()
+        mock_workspace_client_pipelines.pipelines.get.assert_called_once_with(pipeline_id="test-pipeline-id-123")
 
     def test_get_pipeline_by_name_not_found(
         self,

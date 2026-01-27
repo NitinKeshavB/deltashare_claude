@@ -132,12 +132,13 @@ def get_pipeline_by_name(
         session_token = get_auth_token(datetime.now(timezone.utc))[0]
         w_client = WorkspaceClient(host=dltshr_workspace_url, token=session_token)
 
-        # Filter by exact name match
+        # Filter by exact name match - list_pipelines returns PipelineStateInfo
         pipelines = w_client.pipelines.list_pipelines(filter=f"name like '{pipeline_name}'")
 
-        # Return first match or None
+        # Get the pipeline_id from list, then fetch full GetPipelineResponse
         for pipeline in pipelines:
-            return pipeline
+            # Use pipelines.get() to return GetPipelineResponse instead of PipelineStateInfo
+            return w_client.pipelines.get(pipeline_id=pipeline.pipeline_id)
 
         return None
 

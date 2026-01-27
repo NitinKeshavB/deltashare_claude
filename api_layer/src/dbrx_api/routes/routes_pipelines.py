@@ -143,11 +143,11 @@ async def list_pipelines_all(
         workspace_url=workspace_url,
     )
 
-    if query_params.filter_expr:
+    if query_params.search_string:
         pipelines = list_pipelines_with_search_criteria_sdk(
             dltshr_workspace_url=workspace_url,
             max_results=query_params.page_size,
-            filter_expr=query_params.filter_expr,
+            filter_expr=query_params.search_string,
         )
     else:
         pipelines = list_pipelines_sdk(dltshr_workspace_url=workspace_url, max_results=query_params.page_size)

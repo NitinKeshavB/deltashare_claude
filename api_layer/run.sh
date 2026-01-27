@@ -200,6 +200,86 @@ function try-load-dotenv {
     fi
 }
 
+# generate OpenAPI JSON specification for Azure APIM compatibility
+function generate-openapi {
+    local env="${1:-dev}"
+    local output="${2:-apim_openapi/openapi.json}"
+
+    echo "🔄 Generating OpenAPI spec for environment: $env"
+
+    # Validate environment parameter
+    case "$env" in
+        dev|uat|prod)
+            ;;
+        *)
+            echo "❌ Invalid environment: $env"
+            echo "Valid environments: dev, uat, prod"
+            return 1
+            ;;
+    esac
+
+    # Add src to PYTHONPATH for imports
+    export PYTHONPATH="$THIS_DIR/src:$PYTHONPATH"
+
+    # Generate OpenAPI spec
+    python "$THIS_DIR/scripts/generate_openapi.py" --env "$env" --output "$output" --pretty
+
+    if [ -f "$output" ]; then
+        echo "✅ OpenAPI spec generated successfully!"
+        echo "📍 Output: $output"
+        echo "🔧 Environment: $env"
+        echo "📊 Ready for Azure APIM import"
+
+        # Show file size if available
+        if command -v du >/dev/null 2>&1; then
+            local file_size
+            file_size=$(du -h "$output" 2>/dev/null | cut -f1 || echo "unknown")
+            echo "📏 File size: $file_size"
+        fi
+
+        # Count endpoints if jq is available
+        if command -v jq >/dev/null 2>&1; then
+            local endpoint_count
+            endpoint_count=$(jq '.paths | length' "$output" 2>/dev/null || echo "unknown")
+            echo "🌐 Endpoints: $endpoint_count"
+        fi
+    else
+        echo "❌ Failed to generate OpenAPI spec"
+        return 1
+    fi
+}
+
+# generate OpenAPI for development environment
+function generate-openapi:dev {
+    generate-openapi "dev" "${1:-apim_openapi/openapi-dev.json}"
+}
+
+# generate OpenAPI for UAT environment
+function generate-openapi:uat {
+    generate-openapi "uat" "${1:-apim_openapi/openapi-uat.json}"
+}
+
+# generate OpenAPI for production environment
+function generate-openapi:prod {
+    generate-openapi "prod" "${1:-apim_openapi/openapi-prod.json}"
+}
+
+# generate OpenAPI for all environments
+function generate-openapi:all {
+    echo "🔄 Generating OpenAPI specs for all environments..."
+
+    generate-openapi:dev "apim_openapi/openapi-dev.json"
+    generate-openapi:uat "apim_openapi/openapi-uat.json"
+    generate-openapi:prod "apim_openapi/openapi-prod.json"
+
+    echo "✅ All OpenAPI specs generated successfully!"
+    echo ""
+    echo "Generated files:"
+    echo "  📝 Development: apim_openapi/openapi-dev.json"
+    echo "  📝 UAT:         apim_openapi/openapi-uat.json"
+    echo "  📝 Production:  apim_openapi/openapi-prod.json"
+}
+
 # print all functions in this file
 function help {
     echo "$0 <task> <args>"
