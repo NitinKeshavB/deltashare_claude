@@ -90,6 +90,19 @@ class Settings(BaseSettings):
         validate_default=True,  # Validate default values
     )
 
+    @staticmethod
+    def _get_env_var_case_insensitive(name: str) -> str | None:
+        """
+        Fetch an environment variable ignoring case.
+
+        This helps when App Service variables are provided in lowercase (e.g., azure_keyvault_url).
+        """
+        name_lower = name.lower()
+        for key, value in os.environ.items():
+            if key.lower() == name_lower:
+                return value
+        return None
+
     def __init__(self, **kwargs: Any) -> None:
         """
         Initialize Settings with Key Vault support.
@@ -99,9 +112,23 @@ class Settings(BaseSettings):
         (environment variables and .env file).
         """
         # Check for Key Vault URL in environment or kwargs
-        keyvault_url = kwargs.get("azure_keyvault_url") or os.getenv("AZURE_KEYVAULT_URL")
+        keyvault_url = (
+            kwargs.get("azure_keyvault_url")
+            or os.getenv("AZURE_KEYVAULT_URL")
+            or self._get_env_var_case_insensitive("AZURE_KEYVAULT_URL")
+        )
 
         if keyvault_url:
+            # Basic validation of Key Vault URL shape to avoid accidental blob/file URLs
+            if ".vault.azure.net" not in keyvault_url:
+                error_msg = (
+                    "AZURE_KEYVAULT_URL must be a Key Vault endpoint "
+                    "(e.g., https://<vault-name>.vault.azure.net/). "
+                    f"Received: {keyvault_url}"
+                )
+                logger.error(error_msg)
+                raise ValueError(error_msg)
+
             # Load from Key Vault
             try:
                 logger.info("Loading settings from Azure Key Vault", vault_url=keyvault_url)

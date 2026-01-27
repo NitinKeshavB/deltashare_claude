@@ -1,6 +1,5 @@
 """Azure Key Vault loader for application settings."""
 
-from typing import Any
 from typing import Dict
 
 from loguru import logger
@@ -22,8 +21,6 @@ except ImportError:
 class KeyVaultError(Exception):
     """Exception raised when Key Vault operations fail."""
 
-    pass
-
 
 class KeyVaultLoader:
     """Load application settings from Azure Key Vault."""
@@ -39,9 +36,7 @@ class KeyVaultLoader:
             KeyVaultError: If SDK is not available or initialization fails
         """
         if not KEYVAULT_SDK_AVAILABLE:
-            raise KeyVaultError(
-                "Azure Key Vault SDK not installed. Install with: pip install azure-keyvault-secrets"
-            )
+            raise KeyVaultError("Azure Key Vault SDK not installed. Install with: pip install azure-keyvault-secrets")
 
         self.vault_url = vault_url.rstrip("/")
         self._client: SecretClient | None = None
