@@ -243,32 +243,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.middleware("http")(handle_broad_exceptions)
 
     # Override OpenAPI schema generation to produce 3.0.3 compatible spec
-    # Wrap in error handling to prevent failures
-    def safe_openapi():
-        try:
-            return custom_openapi_schema(app)
-        except Exception as e:
-            logger.error(f"Error generating OpenAPI schema: {e}", exc_info=True)
-            # Return a minimal valid OpenAPI schema on error
-            return {
-                "openapi": "3.0.3",
-                "info": {
-                    "title": app.title,
-                    "version": app.version,
-                    "description": "Error generating OpenAPI schema. Please check server logs.",
-                },
-                "paths": {},
-                "components": {"schemas": {}},
-            }
-
-    app.openapi = safe_openapi
-
-    # Explicitly expose /openapi.json endpoint with error handling
-    # This ensures the endpoint is always accessible even if schema generation fails
-    @app.get("/openapi.json", include_in_schema=False, tags=["Internal"])
-    async def get_openapi_json():
-        """Get OpenAPI JSON schema."""
-        return app.openapi()
+    app.openapi = lambda: custom_openapi_schema(app)
 
     return app
 
