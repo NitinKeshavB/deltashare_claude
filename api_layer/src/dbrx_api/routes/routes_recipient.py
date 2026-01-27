@@ -57,7 +57,13 @@ async def get_recipients(
     recipient = get_recipient_by_name(recipient_name, workspace_url)
 
     if recipient is None:
-        logger.warning("Recipient not found", recipient_name=recipient_name)
+        logger.warning(
+            "Recipient not found",
+            recipient_name=recipient_name,
+            http_status=404,
+            http_method=request.method,
+            url_path=str(request.url.path),
+        )
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Recipient not found: {recipient_name}",
@@ -180,7 +186,13 @@ async def delete_recipient_by_name(
             content={"message": "Deleted Recipient successfully!"},
         )
 
-    logger.warning("Recipient not found for deletion", recipient_name=recipient_name)
+    logger.warning(
+        "Recipient not found for deletion",
+        recipient_name=recipient_name,
+        http_status=404,
+        http_method=request.method,
+        url_path=str(request.url.path),
+    )
     raise HTTPException(
         status_code=status.HTTP_404_NOT_FOUND,
         detail=f"Recipient not found: {recipient_name}",
@@ -383,7 +395,13 @@ async def rotate_recipient_tokens(
     recipient = get_recipient_by_name(recipient_name, workspace_url)
 
     if not recipient:
-        logger.warning("Recipient not found for token rotation", recipient_name=recipient_name)
+        logger.warning(
+            "Recipient not found for token rotation",
+            recipient_name=recipient_name,
+            http_status=404,
+            http_method=request.method,
+            url_path=str(request.url.path),
+        )
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Recipient not found: {recipient_name}",
@@ -461,7 +479,13 @@ async def add_client_ip_to_databricks_opensharing(
     recipient = get_recipient_by_name(recipient_name, workspace_url)
 
     if not recipient:
-        logger.warning("Recipient not found for IP addition", recipient_name=recipient_name)
+        logger.warning(
+            "Recipient not found for IP addition",
+            recipient_name=recipient_name,
+            http_status=404,
+            http_method=request.method,
+            url_path=str(request.url.path),
+        )
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Recipient not found: {recipient_name}",
@@ -550,7 +574,13 @@ async def revoke_client_ip_from_databricks_opensharing(
     recipient = get_recipient_by_name(recipient_name, workspace_url)
 
     if not recipient:
-        logger.warning("Recipient not found for IP revocation", recipient_name=recipient_name)
+        logger.warning(
+            "Recipient not found for IP revocation",
+            recipient_name=recipient_name,
+            http_status=404,
+            http_method=request.method,
+            url_path=str(request.url.path),
+        )
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Recipient not found: {recipient_name}",
@@ -680,7 +710,13 @@ async def update_recipients_description(
     recipient = get_recipient_by_name(recipient_name, workspace_url)
 
     if not recipient:
-        logger.warning("Recipient not found for description update", recipient_name=recipient_name)
+        logger.warning(
+            "Recipient not found for description update",
+            recipient_name=recipient_name,
+            http_status=404,
+            http_method=request.method,
+            url_path=str(request.url.path),
+        )
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Recipient not found: {recipient_name}",
@@ -743,7 +779,13 @@ async def update_recipients_expiration_time(
     recipient = get_recipient_by_name(recipient_name, workspace_url)
 
     if not recipient:
-        logger.warning("Recipient not found for expiration time update", recipient_name=recipient_name)
+        logger.warning(
+            "Recipient not found for expiration time update",
+            recipient_name=recipient_name,
+            http_status=404,
+            http_method=request.method,
+            url_path=str(request.url.path),
+        )
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Recipient not found: {recipient_name}",
