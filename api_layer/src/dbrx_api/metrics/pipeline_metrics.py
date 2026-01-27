@@ -551,39 +551,3 @@ def get_job_run_metrics(
 
     except Exception as e:
         return _handle_pipeline_error(e, "get_job_run_metrics", pipeline_id)
-
-
-# if __name__ == "__main__":
-#     # Test module - Not part of SDK
-#     import json
-#     import sys
-
-#     WORKSPACE_URL = "https://adb-7405605918980900.0.azuredatabricks.net/"
-#     PIPELINE_ID = '630f0c7b-1e46-495e-ab80-ece591c038db'
-
-#     # Test which function: 'pipeline' or 'job'
-#     test_type = sys.argv[1] if len(sys.argv) > 1 else 'pipeline'
-
-#     if test_type == 'job':
-#         # Test job run metrics
-#         result = get_job_run_metrics(
-#             dltshr_workspace_url=WORKSPACE_URL,
-#             pipeline_id="99c509e7-5370-477b-8e9c-f6b9cba8db2c",
-#             start_timestamp=None
-#         )
-#     else:
-#         # Test pipeline metrics (default)
-#         result = get_pipeline_metrics(
-#             dltshr_workspace_url=WORKSPACE_URL,
-#             pipeline_id=PIPELINE_ID,
-#             start_timestamp=None
-#         )
-
-#     if isinstance(result, list):
-#         # Success - output as pretty printed JSON
-#         print(json.dumps(result, indent=2, default=str))
-#         sys.exit(0)
-#     else:
-#         # Plain message string
-#         print(result)
-#         sys.exit(1)
