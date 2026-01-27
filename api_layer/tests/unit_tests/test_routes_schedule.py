@@ -95,20 +95,26 @@ class TestListAllSchedulesEndpoint:
             mock_search.return_value = [mock_pipeline_for_schedule]
             mock_list.return_value = (sample_schedule_list[:1], None)
 
-            response = client.get("/schedules?pipeline_name=test-pipeline")
+            response = client.get("/schedules?pipeline_name_search_string=test-pipeline")
 
             assert response.status_code == status.HTTP_200_OK
 
-    def test_list_all_schedules_no_matching_pipeline(self, client):
+    def test_list_all_schedules_no_matching_pipeline(self, client, mock_auth_token):
         """Test filtering by non-existent pipeline."""
-        with patch("dbrx_api.routes.routes_schedule.list_pipelines_with_search_sdk") as mock_search:
+        with patch("dbrx_api.routes.routes_schedule.list_pipelines_with_search_sdk") as mock_search, patch(
+            "dbrx_api.routes.routes_schedule.list_schedules_sdk"
+        ) as mock_list:
             mock_search.return_value = []
+            # Mock list_schedules_sdk to avoid real API calls (shouldn't be called but defensive)
+            mock_list.return_value = ([], None)
 
-            response = client.get("/schedules?pipeline_name=nonexistent")
+            response = client.get("/schedules?pipeline_name_search_string=nonexistent")
 
             assert response.status_code == status.HTTP_200_OK
             data = response.json()
             assert data["total"] == 0
+            # Verify list_schedules_sdk is NOT called when no pipelines match
+            mock_list.assert_not_called()
 
 
 class TestListSchedulesForPipelineEndpoint:

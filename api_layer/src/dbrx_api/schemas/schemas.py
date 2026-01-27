@@ -75,7 +75,7 @@ class GetSharesQueryParams(BaseModel):
 class GetPipelinesQueryParams(BaseModel):
     """Query parameters for listing pipelines."""
 
-    filter_expr: Optional[str] = None
+    search_string: Optional[str] = None
     page_size: Optional[int] = 100
 
     @field_validator("page_size")

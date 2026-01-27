@@ -137,7 +137,9 @@ async def list_schedules_all(
         le=100,
         description="Number of results to fetch per internal API call (default: 100)",
     ),
-    pipeline_name: Optional[str] = Query(default=None, description="Filter by pipeline name"),
+    pipeline_name_search_string: Optional[str] = Query(
+        default=None, description="Optional search string to filter pipelines by name"
+    ),
 ) -> dict:
     """
     List all schedules across all pipelines.
@@ -147,7 +149,7 @@ async def list_schedules_all(
 
     Args:
         page_size: Number of results per internal API call (default: 100)
-        pipeline_name: Optional filter by pipeline name
+        pipeline_name_search_string: Optional search string to filter pipelines by name
 
     Returns:
         Complete list of all schedules
@@ -155,7 +157,7 @@ async def list_schedules_all(
     logger.info(
         "Listing all schedules (auto-paginated)",
         page_size=page_size,
-        pipeline_name=pipeline_name,
+        pipeline_name_search_string=pipeline_name_search_string,
         method=request.method,
         path=request.url.path,
         workspace_url=workspace_url,
@@ -163,10 +165,10 @@ async def list_schedules_all(
 
     # If filtering by pipeline name, get pipeline IDs first
     pipeline_ids = None
-    if pipeline_name:
+    if pipeline_name_search_string:
         pipelines = list_pipelines_with_search_sdk(
             dltshr_workspace_url=workspace_url,
-            filter_expr=pipeline_name,
+            filter_expr=pipeline_name_search_string,
         )
         if pipelines:
             pipeline_ids = [p.pipeline_id for p in pipelines if p.pipeline_id]
