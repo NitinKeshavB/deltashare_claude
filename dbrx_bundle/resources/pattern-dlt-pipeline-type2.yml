@@ -1,0 +1,19 @@
+resources:
+  pipelines:
+    pipeline_dlt_pattern_load:
+      name: dlt-pattern-load
+      configuration:
+        pipelines.source_table: src_catalog.schema.src_table
+        pipelines.keys: id
+        pipelines.target_table: target_table_name
+        pipelines.sequence_by: _commit_version
+        pipelines.delete_expr: _change_type = 'delete'
+        pipelines.scd_type: 2
+      libraries:
+        - glob:
+            include: ../etl/dlt/pattern/**
+      schema: 03_gold
+      catalog: "${var.catalog}"
+      serverless: true
+      root_path: ../etl/dlt/pattern/
+      development: "${var.dev_flag}"

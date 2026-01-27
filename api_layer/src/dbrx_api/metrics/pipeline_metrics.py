@@ -50,10 +50,15 @@ Note:
 
 from datetime import datetime
 from datetime import timezone as dt_timezone
-from typing import Any, Dict, List, Optional, Union
+from typing import Any
+from typing import Dict
+from typing import List
+from typing import Optional
+from typing import Union
 
 try:
     from databricks.sdk import WorkspaceClient
+
     DATABRICKS_SDK_AVAILABLE = True
 except ImportError:
     DATABRICKS_SDK_AVAILABLE = False
@@ -185,14 +190,10 @@ def get_pipeline_metrics(
         start_time_filter: Optional[datetime] = None
         if start_timestamp:
             try:
-                if start_timestamp.endswith('Z'):
-                    start_time_filter = datetime.fromisoformat(
-                        start_timestamp.replace('Z', '+00:00')
-                    )
+                if start_timestamp.endswith("Z"):
+                    start_time_filter = datetime.fromisoformat(start_timestamp.replace("Z", "+00:00"))
                 else:
-                    start_time_filter = datetime.fromisoformat(
-                        start_timestamp
-                    ).replace(tzinfo=dt_timezone.utc)
+                    start_time_filter = datetime.fromisoformat(start_timestamp).replace(tzinfo=dt_timezone.utc)
             except ValueError:
                 return "Invalid timestamp format. Expected ISO format (e.g., '2024-01-23T10:30:00Z')"
 
@@ -213,11 +214,7 @@ def get_pipeline_metrics(
 
         while True:
             # Fetch batch of updates (all statuses are returned by the API)
-            response = w_client.pipelines.list_updates(
-                pipeline_id=pipeline_id,
-                max_results=100,
-                page_token=page_token
-            )
+            response = w_client.pipelines.list_updates(pipeline_id=pipeline_id, max_results=100, page_token=page_token)
 
             if not response.updates:
                 break
@@ -230,14 +227,11 @@ def get_pipeline_metrics(
                 # Initialize with data from update_summary (always available)
                 update_id = str(update_summary.update_id)
                 run_status = str(update_summary.state) if update_summary.state else "UNKNOWN"
-                creation_time_ms = getattr(update_summary, 'creation_time', None)
+                creation_time_ms = getattr(update_summary, "creation_time", None)
 
                 # Apply timestamp filter (inclusive: >= start_time_filter)
                 if start_time_filter and creation_time_ms:
-                    update_time = datetime.fromtimestamp(
-                        creation_time_ms / 1000,
-                        tz=dt_timezone.utc
-                    )
+                    update_time = datetime.fromtimestamp(creation_time_ms / 1000, tz=dt_timezone.utc)
                     # Skip runs BEFORE the start_time (keep runs >= start_time)
                     if update_time < start_time_filter:
                         continue
@@ -252,20 +246,14 @@ def get_pipeline_metrics(
 
                 # Format creation time from summary
                 if creation_time_ms:
-                    dt_obj = datetime.fromtimestamp(
-                        creation_time_ms / 1000,
-                        tz=dt_timezone.utc
-                    )
+                    dt_obj = datetime.fromtimestamp(creation_time_ms / 1000, tz=dt_timezone.utc)
                     creation_time = dt_obj.isoformat()
                     start_time = creation_time  # Use creation as start time
 
                 # Try to get detailed update info for additional fields
                 # If this fails, we still include the run with basic info
                 try:
-                    update_response = w_client.pipelines.get_update(
-                        pipeline_id=pipeline_id,
-                        update_id=update_id
-                    )
+                    update_response = w_client.pipelines.get_update(pipeline_id=pipeline_id, update_id=update_id)
 
                     update = update_response.update
                     if update:
@@ -275,23 +263,20 @@ def get_pipeline_metrics(
 
                         # Update creation_time from detailed info if available
                         if update.creation_time:
-                            dt_obj = datetime.fromtimestamp(
-                                update.creation_time / 1000,
-                                tz=dt_timezone.utc
-                            )
+                            dt_obj = datetime.fromtimestamp(update.creation_time / 1000, tz=dt_timezone.utc)
                             creation_time = dt_obj.isoformat()
                             start_time = creation_time
 
                         # Determine update type
-                        if update.config and hasattr(update.config, 'full_refresh'):
+                        if update.config and hasattr(update.config, "full_refresh"):
                             is_full_refresh = bool(update.config.full_refresh)
 
                         # Get triggered by
                         if update.cause:
-                            if hasattr(update.cause, 'user_action') and update.cause.user_action:
-                                user_name = getattr(update.cause.user_action, 'user_name', None)
+                            if hasattr(update.cause, "user_action") and update.cause.user_action:
+                                user_name = getattr(update.cause.user_action, "user_name", None)
                                 triggered_by = f"USER:{user_name}" if user_name else "USER"
-                            elif hasattr(update.cause, 'scheduled') and update.cause.scheduled:
+                            elif hasattr(update.cause, "scheduled") and update.cause.scheduled:
                                 triggered_by = "SCHEDULED"
 
                 except Exception:
@@ -301,29 +286,24 @@ def get_pipeline_metrics(
 
                 # Try to get end time from events
                 try:
-                    events = list(w_client.pipelines.list_pipeline_events(
-                        pipeline_id=pipeline_id,
-                        max_results=100,
-                        filter=f"origin.update_id = '{update_id}'"
-                    ))
+                    events = list(
+                        w_client.pipelines.list_pipeline_events(
+                            pipeline_id=pipeline_id, max_results=100, filter=f"origin.update_id = '{update_id}'"
+                        )
+                    )
 
                     for event in events:
                         # Get end time from terminal state events
-                        if event.event_type == 'update_progress':
-                            message = getattr(event, 'message', '')
-                            if any(state in message for state in ['COMPLETED', 'FAILED', 'CANCELED']):
-                                event_timestamp = getattr(event, 'timestamp', None)
+                        if event.event_type == "update_progress":
+                            message = getattr(event, "message", "")
+                            if any(state in message for state in ["COMPLETED", "FAILED", "CANCELED"]):
+                                event_timestamp = getattr(event, "timestamp", None)
                                 if event_timestamp and isinstance(event_timestamp, str):
-                                    end_dt = datetime.fromisoformat(
-                                        event_timestamp.replace('Z', '+00:00')
-                                    )
+                                    end_dt = datetime.fromisoformat(event_timestamp.replace("Z", "+00:00"))
                                     end_time = end_dt.isoformat()
 
                                     if creation_time_ms:
-                                        start_dt = datetime.fromtimestamp(
-                                            creation_time_ms / 1000,
-                                            tz=dt_timezone.utc
-                                        )
+                                        start_dt = datetime.fromtimestamp(creation_time_ms / 1000, tz=dt_timezone.utc)
                                         duration_seconds = (end_dt - start_dt).total_seconds()
                                     break
 
@@ -363,7 +343,7 @@ def get_pipeline_metrics(
                 all_runs.append(run_info)
 
             # Check for next page
-            if hasattr(response, 'next_page_token') and response.next_page_token:
+            if hasattr(response, "next_page_token") and response.next_page_token:
                 page_token = response.next_page_token
             else:
                 break
@@ -436,14 +416,10 @@ def get_job_run_metrics(
         start_time_filter: Optional[datetime] = None
         if start_timestamp:
             try:
-                if start_timestamp.endswith('Z'):
-                    start_time_filter = datetime.fromisoformat(
-                        start_timestamp.replace('Z', '+00:00')
-                    )
+                if start_timestamp.endswith("Z"):
+                    start_time_filter = datetime.fromisoformat(start_timestamp.replace("Z", "+00:00"))
                 else:
-                    start_time_filter = datetime.fromisoformat(
-                        start_timestamp
-                    ).replace(tzinfo=dt_timezone.utc)
+                    start_time_filter = datetime.fromisoformat(start_timestamp).replace(tzinfo=dt_timezone.utc)
             except ValueError:
                 return "Invalid timestamp format. Expected ISO format (e.g., '2024-01-23T10:30:00Z')"
 
@@ -463,7 +439,7 @@ def get_job_run_metrics(
             pipeline_jobs, _ = list_schedules(
                 dltshr_workspace_url=dltshr_workspace_url,
                 pipeline_id=pipeline_id,
-                max_results=None  # Get all jobs for this pipeline
+                max_results=None,  # Get all jobs for this pipeline
             )
         except Exception:
             return f"Failed to fetch jobs for pipeline - {pipeline_id}"
@@ -503,23 +479,20 @@ def get_job_run_metrics(
             runs_processed = 0
             for run in runs_list:
                 # Extract start_time for filtering (handle missing start_time)
-                run_start_time_ms = getattr(run, 'start_time', None)
+                run_start_time_ms = getattr(run, "start_time", None)
 
                 # Apply timestamp filter (inclusive: >= start_time_filter)
                 if start_time_filter and run_start_time_ms:
-                    run_time = datetime.fromtimestamp(
-                        run_start_time_ms / 1000,
-                        tz=dt_timezone.utc
-                    )
+                    run_time = datetime.fromtimestamp(run_start_time_ms / 1000, tz=dt_timezone.utc)
                     # Skip runs BEFORE the start_time (keep runs >= start_time)
                     if run_time < start_time_filter:
                         continue
 
                 # Determine who ran the job
                 run_by = "SYSTEM"
-                if hasattr(run, 'creator_user_name') and run.creator_user_name:
+                if hasattr(run, "creator_user_name") and run.creator_user_name:
                     run_by = f"USER:{run.creator_user_name}"
-                elif hasattr(run, 'trigger') and run.trigger:
+                elif hasattr(run, "trigger") and run.trigger:
                     trigger_str = str(run.trigger)
                     if "PERIODIC" in trigger_str or "CRON" in trigger_str:
                         run_by = "SCHEDULED"
@@ -528,23 +501,20 @@ def get_job_run_metrics(
 
                 # Extract run status - ALL statuses included
                 run_status = "UNKNOWN"
-                if hasattr(run, 'state') and run.state:
-                    if hasattr(run.state, 'life_cycle_state') and run.state.life_cycle_state:
+                if hasattr(run, "state") and run.state:
+                    if hasattr(run.state, "life_cycle_state") and run.state.life_cycle_state:
                         run_status = str(run.state.life_cycle_state)
 
                 # Extract result state - ALL result states included
                 result_state: Optional[str] = None
-                if hasattr(run, 'state') and run.state:
-                    if hasattr(run.state, 'result_state') and run.state.result_state:
+                if hasattr(run, "state") and run.state:
+                    if hasattr(run.state, "result_state") and run.state.result_state:
                         result_state = str(run.state.result_state)
 
                 # Extract timestamps and duration
                 start_time = _format_timestamp(run_start_time_ms)
-                end_time = _format_timestamp(getattr(run, 'end_time', None))
-                duration_seconds = _calculate_duration_seconds(
-                    run_start_time_ms,
-                    getattr(run, 'end_time', None)
-                )
+                end_time = _format_timestamp(getattr(run, "end_time", None))
+                duration_seconds = _calculate_duration_seconds(run_start_time_ms, getattr(run, "end_time", None))
 
                 # Build run info - include ALL runs regardless of status
                 run_info: Dict[str, Any] = {
@@ -552,7 +522,7 @@ def get_job_run_metrics(
                     "pipeline_name": pipeline_name,
                     "pipeline_id": pipeline_id,
                     "job_id": job_id,
-                    "run_id": getattr(run, 'run_id', None),
+                    "run_id": getattr(run, "run_id", None),
                     "run_by": run_by,
                     "start_time": start_time,
                     "end_time": end_time,
@@ -573,11 +543,9 @@ def get_job_run_metrics(
         if not all_runs:
             debug_str = "; ".join(debug_info)
             if start_timestamp:
-                return (f"No job runs found from this start time for pipeline - {pipeline_id}. "
-                        f"Debug: [{debug_str}]")
+                return f"No job runs found from this start time for pipeline - {pipeline_id}. " f"Debug: [{debug_str}]"
             else:
-                return (f"No job runs found for pipeline - {pipeline_id}. "
-                        f"Debug: [{debug_str}]")
+                return f"No job runs found for pipeline - {pipeline_id}. " f"Debug: [{debug_str}]"
 
         return all_runs
 

@@ -52,19 +52,11 @@ ROUTER_DBRX_METRICS = APIRouter(tags=["Metrics"])
         },
         status.HTTP_404_NOT_FOUND: {
             "description": "Pipeline not found or no runs found",
-            "content": {
-                "application/json": {
-                    "example": {"detail": "Pipeline not found: my-pipeline"}
-                }
-            },
+            "content": {"application/json": {"example": {"detail": "Pipeline not found: my-pipeline"}}},
         },
         status.HTTP_400_BAD_REQUEST: {
             "description": "Invalid request parameters",
-            "content": {
-                "application/json": {
-                    "example": {"detail": "Invalid timestamp format. Expected ISO format"}
-                }
-            },
+            "content": {"application/json": {"example": {"detail": "Invalid timestamp format. Expected ISO format"}}},
         },
     },
 )
@@ -243,7 +235,7 @@ async def get_pipeline_run_metrics(
                                 "run_status": "TERMINATED",
                                 "result_state": "FAILED",
                                 "error_message": "Run failed: Pipeline update failed with error...",
-                            }
+                            },
                         ],
                     }
                 }
@@ -251,19 +243,11 @@ async def get_pipeline_run_metrics(
         },
         status.HTTP_404_NOT_FOUND: {
             "description": "Pipeline not found, no jobs found, or no runs found",
-            "content": {
-                "application/json": {
-                    "example": {"detail": "No jobs found for this pipeline"}
-                }
-            },
+            "content": {"application/json": {"example": {"detail": "No jobs found for this pipeline"}}},
         },
         status.HTTP_400_BAD_REQUEST: {
             "description": "Invalid request parameters",
-            "content": {
-                "application/json": {
-                    "example": {"detail": "Invalid timestamp format. Expected ISO format"}
-                }
-            },
+            "content": {"application/json": {"example": {"detail": "Invalid timestamp format. Expected ISO format"}}},
         },
     },
 )

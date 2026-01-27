@@ -44,25 +44,19 @@ def get_environment_servers(env: str = "dev") -> list[dict[str, str]]:
         "dev": [
             {
                 "url": "https://your-apim-dev.azure-api.net/deltashare",
-                "description": "Development environment (Azure APIM)"
+                "description": "Development environment (Azure APIM)",
             },
-            {
-                "url": "http://localhost:8000",
-                "description": "Local development server"
-            }
+            {"url": "http://localhost:8000", "description": "Local development server"},
         ],
         "uat": [
-            {
-                "url": "https://your-apim-uat.azure-api.net/deltashare",
-                "description": "UAT environment (Azure APIM)"
-            }
+            {"url": "https://your-apim-uat.azure-api.net/deltashare", "description": "UAT environment (Azure APIM)"}
         ],
         "prod": [
             {
                 "url": "https://your-apim-prod.azure-api.net/deltashare",
-                "description": "Production environment (Azure APIM)"
+                "description": "Production environment (Azure APIM)",
             }
-        ]
+        ],
     }
     return servers.get(env, servers["dev"])
 
@@ -70,20 +64,22 @@ def get_environment_servers(env: str = "dev") -> list[dict[str, str]]:
 def add_azure_apim_security(openapi_spec: dict[str, Any]) -> dict[str, Any]:
     """Add Azure APIM compatible security schemes."""
     # Add security schemes
-    openapi_spec.setdefault("components", {}).setdefault("securitySchemes", {}).update({
-        "apimSubscriptionKey": {
-            "type": "apiKey",
-            "name": "Ocp-Apim-Subscription-Key",
-            "in": "header",
-            "description": "Azure API Management subscription key"
-        },
-        "workspaceUrl": {
-            "type": "apiKey",
-            "name": "X-Workspace-URL",
-            "in": "header",
-            "description": "Databricks workspace URL (e.g., https://adb-xxx.azuredatabricks.net)"
+    openapi_spec.setdefault("components", {}).setdefault("securitySchemes", {}).update(
+        {
+            "apimSubscriptionKey": {
+                "type": "apiKey",
+                "name": "Ocp-Apim-Subscription-Key",
+                "in": "header",
+                "description": "Azure API Management subscription key",
+            },
+            "workspaceUrl": {
+                "type": "apiKey",
+                "name": "X-Workspace-URL",
+                "in": "header",
+                "description": "Databricks workspace URL (e.g., https://adb-xxx.azuredatabricks.net)",
+            },
         }
-    })
+    )
 
     # Apply security requirements to all paths
     for path, methods in openapi_spec.get("paths", {}).items():
@@ -93,12 +89,7 @@ def add_azure_apim_security(openapi_spec: dict[str, Any]) -> dict[str, Any]:
                 if path.startswith("/health"):
                     operation["security"] = [{"workspaceUrl": []}]
                 else:
-                    operation["security"] = [
-                        {
-                            "apimSubscriptionKey": [],
-                            "workspaceUrl": []
-                        }
-                    ]
+                    operation["security"] = [{"apimSubscriptionKey": [], "workspaceUrl": []}]
 
     return openapi_spec
 
@@ -109,7 +100,7 @@ def filter_internal_endpoints(openapi_spec: dict[str, Any]) -> dict[str, Any]:
         "/",  # Custom Swagger UI
         "/docs",  # FastAPI docs
         "/redoc",  # ReDoc
-        "/openapi.json"  # OpenAPI spec itself
+        "/openapi.json",  # OpenAPI spec itself
     ]
 
     # Remove internal paths
@@ -123,9 +114,10 @@ def enhance_api_metadata(openapi_spec: dict[str, Any], env: str = "dev") -> dict
     """Enhance API metadata for Azure APIM."""
     # Update API info
     info = openapi_spec.get("info", {})
-    info.update({
-        "title": "DeltaShare Enterprise API",
-        "description": """
+    info.update(
+        {
+            "title": "DeltaShare Enterprise API",
+            "description": """
 # DeltaShare Enterprise API
 
 Enterprise API for Databricks Delta Sharing operations. Enables data engineering teams to share Databricks assets (tables, views, streaming tables, materialized views, and notebooks) with internal and external clients.
@@ -166,46 +158,26 @@ API calls are subject to Azure APIM rate limiting policies.
 
 For API support and documentation, refer to the project documentation.
         """.strip(),
-        "version": _get_api_version(),
-        "contact": {
-            "name": "Data Engineering Team",
-            "url": "https://jlldigitalproductengineering.atlassian.net/wiki/spaces/DP/pages/20491567149/Enterprise+Delta+Share+Application"
-        },
-        "license": {
-            "name": "Proprietary",
-            "url": "https://github.com/JLLT-Apps/JLLT-EDP-DeltaShare"
+            "version": _get_api_version(),
+            "contact": {
+                "name": "Data Engineering Team",
+                "url": "https://jlldigitalproductengineering.atlassian.net/wiki/spaces/DP/pages/20491567149/Enterprise+Delta+Share+Application",
+            },
+            "license": {"name": "Proprietary", "url": "https://github.com/JLLT-Apps/JLLT-EDP-DeltaShare"},
         }
-    })
+    )
 
     # Add servers for different environments
     openapi_spec["servers"] = get_environment_servers(env)
 
     # Add tags for better organization in Azure APIM
     openapi_spec["tags"] = [
-        {
-            "name": "Health",
-            "description": "Health check and monitoring endpoints"
-        },
-        {
-            "name": "Shares",
-            "description": "Delta Share management operations"
-        },
-        {
-            "name": "Recipients",
-            "description": "Recipient management (D2D and D2O)"
-        },
-        {
-            "name": "Pipelines",
-            "description": "DLT pipeline management and operations"
-        },
-        {
-            "name": "Schedules",
-            "description": "Job scheduling and automation"
-        },
-        {
-            "name": "Metrics",
-            "description": "Pipeline metrics and monitoring"
-        }
+        {"name": "Health", "description": "Health check and monitoring endpoints"},
+        {"name": "Shares", "description": "Delta Share management operations"},
+        {"name": "Recipients", "description": "Recipient management (D2D and D2O)"},
+        {"name": "Pipelines", "description": "DLT pipeline management and operations"},
+        {"name": "Schedules", "description": "Job scheduling and automation"},
+        {"name": "Metrics", "description": "Pipeline metrics and monitoring"},
     ]
 
     return openapi_spec
@@ -276,11 +248,7 @@ def generate_openapi_spec(env: str = "dev") -> dict[str, Any]:
 
     # Create minimal settings for app initialization
     # We don't need real credentials since we're just generating the spec
-    settings = Settings(
-        client_id="dummy",
-        client_secret="dummy",
-        account_id="dummy"
-    )
+    settings = Settings(client_id="dummy", client_secret="dummy", account_id="dummy")
 
     # Create FastAPI app
     app = create_app(settings)
@@ -303,21 +271,19 @@ def main() -> None:
     """Main script entry point."""
     parser = argparse.ArgumentParser(description="Generate OpenAPI JSON for Azure APIM")
     parser.add_argument(
-        "--output", "-o",
+        "--output",
+        "-o",
         default="apim_openapi/openapi.json",
-        help="Output file path (default: apim_openapi/openapi.json)"
+        help="Output file path (default: apim_openapi/openapi.json)",
     )
     parser.add_argument(
-        "--env", "-e",
+        "--env",
+        "-e",
         choices=["dev", "uat", "prod"],
         default="dev",
-        help="Environment to generate spec for (default: dev)"
+        help="Environment to generate spec for (default: dev)",
     )
-    parser.add_argument(
-        "--pretty", "-p",
-        action="store_true",
-        help="Pretty print JSON output"
-    )
+    parser.add_argument("--pretty", "-p", action="store_true", help="Pretty print JSON output")
 
     args = parser.parse_args()
 
