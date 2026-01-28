@@ -46,20 +46,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     - Azure Web App: Set variables as App Settings (Configuration > Application settings)
     - Local development: Use a .env file in the api_layer directory
     """
-    # Detect environment
-    environment = _detect_environment()
-
     # Initialize settings from environment variables
-    # pydantic-settings automatically reads from:
-    # 1. Environment variables (Azure Web App App Settings) - highest priority
-    # 2. .env file (local development) - if env var not set
-    # 3. Default values - lowest priority
     settings = settings or Settings()
 
     # Configure logger with Azure/PostgreSQL/Datadog logging if enabled in settings
     configure_logger(
         enable_blob_logging=settings.enable_blob_logging,
         azure_storage_url=settings.azure_storage_account_url,
+        azure_storage_sas_url=settings.azure_storage_sas_url,
         blob_container=settings.azure_storage_logs_container,
         enable_postgresql_logging=settings.enable_postgresql_logging,
         postgresql_connection_string=settings.postgresql_connection_string,

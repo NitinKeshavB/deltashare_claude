@@ -1,9 +1,12 @@
 """Request context middleware for logging."""
+import json
 from contextvars import ContextVar
 from typing import Any
 from typing import Callable
+from typing import Optional
 
 from fastapi import Request
+from fastapi import Response
 from loguru import logger
 from starlette.middleware.base import BaseHTTPMiddleware
 
@@ -13,6 +16,9 @@ client_ip_ctx: ContextVar[str] = ContextVar("client_ip", default="")
 user_identity_ctx: ContextVar[str] = ContextVar("user_identity", default="")
 user_agent_ctx: ContextVar[str] = ContextVar("user_agent", default="")
 request_path_ctx: ContextVar[str] = ContextVar("request_path", default="")
+
+# Maximum size for request/response body logging (to avoid memory issues)
+MAX_BODY_LOG_SIZE = 10000  # 10KB limit
 
 
 class RequestContextMiddleware(BaseHTTPMiddleware):
@@ -28,6 +34,8 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
         - User identity (from Azure AD, API key, or custom auth)
         - User agent (browser/client info)
         - Request path and method
+        - Request body (for POST/PUT/PATCH)
+        - Response body
         """
         # Generate or get request ID
         request_id = request.headers.get("X-Request-ID", self._generate_request_id())
@@ -49,6 +57,16 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
         request_path = f"{request.method} {request.url.path}"
         request_path_ctx.set(request_path)
 
+        # Capture request body for all methods that might have one
+        # Store in request state early so error handlers can access it
+        request.state.request_body = None
+
+        # Try to capture request body for methods that typically have bodies
+        # Also check DELETE as some APIs use DELETE with body
+        if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+            request_body = await self._get_request_body(request)
+            request.state.request_body = request_body
+
         # Configure logger with context
         with logger.contextualize(
             request_id=request_id,
@@ -59,22 +77,6 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
             referer=request.headers.get("Referer", "direct"),
             origin=request.headers.get("Origin", "unknown"),
         ):
-            # Log the incoming request with full details
-            logger.info(
-                "Incoming request",
-                method=request.method,
-                path=request.url.path,
-                query_params=str(request.query_params),
-                # Additional structured fields for external tables
-                event_type="request_received",
-                http_method=request.method,
-                url_path=str(request.url.path),
-                url_query=str(request.query_params) if request.query_params else None,
-                http_version=request.scope.get("http_version", "1.1"),
-                content_type=request.headers.get("Content-Type"),
-                content_length=request.headers.get("Content-Length"),
-            )
-
             # Process request and capture timing
             import time
 
@@ -82,19 +84,181 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
             response = await call_next(request)
             duration_ms = (time.time() - start_time) * 1000
 
-            # Log the response with full details
+            # Capture response body
+            response_body, response = await self._capture_response_body(response)
+
+            # Check if response contains sensitive information (for status 200)
+            if response.status_code == 200 and response_body is not None:
+                if self._contains_sensitive_information(response_body):
+                    # Don't log response body for 200 status if it contains sensitive info
+                    response_body = None
+
+            # Log request and response together in a single entry
+            # Use INFO level for normal requests (won't go to PostgreSQL with min_level=WARNING)
+            # Errors/warnings are logged separately at WARNING/ERROR level and will include request/response bodies
             logger.info(
-                "Request completed",
-                status_code=response.status_code,
+                f"{request.method} {request.url.path} - {response.status_code}",
+                # Request details
+                method=request.method,
+                path=request.url.path,
+                query_params=str(request.query_params),
                 # Additional structured fields for external tables
-                event_type="request_completed",
+                event_type="http_request",
+                http_method=request.method,
+                url_path=str(request.url.path),
+                url_query=str(request.query_params) if request.query_params else None,
+                http_version=request.scope.get("http_version", "1.1"),
+                content_type=request.headers.get("Content-Type"),
+                content_length=request.headers.get("Content-Length"),
+                request_body=getattr(request.state, "request_body", None),
+                # Response details
+                status_code=response.status_code,
                 http_status=response.status_code,
                 response_time_ms=round(duration_ms, 2),
                 response_content_type=response.headers.get("content-type"),
                 response_content_length=response.headers.get("content-length"),
+                response_body=response_body,
             )
 
             return response
+
+    async def _get_request_body(self, request: Request) -> Optional[dict]:
+        """
+        Read and cache the request body with timeout to prevent hanging.
+
+        Handles cases where body might have been consumed already by checking
+        if it's available in request state or reading it directly.
+
+        Returns:
+            Parsed JSON body or None if not JSON/empty
+        """
+        try:
+            import asyncio
+
+            # Check if body was already read and cached
+            if hasattr(request.state, "_body"):
+                body = request.state._body
+            else:
+                # Read body with timeout to prevent hanging on large/slow bodies
+                try:
+                    body = await asyncio.wait_for(request.body(), timeout=2.0)
+                    # Cache it for potential reuse
+                    request.state._body = body
+                except asyncio.TimeoutError:
+                    # Body read timed out - return error indicator
+                    return {"_error": "Request body read timeout (>2s)"}
+                except RuntimeError:
+                    # Body was already consumed, try to get from request state
+                    body = getattr(request.state, "_body", None)
+                    if body is None:
+                        return None
+
+            if not body:
+                return None
+
+            content_type = request.headers.get("Content-Type", "")
+            # Accept various JSON content types
+            if "application/json" not in content_type.lower():
+                # If not JSON, return as string representation (truncated)
+                try:
+                    body_str = body.decode("utf-8", errors="replace")
+                    if len(body_str) > 200:
+                        return {
+                            "_truncated": True,
+                            "_size": len(body_str),
+                            "_preview": body_str[:200],
+                            "_content_type": content_type,
+                        }
+                    return {"_raw": body_str, "_content_type": content_type}
+                except Exception:
+                    return {"_error": "Failed to decode request body", "_content_type": content_type}
+
+            # Truncate if too large (before parsing to avoid memory issues)
+            if len(body) > MAX_BODY_LOG_SIZE:
+                try:
+                    preview = body[:1000].decode("utf-8", errors="replace")
+                    return {"_truncated": True, "_size": len(body), "_preview": preview}
+                except Exception:
+                    return {"_truncated": True, "_size": len(body), "_preview": "[Binary data]"}
+
+            # Parse JSON
+            return json.loads(body)
+        except (json.JSONDecodeError, UnicodeDecodeError) as e:
+            # Return error info instead of None so we know parsing failed
+            return {"_error": "Failed to parse request body", "_error_detail": str(e)}
+        except Exception:
+            # Log but don't fail - return None to indicate body couldn't be read
+            return None
+
+    async def _capture_response_body(self, response: Response) -> tuple[Optional[dict], Response]:
+        """
+        Capture and return the response body without breaking the response.
+        Includes timeout to prevent hanging on large responses.
+
+        Returns:
+            Tuple of (parsed body or None, new response)
+        """
+        try:
+            pass
+
+            content_type = response.headers.get("content-type", "")
+            if "application/json" not in content_type:
+                return None, response
+
+            # Read the response body with timeout to prevent hanging
+            body_bytes = b""
+            import time
+
+            start_time = time.time()
+            timeout = 3.0  # 3 second timeout for response body
+
+            try:
+                async for chunk in response.body_iterator:
+                    # Check timeout on each chunk
+                    if time.time() - start_time > timeout:
+                        return {"_error": "Response body read timeout (>3s)"}, response
+
+                    body_bytes += chunk
+                    # Limit total size to prevent memory issues
+                    if len(body_bytes) > MAX_BODY_LOG_SIZE * 2:  # Allow 2x for safety
+                        break
+            except Exception:
+                # If reading body fails, return error indicator
+                return {"_error": "Failed to read response body"}, response
+
+            if not body_bytes:
+                return None, Response(
+                    content=body_bytes,
+                    status_code=response.status_code,
+                    headers=dict(response.headers),
+                    media_type=response.media_type,
+                )
+
+            # Truncate if too large for logging
+            if len(body_bytes) > MAX_BODY_LOG_SIZE:
+                response_body = {
+                    "_truncated": True,
+                    "_size": len(body_bytes),
+                    "_preview": body_bytes[:1000].decode("utf-8", errors="replace"),
+                }
+            else:
+                try:
+                    response_body = json.loads(body_bytes)
+                except json.JSONDecodeError:
+                    response_body = {"_raw": body_bytes.decode("utf-8", errors="replace")[:1000]}
+
+            # Create new response with the same body
+            new_response = Response(
+                content=body_bytes,
+                status_code=response.status_code,
+                headers=dict(response.headers),
+                media_type=response.media_type,
+            )
+
+            return response_body, new_response
+        except Exception:
+            # If capture fails, return original response without body logging
+            return None, response
 
     def _get_client_ip(self, request: Request) -> str:
         """
@@ -162,6 +326,87 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
 
         # Anonymous access
         return "anonymous"
+
+    def _contains_sensitive_information(self, body: Any) -> bool:
+        """
+        Check if response body contains sensitive information.
+
+        Detects:
+        - Passwords, secrets, tokens, API keys
+        - JWT tokens
+        - Bearer tokens
+        - Private keys
+        - Credentials
+
+        Args:
+            body: Response body (dict, list, str, or other)
+
+        Returns:
+            True if sensitive information is detected, False otherwise
+        """
+        if body is None:
+            return False
+
+        import json
+        import re
+
+        # Convert to string for pattern matching
+        try:
+            if isinstance(body, (dict, list)):
+                body_str = json.dumps(body, default=str).lower()
+            else:
+                body_str = str(body).lower()
+        except Exception:
+            return False
+
+        # Patterns that indicate sensitive information
+        sensitive_patterns = [
+            r"password[=:]\s*['\"]?[^\s'\"]+",  # password=xxx or password: xxx
+            r"secret[=:]\s*['\"]?[^\s'\"]+",  # secret=xxx
+            r"token[=:]\s*['\"]?[^\s'\"]+",  # token=xxx (but not bearer_token which is already sanitized)
+            r"apikey[=:]\s*['\"]?[^\s'\"]+",  # apikey=xxx
+            r"api_key[=:]\s*['\"]?[^\s'\"]+",  # api_key=xxx
+            r"access_token[=:]\s*['\"]?[^\s'\"]+",  # access_token=xxx
+            r"refresh_token[=:]\s*['\"]?[^\s'\"]+",  # refresh_token=xxx
+            r"authorization[=:]\s*['\"]?[^\s'\"]+",  # authorization=xxx
+            r"credential[=:]\s*['\"]?[^\s'\"]+",  # credential=xxx
+            r"private[_\s]?key[=:]\s*['\"]?[^\s'\"]+",  # private_key=xxx
+            r"-----BEGIN[^\n]+PRIVATE KEY-----",  # Private key block
+            r"eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+",  # JWT tokens
+            r"bearer\s+[A-Za-z0-9_-]{20,}",  # Bearer tokens (long strings)
+            r"x-api-key[=:]\s*['\"]?[^\s'\"]+",  # x-api-key header value
+        ]
+
+        # Check for sensitive patterns
+        for pattern in sensitive_patterns:
+            if re.search(pattern, body_str, re.IGNORECASE):
+                return True
+
+        # Check for common sensitive field names in dicts
+        if isinstance(body, dict):
+            sensitive_keys = [
+                "password",
+                "secret",
+                "token",
+                "apikey",
+                "api_key",
+                "access_token",
+                "refresh_token",
+                "authorization",
+                "credential",
+                "private_key",
+                "privatekey",
+                "client_secret",
+                "clientsecret",
+            ]
+            for key in body.keys():
+                if isinstance(key, str) and any(sensitive in key.lower() for sensitive in sensitive_keys):
+                    # Check if the value is not already redacted
+                    value = str(body[key]).lower()
+                    if "redacted" not in value and "***" not in value and len(value) > 5:
+                        return True
+
+        return False
 
     def _generate_request_id(self) -> str:
         """Generate a unique request ID."""

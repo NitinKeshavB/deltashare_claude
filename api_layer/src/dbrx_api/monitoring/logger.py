@@ -1,4 +1,3 @@
-import asyncio
 import json
 import logging
 import sys
@@ -39,7 +38,8 @@ _datadog_handler: Optional[any] = None
 def configure_logger(
     enable_blob_logging: bool = False,
     azure_storage_url: Optional[str] = None,
-    blob_container: str = "deltashare-logs",
+    azure_storage_sas_url: Optional[str] = None,
+    blob_container: str = "logging",
     enable_postgresql_logging: bool = False,
     postgresql_connection_string: Optional[str] = None,
     postgresql_table: str = "application_logs",
@@ -54,6 +54,7 @@ def configure_logger(
     Args:
         enable_blob_logging: Enable Azure Blob Storage logging
         azure_storage_url: Azure Storage Account URL
+        azure_storage_sas_url: Azure Storage SAS URL for authentication
         blob_container: Blob container name for logs
         enable_postgresql_logging: Enable PostgreSQL logging
         postgresql_connection_string: PostgreSQL connection string
@@ -82,22 +83,34 @@ def configure_logger(
     )
 
     # Add Azure Blob Storage handler if enabled
-    if enable_blob_logging and azure_storage_url:
+    if enable_blob_logging and azure_storage_url and azure_storage_sas_url:
         try:
             if AzureBlobLogHandler is None:
                 logger.warning("AzureBlobLogHandler not available - blob logging disabled")
             else:
                 _azure_blob_handler = AzureBlobLogHandler(
-                    storage_account_url=azure_storage_url, container_name=blob_container
+                    storage_account_url=azure_storage_url,
+                    container_name=blob_container,
+                    sas_url=azure_storage_sas_url,
                 )
                 logger.add(
                     sink=_azure_blob_handler.sink,
-                    format="{message}",  # Let the handler format the message
-                    level="INFO",  # Log INFO and above to blob storage
+                    format="{message}",
+                    level="INFO",
                 )
-                logger.info("Azure Blob Storage logging enabled", container=blob_container)
+                logger.info(
+                    "Azure Blob Storage logging enabled",
+                    container=blob_container,
+                    storage_account=azure_storage_url,
+                )
         except Exception as e:
             logger.warning(f"Failed to initialize Azure Blob Storage logging: {e}")
+    elif enable_blob_logging:
+        logger.warning(
+            "Azure Blob Storage logging disabled: missing storage_url or sas_url",
+            storage_url_provided=bool(azure_storage_url),
+            sas_url_provided=bool(azure_storage_sas_url),
+        )
 
     # Add PostgreSQL handler if enabled
     if enable_postgresql_logging and postgresql_connection_string:
@@ -111,16 +124,8 @@ def configure_logger(
                     min_level=postgresql_min_level,
                 )
 
-                # Initialize the pool asynchronously
-                try:
-                    loop = asyncio.get_event_loop()
-                    if loop.is_running():
-                        asyncio.create_task(_postgresql_handler.initialize_pool())
-                    else:
-                        asyncio.run(_postgresql_handler.initialize_pool())
-                except RuntimeError:
-                    # No event loop yet - will initialize on first use
-                    logger.warning("Event loop not running - PostgreSQL pool will initialize on first log")
+                # NOTE: Pool is initialized lazily on first log write to ensure
+                # it's created in FastAPI's event loop, not during app startup.
 
                 logger.add(
                     sink=_postgresql_handler.sink,
@@ -128,7 +133,7 @@ def configure_logger(
                     level=postgresql_min_level,  # Only log critical messages to database
                 )
                 logger.info(
-                    "PostgreSQL logging enabled",
+                    "PostgreSQL logging enabled (pool will initialize on first log)",
                     table=postgresql_table,
                     min_level=postgresql_min_level,
                 )

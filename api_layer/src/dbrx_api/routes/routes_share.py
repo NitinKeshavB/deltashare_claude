@@ -49,7 +49,13 @@ async def get_shares_by_name(
     share = get_shares(share_name=share_name, dltshr_workspace_url=workspace_url)
 
     if share is None:
-        logger.warning("Share not found", share_name=share_name)
+        logger.warning(
+            "Share not found",
+            share_name=share_name,
+            http_status=404,
+            http_method=request.method,
+            url_path=str(request.url.path),
+        )
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Share not found: {share_name}",
@@ -155,13 +161,27 @@ async def delete_share_by_name(
     if share:
         res = delete_share(share_name=share_name, dltshr_workspace_url=workspace_url)
         if isinstance(res, str) and ("User is not an owner of Share" in res):
-            logger.warning("Permission denied to delete share", share_name=share_name, error=res)
+            logger.warning(
+                "Permission denied to delete share",
+                share_name=share_name,
+                error=res,
+                http_status=403,
+                http_method=request.method,
+                url_path=str(request.url.path),
+            )
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Permission denied to delete share as user is not the owner: {share_name}",
             )
         elif isinstance(res, str) and "not found" in res:
-            logger.warning("Share not found for deletion", share_name=share_name, error=res)
+            logger.warning(
+                "Share not found for deletion",
+                share_name=share_name,
+                error=res,
+                http_status=404,
+                http_method=request.method,
+                url_path=str(request.url.path),
+            )
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Share not found: {share_name}",
@@ -172,7 +192,13 @@ async def delete_share_by_name(
                 status_code=status.HTTP_200_OK,
                 content={"message": "Deleted Share successfully!"},
             )
-    logger.warning("Share not found for deletion", share_name=share_name)
+    logger.warning(
+        "Share not found for deletion",
+        share_name=share_name,
+        http_status=404,
+        http_method=request.method,
+        url_path=str(request.url.path),
+    )
     raise HTTPException(
         status_code=status.HTTP_404_NOT_FOUND,
         detail=f"Share not found: {share_name}",
@@ -311,7 +337,13 @@ async def add_data_objects_to_share(
     share = get_shares(share_name, workspace_url)
 
     if not share:
-        logger.warning("Share not found for adding data objects", share_name=share_name)
+        logger.warning(
+            "Share not found for adding data objects",
+            share_name=share_name,
+            http_status=404,
+            http_method=request.method,
+            url_path=str(request.url.path),
+        )
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Share not found: {share_name}",
@@ -326,37 +358,78 @@ async def add_data_objects_to_share(
     # Handle error responses (string messages)
     if isinstance(result, str):
         if "already exists" in result:
-            logger.warning("Data object already exists in share", share_name=share_name, error=result)
+            logger.warning(
+                "Data object already exists in share",
+                share_name=share_name,
+                error=result,
+                http_status=409,
+                http_method=request.method,
+                url_path=str(request.url.path),
+            )
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=result,
             )
         elif "Permission denied" in result:
-            logger.warning("Permission denied to add data objects", share_name=share_name, error=result)
+            logger.warning(
+                "Permission denied to add data objects",
+                share_name=share_name,
+                error=result,
+                http_status=403,
+                http_method=request.method,
+                url_path=str(request.url.path),
+            )
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=result,
             )
         elif "not found" in result or "does not exist" in result:
-            logger.warning("Data object not found", share_name=share_name, error=result)
+            logger.warning(
+                "Data object not found",
+                share_name=share_name,
+                error=result,
+                http_status=404,
+                http_method=request.method,
+                url_path=str(request.url.path),
+            )
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=result,
             )
         elif "No data objects provided" in result:
-            logger.warning("No data objects provided", share_name=share_name)
+            logger.warning(
+                "No data objects provided",
+                share_name=share_name,
+                http_status=400,
+                http_method=request.method,
+                url_path=str(request.url.path),
+            )
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=result,
             )
         elif "Cannot add schemas" in result or "Invalid parameter" in result:
-            logger.error("Invalid parameter for adding data objects", share_name=share_name, error=result)
+            logger.error(
+                "Invalid parameter for adding data objects",
+                share_name=share_name,
+                error=result,
+                http_status=400,
+                http_method=request.method,
+                url_path=str(request.url.path),
+            )
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=result,
             )
         else:
-            logger.error("Failed to add data objects to share", share_name=share_name, error=result)
+            logger.error(
+                "Failed to add data objects to share",
+                share_name=share_name,
+                error=result,
+                http_status=400,
+                http_method=request.method,
+                url_path=str(request.url.path),
+            )
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=result,
