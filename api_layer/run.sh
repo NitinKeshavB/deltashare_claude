@@ -25,6 +25,21 @@ function install {
 }
 
 function run {
+    # Clear any processes using port 8000 (uvicorn default port)
+    echo "Checking for processes on port 8000..."
+    if command -v lsof >/dev/null 2>&1; then
+        # Kill processes using port 8000
+        lsof -ti :8000 2>/dev/null | xargs kill -9 2>/dev/null && echo "✓ Cleared port 8000" || echo "Port 8000 is free"
+    fi
+
+    # Also kill any existing uvicorn processes
+    if command -v pkill >/dev/null 2>&1; then
+        pkill -f "uvicorn.*main:create_app" 2>/dev/null && echo "✓ Cleared existing uvicorn processes" || true
+    fi
+
+    # Small delay to ensure ports are released
+    sleep 1
+
     # Add src to PYTHONPATH for imports
     export PYTHONPATH="$THIS_DIR/src:$PYTHONPATH"
     dltshr_workspace_url="https://adb-2329622552520735.15.azuredatabricks.net/" \

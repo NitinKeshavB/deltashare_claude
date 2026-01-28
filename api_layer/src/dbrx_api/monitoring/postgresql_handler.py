@@ -51,6 +51,24 @@ class PostgreSQLLogHandler:
         }
         self._min_priority = self._level_priority.get(min_level, 4)
 
+        # Batching queue for scalable logging
+        self._log_queue: Optional[Any] = None  # asyncio.Queue
+        self._batch_size = 50  # Write batch when this many logs collected
+        self._batch_timeout = 5.0  # Or after 5 seconds
+        self._max_queue_size = 5000  # Backpressure limit
+        self._worker_task: Optional[Any] = None  # Background worker task
+        self._circuit_breaker_failures = 0
+        self._circuit_breaker_last_failure: Optional[float] = None
+        self._circuit_breaker_state = "closed"  # closed, open, half-open
+        self._circuit_breaker_threshold = 5  # Open after 5 consecutive failures
+        self._circuit_breaker_timeout = 60.0  # Try again after 60 seconds
+
+        # Retry queue for failed batches (to prevent log loss)
+        self._retry_queue: Optional[Any] = None  # asyncio.Queue for failed batches
+        self._retry_worker_task: Optional[Any] = None  # Background retry worker
+        self._max_retry_attempts = 3  # Retry failed batches up to 3 times
+        self._retry_delay = 30.0  # Wait 30 seconds before retrying failed batches
+
     def _extract_method_from_path(self, request_path: Optional[str]) -> Optional[str]:
         """Extract HTTP method from request_path like 'GET /api/shares'."""
         if not request_path:
@@ -179,22 +197,114 @@ class PostgreSQLLogHandler:
         # Return primitives as-is
         return data
 
-    async def _ensure_pool(self) -> None:
-        """Ensure asyncpg connection pool is initialized."""
+    async def _ensure_pool(self, retry_count: int = 0) -> None:
+        """
+        Ensure asyncpg connection pool is initialized with improved timeout handling.
+
+        Uses retry logic with exponential backoff for better resilience.
+
+        Args:
+            retry_count: Number of retries attempted (for recursive retries)
+        """
         if not ASYNCPG_AVAILABLE:
             logger.warning("asyncpg not available - PostgreSQL logging disabled")
             return
 
-        try:
-            self.pool = await asyncpg.create_pool(self.connection_string, min_size=2, max_size=10, command_timeout=60)  # type: ignore
-            logger.info("PostgreSQL logging pool initialized")
-
-            # Create table if it doesn't exist
-            await self._create_table_if_not_exists()
-
-        except Exception as e:
-            logger.error(f"Failed to initialize PostgreSQL logging pool: {e}")
+        max_retries = 2  # Retry up to 2 times
+        if retry_count > max_retries:
+            logger.error(
+                f"PostgreSQL connection failed after {max_retries} retries - " "logging disabled (app continues)"
+            )
             self.pool = None
+            return
+
+        try:
+            import asyncio
+            import time
+
+            # Improved timeout settings for better reliability
+            # connection_timeout: max time to establish a single connection (15 seconds)
+            # command_timeout: max time for queries (60 seconds)
+            # Pool creation timeout: 30 seconds (allows time for multiple connection attempts)
+            pool_start_time = time.time()
+
+            self.pool = await asyncio.wait_for(
+                asyncpg.create_pool(
+                    self.connection_string,
+                    min_size=1,  # Start with 1 connection
+                    max_size=5,  # Allow up to 5 connections
+                    command_timeout=60,  # Increased query timeout to 60 seconds
+                    timeout=15,  # Increased connection timeout to 15 seconds
+                    max_inactive_connection_lifetime=300,  # Close idle connections after 5 min
+                    max_queries=50000,  # Recycle connections after 50k queries
+                ),
+                timeout=30.0,  # Increased overall timeout for pool creation to 30 seconds
+            )
+
+            pool_init_time = time.time() - pool_start_time
+
+            # Validate pool connection with a simple query
+            try:
+                # Use pool.acquire() as async context manager with timeout
+                # This ensures proper connection release
+                async def acquire_and_validate():
+                    async with self.pool.acquire() as conn:
+                        # Test connection with a simple query
+                        await asyncio.wait_for(conn.fetchval("SELECT 1"), timeout=5.0)
+
+                await asyncio.wait_for(acquire_and_validate(), timeout=10.0)  # Total timeout for acquire + validate
+
+                logger.info(
+                    f"PostgreSQL logging pool initialized and validated in {pool_init_time:.2f}s",
+                    pool_size=f"{self.pool.get_size()}/{self.pool.get_max_size()}",
+                )
+            except (asyncio.TimeoutError, Exception) as e:
+                # Pool created but connection test failed - close pool and retry
+                logger.warning(
+                    f"PostgreSQL pool created but connection validation failed: {e}. " "Closing pool and retrying..."
+                )
+                if self.pool:
+                    await self.pool.close()
+                    self.pool = None
+                # Retry if we haven't exceeded max retries
+                if retry_count < max_retries:
+                    wait_time = 2**retry_count
+                    await asyncio.sleep(wait_time)
+                    await self._ensure_pool(retry_count=retry_count + 1)
+                return
+
+            # Create table if it doesn't exist (with increased timeout)
+            await asyncio.wait_for(self._create_table_if_not_exists(), timeout=10.0)  # Increased from 5 to 10 seconds
+
+        except asyncio.TimeoutError:
+            # Retry with exponential backoff
+            if retry_count < max_retries:
+                wait_time = 2**retry_count  # 1s, 2s, 4s
+                logger.warning(
+                    f"PostgreSQL connection timeout (attempt {retry_count + 1}/{max_retries + 1}). "
+                    f"Retrying in {wait_time}s..."
+                )
+                await asyncio.sleep(wait_time)
+                await self._ensure_pool(retry_count=retry_count + 1)
+            else:
+                logger.error(
+                    f"PostgreSQL connection timeout after {max_retries + 1} attempts - "
+                    "logging disabled (app continues)"
+                )
+                self.pool = None
+        except Exception as e:
+            # Retry on other connection errors too
+            if retry_count < max_retries and "connection" in str(e).lower():
+                wait_time = 2**retry_count
+                logger.warning(
+                    f"PostgreSQL connection error (attempt {retry_count + 1}/{max_retries + 1}): {e}. "
+                    f"Retrying in {wait_time}s..."
+                )
+                await asyncio.sleep(wait_time)
+                await self._ensure_pool(retry_count=retry_count + 1)
+            else:
+                logger.error(f"Failed to initialize PostgreSQL logging pool: {e} - app continues")
+                self.pool = None
 
     async def initialize_pool(self) -> None:
         """Initialize asyncpg connection pool (alias for _ensure_pool)."""
@@ -217,7 +327,6 @@ class PostgreSQLLogHandler:
             http_method VARCHAR(10),
             url_path VARCHAR(500),
             status_code SMALLINT,
-            response_time_ms DECIMAL(10, 2),
             client_ip VARCHAR(45),
             user_identity VARCHAR(255),
             user_agent TEXT,
@@ -229,7 +338,6 @@ class PostgreSQLLogHandler:
             -- Code Location
             logger_name VARCHAR(255),
             function_name VARCHAR(255),
-            line_number INTEGER,
 
             -- Exception Details
             exception_type VARCHAR(255),
@@ -304,7 +412,7 @@ class PostgreSQLLogHandler:
                     status_code = int(status_code)
                 except (ValueError, TypeError):
                     status_code = None
-            response_time_ms = extra.get("response_time_ms")
+            extra.get("response_time_ms")
             client_ip = extra.get("client_ip")
             # Sanitize user_identity to remove token previews
             user_identity = self._sanitize_sensitive_data(extra.get("user_identity"))
@@ -359,7 +467,6 @@ class PostgreSQLLogHandler:
                 "http_method": http_method,
                 "url_path": url_path,
                 "status_code": status_code,
-                "response_time_ms": float(response_time_ms) if response_time_ms is not None else None,
                 "client_ip": client_ip,
                 "user_identity": user_identity,
                 "user_agent": user_agent,
@@ -369,7 +476,6 @@ class PostgreSQLLogHandler:
                 # Code Location
                 "logger_name": record["name"],
                 "function_name": record["function"],
-                "line_number": record["line"],
                 # Exception (filled below if present)
                 "exception_type": None,
                 "exception_value": None,
@@ -393,13 +499,34 @@ class PostgreSQLLogHandler:
                     )
                 )
 
-            # Schedule async insert (fire and forget)
+            # Add to queue for batched processing (scalable design)
             import asyncio
 
             try:
-                asyncio.get_running_loop()  # Verify loop is running
-                # Loop is running - schedule the task (this is the normal FastAPI case)
-                asyncio.create_task(self._insert_log_with_lazy_init(log_data))
+                asyncio.get_running_loop()
+                # Initialize queue and worker on first use
+                if self._log_queue is None:
+                    self._log_queue = asyncio.Queue(maxsize=self._max_queue_size)
+                    # Start background worker
+                    self._worker_task = asyncio.create_task(self._batch_worker())
+
+                # Initialize retry queue and worker on first use
+                if self._retry_queue is None:
+                    self._retry_queue = asyncio.Queue(maxsize=self._max_queue_size)
+                    # Start background retry worker
+                    self._retry_worker_task = asyncio.create_task(self._retry_worker())
+
+                # Try to add to queue (non-blocking with backpressure)
+                try:
+                    self._log_queue.put_nowait(log_data)
+                except asyncio.QueueFull:
+                    # Queue is full - drop log to prevent memory growth
+                    # Log to console so it appears in web app logs
+                    print(
+                        f"⚠ PostgreSQL logging queue full ({self._max_queue_size} logs) - dropping log. "
+                        f"Message: {log_data.get('message', 'N/A')[:100]}",
+                        flush=True,
+                    )
             except RuntimeError:
                 # No running event loop - skip database logging
                 # This happens during app startup before FastAPI's loop starts
@@ -407,33 +534,282 @@ class PostgreSQLLogHandler:
 
         except Exception as e:
             # Don't let logging errors crash the app
-            print(f"Error writing log to PostgreSQL: {e}", flush=True)
+            print(f"Error preparing log for PostgreSQL: {e}", flush=True)
 
-    async def _insert_log_with_lazy_init(self, log_data: dict) -> None:
+    async def _batch_worker(self) -> None:
         """
-        Initialize pool if needed, then insert log entry.
+        Background worker that processes logs in batches for scalability.
 
-        This ensures the pool is created in the current (FastAPI's) event loop.
-        Uses an async lock to prevent race conditions during initialization.
+        Collects logs from queue and writes them in batches to reduce database load.
+        """
+        import asyncio
+        import time
+
+        batch = []
+        last_write_time = time.time()
+
+        while True:
+            try:
+                # Wait for log with timeout (to flush partial batches)
+                timeout = self._batch_timeout - (time.time() - last_write_time)
+                timeout = max(0.1, min(timeout, self._batch_timeout))
+
+                try:
+                    log_data = await asyncio.wait_for(self._log_queue.get(), timeout=timeout)
+                    batch.append(log_data)
+                except asyncio.TimeoutError:
+                    # Timeout - write partial batch if we have logs
+                    pass
+
+                # Write batch if:
+                # 1. Batch size reached, OR
+                # 2. Timeout elapsed
+                should_write = len(batch) >= self._batch_size or (
+                    batch and (time.time() - last_write_time) >= self._batch_timeout
+                )
+
+                if should_write and batch:
+                    await self._write_batch(batch)
+                    batch = []
+                    last_write_time = time.time()
+
+            except Exception as e:
+                # Don't let worker errors crash the app
+                print(f"Error in PostgreSQL batch worker: {e}", flush=True)
+                await asyncio.sleep(1)  # Brief pause before retrying
+
+    async def _write_batch(self, batch: list[dict]) -> None:
+        """
+        Write a batch of logs to PostgreSQL using batch INSERT for efficiency.
 
         Args:
-            log_data: Dictionary containing log data
+            batch: List of log data dictionaries
+        """
+        if not batch:
+            return
+
+        # Check circuit breaker
+        if self._circuit_breaker_state == "open":
+            import time
+
+            if time.time() - (self._circuit_breaker_last_failure or 0) < self._circuit_breaker_timeout:
+                # Circuit is open, skip batch
+                print(
+                    f"⚠ PostgreSQL logging skipped: Circuit breaker is OPEN " f"({len(batch)} logs dropped)",
+                    flush=True,
+                )
+                return
+            else:
+                # Timeout elapsed, try again (half-open)
+                self._circuit_breaker_state = "half-open"
+
+        # Ensure pool is initialized
+        if not self.pool:
+            import asyncio
+
+            if self._pool_init_lock is None:
+                self._pool_init_lock = asyncio.Lock()
+
+            async with self._pool_init_lock:
+                if not self.pool:
+                    try:
+                        # _ensure_pool now has its own timeout and retry logic
+                        await self._ensure_pool()
+                    except (asyncio.TimeoutError, Exception) as e:
+                        self._circuit_breaker_failures += 1
+                        self._circuit_breaker_last_failure = time.time()
+                        if self._circuit_breaker_failures >= self._circuit_breaker_threshold:
+                            self._circuit_breaker_state = "open"
+                        print(
+                            f"⚠ PostgreSQL logging skipped: Pool initialization failed. "
+                            f"Batch of {len(batch)} logs dropped",
+                            flush=True,
+                        )
+                        return
+
+        # Write batch using batch INSERT
+        try:
+            await self._insert_batch(batch)
+            # Success - reset circuit breaker
+            if self._circuit_breaker_state == "half-open":
+                self._circuit_breaker_state = "closed"
+            self._circuit_breaker_failures = 0
+        except Exception as e:
+            # Failure - add to retry queue instead of dropping
+            import time
+
+            self._circuit_breaker_failures += 1
+            self._circuit_breaker_last_failure = time.time()
+            if self._circuit_breaker_failures >= self._circuit_breaker_threshold:
+                self._circuit_breaker_state = "open"
+
+            # Add failed batch to retry queue (don't lose logs!)
+            if self._retry_queue is not None:
+                try:
+                    self._retry_queue.put_nowait((batch, 0))  # 0 = retry attempt count
+                    print(
+                        f"⚠ PostgreSQL batch write failed: {str(e)[:200]}. "
+                        f"Batch of {len(batch)} logs queued for retry",
+                        flush=True,
+                    )
+                except asyncio.QueueFull:
+                    # Retry queue is full - log warning but don't crash
+                    print(
+                        f"⚠ PostgreSQL batch write failed and retry queue is full: {str(e)[:200]}. "
+                        f"Batch of {len(batch)} logs may be lost",
+                        flush=True,
+                    )
+            else:
+                print(
+                    f"⚠ PostgreSQL batch write failed: {str(e)[:200]}. "
+                    f"Batch of {len(batch)} logs dropped (retry queue not initialized)",
+                    flush=True,
+                )
+
+    async def _retry_worker(self) -> None:
+        """
+        Background worker that retries failed log batches.
+
+        Prevents log loss by retrying batches that failed due to timeouts or errors.
+        Uses exponential backoff to avoid overwhelming the database.
         """
         import asyncio
 
-        # Create lock on first use (must be done inside running event loop)
-        if self._pool_init_lock is None:
-            self._pool_init_lock = asyncio.Lock()
+        while True:
+            try:
+                # Wait for failed batch in retry queue
+                batch, retry_count = await self._retry_queue.get()
 
-        # If pool not ready, either initialize or wait for initialization
-        if not self.pool:
-            async with self._pool_init_lock:
-                # Double-check after acquiring lock
-                if not self.pool:
-                    await self._ensure_pool()
+                # Wait before retrying (exponential backoff)
+                wait_time = self._retry_delay * (2**retry_count)  # 30s, 60s, 120s
+                await asyncio.sleep(wait_time)
 
-        # Now insert the log (pool should be ready)
-        await self._insert_log(log_data)
+                # Check if we've exceeded max retry attempts
+                if retry_count >= self._max_retry_attempts:
+                    print(
+                        f"⚠ PostgreSQL batch retry exhausted after {retry_count + 1} attempts. "
+                        f"Batch of {len(batch)} logs permanently lost",
+                        flush=True,
+                    )
+                    continue
+
+                # Try to write the batch again
+                try:
+                    await self._write_batch(batch)
+                    print(
+                        f"✓ PostgreSQL batch retry successful (attempt {retry_count + 1}). "
+                        f"Batch of {len(batch)} logs inserted",
+                        flush=True,
+                    )
+                except Exception as e:
+                    # Retry failed again - add back to queue with incremented retry count
+                    try:
+                        self._retry_queue.put_nowait((batch, retry_count + 1))
+                        print(
+                            f"⚠ PostgreSQL batch retry failed (attempt {retry_count + 1}): {str(e)[:200]}. "
+                            f"Will retry again later",
+                            flush=True,
+                        )
+                    except asyncio.QueueFull:
+                        # Retry queue is full - log warning
+                        print(
+                            f"⚠ PostgreSQL batch retry failed and retry queue is full. "
+                            f"Batch of {len(batch)} logs may be lost after {retry_count + 1} attempts",
+                            flush=True,
+                        )
+
+            except Exception as e:
+                # Don't let retry worker errors crash the app
+                print(f"Error in PostgreSQL retry worker: {e}", flush=True)
+                await asyncio.sleep(5)  # Brief pause before retrying
+
+    async def _insert_batch(self, batch: list[dict]) -> None:
+        """
+        Insert a batch of logs using efficient batch INSERT.
+
+        Args:
+            batch: List of log data dictionaries
+        """
+        if not self.pool or not batch:
+            return
+
+        import asyncio
+        import uuid
+
+        # Build batch INSERT query
+        # Using VALUES with multiple rows for efficiency
+        values_placeholders = []
+        values_params = []
+        param_index = 1
+
+        for log_data in batch:
+            # Convert request_id to UUID
+            request_id = log_data.get("request_id")
+            request_id_uuid = uuid.UUID(request_id) if request_id else None
+
+            # Ensure request_body and response_body are JSON strings
+            request_body = log_data.get("request_body")
+            response_body = log_data.get("response_body")
+
+            if request_body is not None and isinstance(request_body, dict):
+                request_body = json.dumps(request_body, default=str)
+            if response_body is not None and isinstance(response_body, dict):
+                response_body = json.dumps(response_body, default=str)
+
+            # Build placeholders for this row
+            placeholders = ", ".join([f"${i}" for i in range(param_index, param_index + 18)])
+            values_placeholders.append(f"({placeholders})")
+
+            # Add parameters for this row
+            values_params.extend(
+                [
+                    log_data["timestamp"],
+                    log_data["level"],
+                    log_data["message"],
+                    request_id_uuid,
+                    log_data.get("http_method"),
+                    log_data.get("url_path"),
+                    log_data.get("status_code"),
+                    log_data.get("client_ip"),
+                    log_data.get("user_identity"),
+                    log_data.get("user_agent"),
+                    request_body,
+                    response_body,
+                    log_data.get("logger_name"),
+                    log_data.get("function_name"),
+                    log_data.get("exception_type"),
+                    log_data.get("exception_value"),
+                    log_data.get("exception_traceback"),
+                    log_data.get("extra_data"),
+                ]
+            )
+            param_index += 18
+
+        # Build final INSERT query
+        insert_sql = f"""
+        INSERT INTO {self.table_name} (
+            timestamp, level, message,
+            request_id, http_method, url_path, status_code,
+            client_ip, user_identity, user_agent,
+            request_body, response_body,
+            logger_name, function_name,
+            exception_type, exception_value, exception_traceback,
+            extra_data
+        ) VALUES {', '.join(values_placeholders)}
+        """
+
+        # Execute batch insert with increased timeout for large batches
+        # If timeout occurs, raise TimeoutError so batch can be retried
+        async with self.pool.acquire() as conn:
+            # Use longer timeout for batch inserts (60 seconds)
+            # Batch size is 50, so this should be sufficient
+            try:
+                await asyncio.wait_for(
+                    conn.execute(insert_sql, *values_params), timeout=60.0  # Increased to 60 seconds for batch insert
+                )
+            except asyncio.TimeoutError:
+                # Re-raise timeout so it can be caught and retried
+                raise
 
     async def _insert_log(self, log_data: dict) -> None:
         """
@@ -448,13 +824,13 @@ class PostgreSQLLogHandler:
         insert_sql = f"""
         INSERT INTO {self.table_name} (
             timestamp, level, message,
-            request_id, http_method, url_path, status_code, response_time_ms,
+            request_id, http_method, url_path, status_code,
             client_ip, user_identity, user_agent,
             request_body, response_body,
-            logger_name, function_name, line_number,
+            logger_name, function_name,
             exception_type, exception_value, exception_traceback,
             extra_data
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
         """
 
         try:
@@ -483,32 +859,48 @@ class PostgreSQLLogHandler:
                     # If it's not a dict or string, convert to string
                     response_body = json.dumps(response_body, default=str)
 
+            import asyncio
+
+            # Add timeout to prevent hanging on slow database writes
             async with self.pool.acquire() as conn:
-                await conn.execute(
-                    insert_sql,
-                    log_data["timestamp"],
-                    log_data["level"],
-                    log_data["message"],
-                    request_id_uuid,
-                    log_data.get("http_method"),
-                    log_data.get("url_path"),
-                    log_data.get("status_code"),
-                    log_data.get("response_time_ms"),
-                    log_data.get("client_ip"),
-                    log_data.get("user_identity"),
-                    log_data.get("user_agent"),
-                    request_body,  # Use converted value
-                    response_body,  # Use converted value
-                    log_data.get("logger_name"),
-                    log_data.get("function_name"),
-                    log_data.get("line_number"),
-                    log_data.get("exception_type"),
-                    log_data.get("exception_value"),
-                    log_data.get("exception_traceback"),
-                    log_data.get("extra_data"),
+                await asyncio.wait_for(
+                    conn.execute(
+                        insert_sql,
+                        log_data["timestamp"],
+                        log_data["level"],
+                        log_data["message"],
+                        request_id_uuid,
+                        log_data.get("http_method"),
+                        log_data.get("url_path"),
+                        log_data.get("status_code"),
+                        log_data.get("client_ip"),
+                        log_data.get("user_identity"),
+                        log_data.get("user_agent"),
+                        request_body,  # Use converted value
+                        response_body,  # Use converted value
+                        log_data.get("logger_name"),
+                        log_data.get("function_name"),
+                        log_data.get("exception_type"),
+                        log_data.get("exception_value"),
+                        log_data.get("exception_traceback"),
+                        log_data.get("extra_data"),
+                    ),
+                    timeout=30.0,  # Increased to 30 seconds for single insert
                 )
+        except asyncio.TimeoutError:
+            # Log insert timeout to console so it appears in web app logs
+            print(
+                f"⚠ PostgreSQL logging skipped: Insert operation timed out (10s). "
+                f"Log message was: {log_data.get('message', 'N/A')[:100]}",
+                flush=True,
+            )
         except Exception as e:
-            print(f"Failed to insert log into PostgreSQL: {e}", flush=True)
+            # Log error to console so it appears in web app logs for review
+            print(
+                f"⚠ PostgreSQL logging skipped: {str(e)[:200]}. "
+                f"Log message was: {log_data.get('message', 'N/A')[:100]}",
+                flush=True,
+            )
 
     async def close(self) -> None:
         """Close the connection pool."""

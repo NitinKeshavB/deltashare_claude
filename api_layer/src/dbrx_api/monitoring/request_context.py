@@ -94,6 +94,8 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
                     response_body = None
 
             # Log request and response together in a single entry
+            # Use INFO level for normal requests (won't go to PostgreSQL with min_level=WARNING)
+            # Errors/warnings are logged separately at WARNING/ERROR level and will include request/response bodies
             logger.info(
                 f"{request.method} {request.url.path} - {response.status_code}",
                 # Request details
@@ -122,7 +124,7 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
 
     async def _get_request_body(self, request: Request) -> Optional[dict]:
         """
-        Read and cache the request body.
+        Read and cache the request body with timeout to prevent hanging.
 
         Handles cases where body might have been consumed already by checking
         if it's available in request state or reading it directly.
@@ -131,15 +133,20 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
             Parsed JSON body or None if not JSON/empty
         """
         try:
+            import asyncio
+
             # Check if body was already read and cached
             if hasattr(request.state, "_body"):
                 body = request.state._body
             else:
-                # Read body - this might fail if already consumed
+                # Read body with timeout to prevent hanging on large/slow bodies
                 try:
-                    body = await request.body()
+                    body = await asyncio.wait_for(request.body(), timeout=2.0)
                     # Cache it for potential reuse
                     request.state._body = body
+                except asyncio.TimeoutError:
+                    # Body read timed out - return error indicator
+                    return {"_error": "Request body read timeout (>2s)"}
                 except RuntimeError:
                     # Body was already consumed, try to get from request state
                     body = getattr(request.state, "_body", None)
@@ -186,19 +193,38 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
     async def _capture_response_body(self, response: Response) -> tuple[Optional[dict], Response]:
         """
         Capture and return the response body without breaking the response.
+        Includes timeout to prevent hanging on large responses.
 
         Returns:
             Tuple of (parsed body or None, new response)
         """
         try:
+            pass
+
             content_type = response.headers.get("content-type", "")
             if "application/json" not in content_type:
                 return None, response
 
-            # Read the response body
+            # Read the response body with timeout to prevent hanging
             body_bytes = b""
-            async for chunk in response.body_iterator:
-                body_bytes += chunk
+            import time
+
+            start_time = time.time()
+            timeout = 3.0  # 3 second timeout for response body
+
+            try:
+                async for chunk in response.body_iterator:
+                    # Check timeout on each chunk
+                    if time.time() - start_time > timeout:
+                        return {"_error": "Response body read timeout (>3s)"}, response
+
+                    body_bytes += chunk
+                    # Limit total size to prevent memory issues
+                    if len(body_bytes) > MAX_BODY_LOG_SIZE * 2:  # Allow 2x for safety
+                        break
+            except Exception:
+                # If reading body fails, return error indicator
+                return {"_error": "Failed to read response body"}, response
 
             if not body_bytes:
                 return None, Response(
@@ -231,6 +257,7 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
 
             return response_body, new_response
         except Exception:
+            # If capture fails, return original response without body logging
             return None, response
 
     def _get_client_ip(self, request: Request) -> str:
