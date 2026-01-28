@@ -47,7 +47,16 @@ class Settings(BaseSettings):
     azure_storage_account_url: Optional[str] = None
     """Azure Storage Account URL for log storage (e.g., https://<account>.blob.core.windows.net)"""
 
-    azure_storage_logs_container: str = "deltashare-logs"
+    azure_storage_connection_string: Optional[str] = None
+    """Azure Storage Account connection string (alternative to managed identity).
+    If provided, will be used instead of DefaultAzureCredential."""
+
+    azure_storage_sas_url: Optional[str] = None
+    """Azure Storage Account SAS URL for blob container access.
+    Format: https://<account>.blob.core.windows.net/<container>?<sas-token>
+    If provided, will be used instead of connection string or managed identity."""
+
+    azure_storage_logs_container: str = "logging"
     """Azure Blob Storage container name for logs."""
 
     enable_blob_logging: bool = False

@@ -46,37 +46,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     - Azure Web App: Set variables as App Settings (Configuration > Application settings)
     - Local development: Use a .env file in the api_layer directory
     """
-    # Detect environment
-    environment = _detect_environment()
-
     # Initialize settings from environment variables
-    # pydantic-settings automatically reads from:
-    # 1. Environment variables (Azure Web App App Settings) - highest priority
-    # 2. .env file (local development) - if env var not set
-    # 3. Default values - lowest priority
     settings = settings or Settings()
-
-    # Auto-disable blob logging locally, enable in Azure Web App
-    # In Azure Web App: enable blob logging if configured
-    # Locally: always disable blob logging regardless of setting
-    enable_blob_logging = settings.enable_blob_logging if environment == "azure-web-app" else False
 
     logger.info(
         "Configuration loaded successfully",
-        environment=environment,
-        config_source="Azure App Settings" if environment == "azure-web-app" else ".env file",
         client_id_set=bool(settings.client_id),
         account_id_set=bool(settings.account_id),
-        blob_logging=enable_blob_logging,
+        blob_logging=settings.enable_blob_logging,
         postgresql_logging=settings.enable_postgresql_logging,
     )
 
     # Configure logger with Azure/PostgreSQL logging
-    # Blob logging: enabled only in Azure Web App
-    # PostgreSQL logging: enabled based on settings (works in both environments)
     configure_logger(
-        enable_blob_logging=enable_blob_logging,
+        enable_blob_logging=settings.enable_blob_logging,
         azure_storage_url=settings.azure_storage_account_url,
+        azure_storage_sas_url=settings.azure_storage_sas_url,
         blob_container=settings.azure_storage_logs_container,
         enable_postgresql_logging=settings.enable_postgresql_logging,
         postgresql_connection_string=settings.postgresql_connection_string,
