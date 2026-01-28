@@ -42,11 +42,27 @@ async def handle_broad_exceptions(request: Request, call_next):
     try:
         return await call_next(request)
     except Exception as err:  # pylint: disable=broad-except
-        logger.exception(err)
+        error_response = {"detail": "Internal server error", "error_type": type(err).__name__}
+
+        # Get request body from request state (set by RequestContextMiddleware)
+        request_body = getattr(request.state, "request_body", None)
+
+        # Log with full context for database storage
+        logger.error(
+            f"Unhandled exception: {type(err).__name__}: {str(err)}",
+            http_status=500,
+            http_method=request.method,
+            url_path=str(request.url.path),
+            error_type=type(err).__name__,
+            error_message=str(err),
+            request_body=request_body,
+            response_body=error_response,
+            exc_info=True,  # Include full traceback
+        )
 
         response = JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            content={"detail": "Internal server error"},
+            content=error_response,
         )
         log_response_info(response)
         return response
@@ -56,18 +72,34 @@ async def handle_broad_exceptions(request: Request, call_next):
 async def handle_pydantic_validation_errors(request: Request, exc: pydantic.ValidationError) -> JSONResponse:
     """Handle Pydantic validation errors."""
     errors = exc.errors()
-    logger.exception(exc)
+    error_response = {
+        "detail": [
+            {
+                "msg": error["msg"],
+                "input": error["input"],
+            }
+            for error in errors
+        ]
+    }
+
+    # Get request body from request state (set by RequestContextMiddleware)
+    request_body = getattr(request.state, "request_body", None)
+
+    # Log validation errors with full context
+    logger.warning(
+        f"Validation error: {len(errors)} validation errors",
+        http_status=422,
+        http_method=request.method,
+        url_path=str(request.url.path),
+        error_type="ValidationError",
+        validation_errors=errors,
+        request_body=request_body,
+        response_body=error_response,
+    )
+
     response = JSONResponse(
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-        content={
-            "detail": [
-                {
-                    "msg": error["msg"],
-                    "input": error["input"],
-                }
-                for error in errors
-            ]
-        },
+        content=error_response,
     )
     log_response_info(response)
 
@@ -100,71 +132,74 @@ async def handle_databricks_errors(request: Request, exc: DatabricksError) -> JS
     error_message = str(exc)
     error_type = type(exc).__name__
 
-    logger.error(
-        "Databricks API error",
-        error_type=error_type,
-        error_message=error_message,
-        request_path=request.url.path,
-    )
-
-    # Map specific Databricks exceptions to HTTP status codes
+    # Determine HTTP status code based on exception type
     if DATABRICKS_SDK_AVAILABLE:
         if isinstance(exc, Unauthenticated):
-            response = JSONResponse(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                content={
-                    "detail": "Databricks authentication failed. Please verify your credentials.",
-                    "error_type": error_type,
-                },
-            )
+            http_status = 401
+            error_response = {
+                "detail": "Databricks authentication failed. Please verify your credentials.",
+                "error_type": error_type,
+            }
         elif isinstance(exc, PermissionDenied):
-            response = JSONResponse(
-                status_code=status.HTTP_403_FORBIDDEN,
-                content={
-                    "detail": "Access denied to the requested Databricks resource.",
-                    "error_type": error_type,
-                },
-            )
+            http_status = 403
+            error_response = {
+                "detail": "Access denied to the requested Databricks resource.",
+                "error_type": error_type,
+            }
         elif isinstance(exc, NotFound):
-            response = JSONResponse(
-                status_code=status.HTTP_404_NOT_FOUND,
-                content={
-                    "detail": "The requested Databricks resource was not found.",
-                    "error_type": error_type,
-                },
-            )
+            http_status = 404
+            error_response = {
+                "detail": "The requested Databricks resource was not found.",
+                "error_type": error_type,
+            }
         elif isinstance(exc, BadRequest):
-            response = JSONResponse(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                content={
-                    "detail": f"Invalid request to Databricks: {error_message}",
-                    "error_type": error_type,
-                },
-            )
+            http_status = 400
+            error_response = {
+                "detail": f"Invalid request to Databricks: {error_message}",
+                "error_type": error_type,
+            }
         else:
             # Generic DatabricksError - treat as upstream service failure
-            response = JSONResponse(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                content={
-                    "detail": f"Databricks service error: {error_message}",
-                    "error_type": error_type,
-                },
-            )
+            http_status = 502
+            error_response = {
+                "detail": f"Databricks service error: {error_message}",
+                "error_type": error_type,
+            }
     else:
         # SDK not available, generic error handling
-        response = JSONResponse(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            content={
-                "detail": "Databricks SDK error occurred",
-                "error_type": error_type,
-            },
-        )
+        http_status = 500
+        error_response = {
+            "detail": "Databricks SDK error occurred",
+            "error_type": error_type,
+        }
+
+    # Get request body from request state (set by RequestContextMiddleware)
+    request_body = getattr(request.state, "request_body", None)
+
+    # Log with full context for database storage
+    logger.error(
+        f"Databricks API error: {error_type}: {error_message}",
+        http_status=http_status,
+        http_method=request.method,
+        url_path=str(request.url.path),
+        error_type=error_type,
+        error_message=error_message,
+        databricks_error_details=error_message,
+        request_body=request_body,
+        response_body=error_response,
+        exc_info=True,  # Include full traceback
+    )
+
+    response = JSONResponse(
+        status_code=http_status,
+        content=error_response,
+    )
 
     log_response_info(response)
     return response
 
 
-def handle_databricks_connection_error(error: Exception) -> JSONResponse:
+def handle_databricks_connection_error(error: Exception, request: Request = None) -> JSONResponse:
     """
     Handle connection errors when communicating with Databricks workspace.
 
@@ -175,6 +210,8 @@ def handle_databricks_connection_error(error: Exception) -> JSONResponse:
     ----------
     error : Exception
         The connection error exception
+    request : Request, optional
+        FastAPI request object for context
 
     Returns
     -------
@@ -182,12 +219,7 @@ def handle_databricks_connection_error(error: Exception) -> JSONResponse:
         503 Service Unavailable response
     """
     error_message = str(error)
-
-    logger.error(
-        "Databricks connection error",
-        error_message=error_message,
-        error_type=type(error).__name__,
-    )
+    error_type = type(error).__name__
 
     # Check for common connection error patterns
     if "timeout" in error_message.lower():
@@ -201,10 +233,29 @@ def handle_databricks_connection_error(error: Exception) -> JSONResponse:
     else:
         detail = f"Unable to connect to Databricks workspace: {error_message}"
 
+    error_response = {
+        "detail": detail,
+        "error_type": "ConnectionError",
+    }
+
+    # Get request body from request state (set by RequestContextMiddleware) if request is available
+    request_body = getattr(request.state, "request_body", None) if request else None
+
+    # Log with full context for database storage
+    logger.error(
+        f"Databricks connection error: {error_type}: {error_message}",
+        http_status=503,
+        http_method=request.method if request else None,
+        url_path=str(request.url.path) if request else None,
+        error_type=error_type,
+        error_message=error_message,
+        connection_error_detail=detail,
+        request_body=request_body,
+        response_body=error_response,
+        exc_info=True,  # Include full traceback
+    )
+
     return JSONResponse(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        content={
-            "detail": detail,
-            "error_type": "ConnectionError",
-        },
+        content=error_response,
     )
