@@ -19,12 +19,15 @@ MINIMUM_TEST_COVERAGE_PERCENT=0
 
 # install core and development Python dependencies into the currently activated venv
 function install {
-    python -m pip install --upgrade pip
+    python3 -m pip install --upgrade pip
     # Install from root pyproject.toml with dev extras
-    python -m pip install --editable "$ROOT_DIR/[dev]"
+    python3 -m pip install --editable "$ROOT_DIR/[dev]"
 }
 
 function run {
+    # Load environment variables from .env file
+    try-load-dotenv || true
+
     # Clear any processes using port 8000 (uvicorn default port)
     echo "Checking for processes on port 8000..."
     if command -v lsof >/dev/null 2>&1; then
@@ -70,7 +73,7 @@ function test:quick {
 
 # execute tests against the installed package; assumes the wheel is already installed
 function test:ci {
-    INSTALLED_PKG_DIR="$(python -c 'import dbrx_api; print(dbrx_api.__path__[0])')"
+    INSTALLED_PKG_DIR="$(python3 -c 'import dbrx_api; print(dbrx_api.__path__[0])')"
     # in CI, we must calculate the coverage for the installed package, not the src/ folder
     COVERAGE_DIR="$INSTALLED_PKG_DIR" run-tests
 }
@@ -87,7 +90,7 @@ function run-tests {
 
     # execute the tests from root dir (where pyproject.toml is)
     cd "$ROOT_DIR"
-    python -m pytest ${@:-"$THIS_DIR/tests/"} \
+    python3 -m pytest ${@:-"$THIS_DIR/tests/"} \
         --cov "${COVERAGE_DIR:-$THIS_DIR/src}" \
         --cov-report html \
         --cov-report term \
@@ -107,7 +110,7 @@ function run-tests {
 function test:wheel-locally {
     deactivate || true
     rm -rf test-env || true
-    python -m venv test-env
+    python3 -m venv test-env
     source test-env/bin/activate
     clean || true
     pip install build
@@ -120,13 +123,13 @@ function test:wheel-locally {
 
 # serve the html test coverage report on localhost:8000
 function serve-coverage-report {
-    python -m http.server --directory "$THIS_DIR/test-reports/htmlcov/" 8000
+    python3 -m http.server --directory "$THIS_DIR/test-reports/htmlcov/" 8000
 }
 
 # build a wheel and sdist from the Python source code
 function build {
     cd "$ROOT_DIR"
-    python -m build --sdist --wheel "$ROOT_DIR/"
+    python3 -m build --sdist --wheel "$ROOT_DIR/"
     cd "$THIS_DIR"
 }
 
@@ -237,7 +240,7 @@ function generate-openapi {
     export PYTHONPATH="$THIS_DIR/src:$PYTHONPATH"
 
     # Generate OpenAPI spec
-    python "$THIS_DIR/scripts/generate_openapi.py" --env "$env" --output "$output" --pretty
+    python3 "$THIS_DIR/scripts/generate_openapi.py" --env "$env" --output "$output" --pretty
 
     if [ -f "$output" ]; then
         echo "✅ OpenAPI spec generated successfully!"

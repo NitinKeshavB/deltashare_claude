@@ -59,27 +59,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         postgresql_connection_string=settings.postgresql_connection_string,
         postgresql_table=settings.postgresql_log_table,
         postgresql_min_level=settings.postgresql_min_log_level,
-        enable_datadog_logging=settings.enable_datadog_logging,
+        enable_datadog_logging=True,  # Always enable Datadog logging
         dd_api_key=settings.dd_api_key,
-        dd_env=environment,
     )
 
     # Log configuration after logger is configured (so it appears in Datadog)
     logger.info(
         "Configuration loaded successfully",
-        environment=environment,
-        config_source="Azure App Settings" if environment == "azure-web-app" else ".env file",
         client_id_set=bool(settings.client_id),
         account_id_set=bool(settings.account_id),
         blob_logging=settings.enable_blob_logging,
         postgresql_logging=settings.enable_postgresql_logging,
-        datadog_logging=settings.enable_datadog_logging,
+        datadog_logging=True,  # Always enabled
     )
 
     # Log startup (workspace URL is per-request via X-Workspace-URL header)
     logger.info(
         "Starting DeltaShare API application",
-        environment=environment,
         workspace_url_mode="per-request-header",
         reference_url=settings.dltshr_workspace_url,
     )

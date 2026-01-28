@@ -40,6 +40,7 @@ azure = [
     "azure-identity",
     "asyncpg",
 ]
+datadog = ["aiohttp"]
 test = [
     "jllt-edp-deltashare[dbrx]",
     "pytest",
@@ -66,7 +67,7 @@ static-code-qa = [
 # - automatically apply formatting
 # - show enhanced autocompletion for stubs libraries
 # See .vscode/settings.json to see how VS Code is configured to use these tools
-dev = ["jllt-edp-deltashare[azure,dbrx,api,test,release,static-code-qa]"]
+dev = ["jllt-edp-deltashare[azure,dbrx,api,datadog,test,release,static-code-qa]"]
 
 [build-system]
 # Minimum requirements for the build system to execute.

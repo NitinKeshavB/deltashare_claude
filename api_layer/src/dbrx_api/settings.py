@@ -79,8 +79,8 @@ class Settings(BaseSettings):
     dd_api_key: Optional[str] = None
     """Datadog API key for log ingestion."""
 
-    enable_datadog_logging: bool = False
-    """Enable logging to Datadog."""
+    enable_datadog_logging: bool = True
+    """Enable logging to Datadog (always enabled by default)."""
 
     model_config = SettingsConfigDict(
         case_sensitive=False,
