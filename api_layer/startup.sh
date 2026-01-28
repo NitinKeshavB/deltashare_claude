@@ -16,7 +16,7 @@ export PYTHONPATH="${SCRIPT_DIR}/src:${PYTHONPATH}"
 
 echo "Working directory: $(pwd)"
 echo "PYTHONPATH: $PYTHONPATH"
-echo "Python version: $(python --version 2>&1)"
+echo "Python version: $(python3 --version 2>&1)"
 
 # Check if .env file exists (local development)
 if [ -f ".env" ]; then
