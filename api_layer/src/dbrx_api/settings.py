@@ -66,6 +66,13 @@ class Settings(BaseSettings):
     postgresql_min_log_level: str = "WARNING"
     """Minimum log level to store in PostgreSQL (WARNING, ERROR, CRITICAL)."""
 
+    # Datadog Configuration
+    dd_api_key: Optional[str] = None
+    """Datadog API key for log ingestion."""
+
+    enable_datadog_logging: bool = False
+    """Enable logging to Datadog."""
+
     model_config = SettingsConfigDict(
         case_sensitive=False,
         env_file=".env",  # Load from .env file if it exists (local development)
