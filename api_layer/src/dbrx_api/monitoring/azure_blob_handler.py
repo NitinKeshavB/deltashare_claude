@@ -57,6 +57,24 @@ class AzureBlobLogHandler:
         self._circuit_breaker_threshold = 5  # Open after 5 consecutive failures
         self._circuit_breaker_timeout = 60.0  # Try again after 60 seconds
 
+        # Throttle repeated permission/auth errors (avoid log spam)
+        self._last_auth_error_log_time: Optional[float] = None
+        self._auth_error_throttle_seconds = 300  # Only log auth errors once per 5 minutes
+
+    def _extract_method_from_path(self, request_path: Optional[str]) -> Optional[str]:
+        """Extract HTTP method from request_path like 'GET /api/shares'."""
+        if not request_path:
+            return None
+        parts = request_path.split(" ", 1)
+        return parts[0] if parts else None
+
+    def _extract_path_from_request_path(self, request_path: Optional[str]) -> Optional[str]:
+        """Extract URL path from request_path like 'GET /api/shares'."""
+        if not request_path:
+            return None
+        parts = request_path.split(" ", 1)
+        return parts[1] if len(parts) > 1 else None
+
     def _sanitize_sensitive_data(self, value: Optional[str]) -> Optional[str]:
         """
         Sanitize sensitive data like tokens before storing in blob storage.
@@ -171,10 +189,39 @@ class AzureBlobLogHandler:
     def sink(self, message: Any) -> None:
         """
         Loguru sink function to write logs to Azure Blob Storage.
+        Never raises so loguru does not print sink exception messages.
 
         Args:
             message: Log message from loguru
         """
+        try:
+            self._sink_impl(message)
+        except Exception as e:
+            # Never let sink raise - prevents loguru from printing "Error writing log to ..."
+            import time
+
+            err_str = str(e)
+            is_auth_error = "authorization" in err_str.lower() or "permission" in err_str.lower()
+            if is_auth_error:
+                now = time.time()
+                if (
+                    self._last_auth_error_log_time is None
+                    or (now - self._last_auth_error_log_time) >= self._auth_error_throttle_seconds
+                ):
+                    self._last_auth_error_log_time = now
+                    print(
+                        f"⚠ Azure Blob Storage: permission/authorization error (throttled). "
+                        f"Check SAS URL or RBAC (Storage Blob Data Contributor). {err_str[:150]}",
+                        flush=True,
+                    )
+            else:
+                print(
+                    f"⚠ Azure Blob Storage logging skipped: {err_str[:200]}",
+                    flush=True,
+                )
+
+    def _sink_impl(self, message: Any) -> None:
+        """Actual sink logic; called from sink() so exceptions are caught."""
         # Skip initialization messages to avoid recursion and blocking
         record = message.record
         log_message = str(record.get("message", ""))
@@ -368,9 +415,28 @@ class AzureBlobLogHandler:
                 self._upload_log_sync(blob_name, log_entry)
 
         except Exception as e:
-            # Don't let logging errors crash the app
-            # Log to stderr but don't recurse
-            print(f"Error preparing log for Azure Blob Storage: {e}", flush=True)
+            # Don't let logging errors crash the app or propagate to loguru
+            err_str = str(e)
+            is_auth_error = "authorization" in err_str.lower() or "permission" in err_str.lower()
+            import time
+
+            if is_auth_error:
+                now = time.time()
+                if (
+                    self._last_auth_error_log_time is None
+                    or (now - self._last_auth_error_log_time) >= self._auth_error_throttle_seconds
+                ):
+                    self._last_auth_error_log_time = now
+                    print(
+                        f"⚠ Azure Blob Storage: not authorized. Use SAS URL or grant RBAC "
+                        f"(Storage Blob Data Contributor). {err_str[:150]}",
+                        flush=True,
+                    )
+            else:
+                print(
+                    f"⚠ Azure Blob Storage logging skipped: {err_str[:200]}",
+                    flush=True,
+                )
 
     def _ensure_container(self) -> bool:
         """Initialize client and ensure container exists, creating it if needed.
@@ -480,12 +546,29 @@ class AzureBlobLogHandler:
         except Exception as e:
             self._failed_upload_count += 1
             self._last_error = str(e)
-            # Log to console so it appears in web app logs for review
-            log_msg = str(log_entry.get("message", ""))[:100] if isinstance(log_entry, dict) else "N/A"
-            print(
-                f"⚠ Azure Blob Storage logging skipped: Upload failed: {str(e)[:200]}. " f"Log message was: {log_msg}",
-                flush=True,
-            )
+            err_str = str(e)
+            is_auth_error = "authorization" in err_str.lower() or "permission" in err_str.lower()
+            import time
+
+            # Throttle auth/permission errors to avoid log spam
+            if is_auth_error:
+                now = time.time()
+                if (
+                    self._last_auth_error_log_time is None
+                    or (now - self._last_auth_error_log_time) >= self._auth_error_throttle_seconds
+                ):
+                    self._last_auth_error_log_time = now
+                    print(
+                        "⚠ Azure Blob Storage: not authorized. Use SAS URL with write permissions "
+                        "or grant RBAC 'Storage Blob Data Contributor' to the Web App identity.",
+                        flush=True,
+                    )
+            else:
+                log_msg = str(log_entry.get("message", ""))[:100] if isinstance(log_entry, dict) else "N/A"
+                print(
+                    f"⚠ Azure Blob Storage logging skipped: Upload failed: {err_str[:200]}. Log message: {log_msg}",
+                    flush=True,
+                )
 
     async def _batch_worker(self) -> None:
         """
@@ -679,6 +762,20 @@ class AzureBlobLogHandler:
 
     def verify_logging_status(self) -> dict:
         """Verify if logging to blob storage is working."""
+        # Get queue status if available
+        queue_size = 0
+        worker_running = False
+        if self._log_queue is not None:
+            try:
+                queue_size = self._log_queue.qsize()
+            except Exception:
+                pass
+        if self._worker_task is not None:
+            try:
+                worker_running = not self._worker_task.done()
+            except Exception:
+                pass
+
         status = {
             "container_name": self.container_name,
             "storage_account_url": self.storage_account_url,
@@ -689,6 +786,10 @@ class AzureBlobLogHandler:
             "failed_upload_count": self._failed_upload_count,
             "last_error": self._last_error,
             "sas_url_provided": self.sas_url is not None,
+            "queue_size": queue_size,  # Number of logs waiting to be uploaded
+            "worker_running": worker_running,  # Is batch worker running
+            "batch_size": self._batch_size,  # Logs per batch
+            "batch_timeout": self._batch_timeout,  # Seconds before flushing partial batch
         }
 
         # Check container and blob count if client is initialized
