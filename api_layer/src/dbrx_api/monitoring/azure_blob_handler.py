@@ -247,8 +247,19 @@ class AzureBlobLogHandler:
 
             # Extract HTTP context fields from extra data (set by RequestContextMiddleware)
             request_id = extra.get("request_id")
-            http_method = extra.get("http_method")
-            url_path = extra.get("url_path")
+            # Try multiple field names for method (http_method from middleware/errors, method from middleware)
+            http_method = (
+                extra.get("http_method")
+                or extra.get("method")
+                or self._extract_method_from_path(extra.get("request_path"))
+            )
+            # Try multiple field names for path (url_path from middleware/errors, path from middleware)
+            url_path = (
+                extra.get("url_path")
+                or extra.get("path")
+                or self._extract_path_from_request_path(extra.get("request_path"))
+            )
+            # Try multiple field names for status code (http_status from middleware, status_code from error handlers)
             status_code = extra.get("http_status") or extra.get("status_code")
             if status_code is not None:
                 try:
@@ -314,6 +325,8 @@ class AzureBlobLogHandler:
                         "request_body",
                         "response_body",
                         "request_path",
+                        "method",  # Also remove 'method' if present (from middleware)
+                        "path",  # Also remove 'path' if present (from middleware)
                     )
                 },
             }
