@@ -454,6 +454,8 @@ class PostgreSQLLogHandler:
                     "request_body",
                     "response_body",
                     "request_path",
+                    "method",  # Also remove 'method' if present (from middleware)
+                    "path",  # Also remove 'path' if present (from middleware)
                 )
             }
 

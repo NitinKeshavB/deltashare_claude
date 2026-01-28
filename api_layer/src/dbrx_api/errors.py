@@ -51,6 +51,7 @@ async def handle_broad_exceptions(request: Request, call_next):
         logger.error(
             f"Unhandled exception: {type(err).__name__}: {str(err)}",
             http_status=500,
+            status_code=500,  # Also include status_code for consistency
             http_method=request.method,
             url_path=str(request.url.path),
             error_type=type(err).__name__,
@@ -89,6 +90,7 @@ async def handle_pydantic_validation_errors(request: Request, exc: pydantic.Vali
     logger.warning(
         f"Validation error: {len(errors)} validation errors",
         http_status=422,
+        status_code=422,  # Also include status_code for consistency
         http_method=request.method,
         url_path=str(request.url.path),
         error_type="ValidationError",
@@ -180,6 +182,7 @@ async def handle_databricks_errors(request: Request, exc: DatabricksError) -> JS
     logger.error(
         f"Databricks API error: {error_type}: {error_message}",
         http_status=http_status,
+        status_code=http_status,  # Also include status_code for consistency
         http_method=request.method,
         url_path=str(request.url.path),
         error_type=error_type,
@@ -245,6 +248,7 @@ def handle_databricks_connection_error(error: Exception, request: Request = None
     logger.error(
         f"Databricks connection error: {error_type}: {error_message}",
         http_status=503,
+        status_code=503,  # Also include status_code for consistency
         http_method=request.method if request else None,
         url_path=str(request.url.path) if request else None,
         error_type=error_type,
