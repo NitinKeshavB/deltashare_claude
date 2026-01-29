@@ -61,7 +61,7 @@ platformdirs==4.5.1
 pluggy==1.6.0
 pre_commit==4.5.1
 protobuf==6.33.2
-pyasn1==0.6.1
+pyasn1==0.6.2
 pyasn1_modules==0.4.2
 pycodestyle==2.14.0
 pycparser==2.23
