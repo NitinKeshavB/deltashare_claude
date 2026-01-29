@@ -4,7 +4,7 @@ annotated-types==0.7.0
 anyio==4.12.1
 astroid==4.0.3
 asyncpg==0.31.0
-azure-core==1.37.0
+azure-core==1.38.0
 azure-identity==1.25.1
 azure-keyvault-secrets==4.10.0
 azure-storage-blob==12.28.0
