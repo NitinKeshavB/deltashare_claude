@@ -77,10 +77,10 @@ class Settings(BaseSettings):
 
     # Datadog Configuration
     dd_api_key: Optional[str] = None
-    """Datadog API key for log ingestion."""
+    """Datadog API key for log ingestion (optional, required for Datadog logging)."""
 
     enable_datadog_logging: bool = True
-    """Enable logging to Datadog (always enabled by default)."""
+    """Enable logging to Datadog (enabled by default when dd_api_key is provided)."""
 
     model_config = SettingsConfigDict(
         case_sensitive=False,
