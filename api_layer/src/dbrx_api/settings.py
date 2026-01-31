@@ -77,10 +77,19 @@ class Settings(BaseSettings):
 
     # Datadog Configuration
     dd_api_key: Optional[str] = None
-    """Datadog API key for log ingestion."""
+    """Datadog API key for log ingestion (optional, required for Datadog logging)."""
+
+    dd_service: str = "deltashare-api"
+    """Datadog service name for APM and logging (default: deltashare-api)."""
+
+    dd_env: Optional[str] = None
+    """Datadog environment (dev/uat/prod, auto-detected from ENVIRONMENT if not provided)."""
+
+    dd_site: str = "us3.datadoghq.com"
+    """Datadog site URL (default: us3.datadoghq.com)."""
 
     enable_datadog_logging: bool = True
-    """Enable logging to Datadog (always enabled by default)."""
+    """Enable logging to Datadog (enabled by default when dd_api_key is provided)."""
 
     model_config = SettingsConfigDict(
         case_sensitive=False,
