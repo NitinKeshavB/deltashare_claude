@@ -12,7 +12,7 @@ on:
 jobs:
   call-databricks-workflow:
     name: Call Databricks workflow
-    uses: JLLT-Apps/JLLT-EDP-Databricks/.github/workflows/udp-delta-share.yml@feature/bline
+    uses: JLLT-Apps/JLLT-EDP-Databricks/.github/workflows/udp-delta-share.yml@feature/deltauat
     secrets: inherit
     with:
-      databricks_ref: feature/bline
+      databricks_ref: feature/deltauat
