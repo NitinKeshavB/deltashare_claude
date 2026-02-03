@@ -8,7 +8,7 @@ astroid==4.0.3
 asttokens==3.0.1
 asyncpg==0.31.0
 attrs==25.4.0
-azure-core==1.37.0
+azure-core==1.38.0
 azure-identity==1.25.1
 azure-keyvault-secrets==4.10.0
 azure-storage-blob==12.28.0
@@ -52,7 +52,7 @@ ipython_pygments_lexers==1.1.1
 isodate==0.7.2
 isort==7.0.0
 jaraco.classes==3.4.0
-jaraco.context==6.0.2
+jaraco.context==6.1.0
 jaraco.functools==4.4.0
 jedi==0.19.2
 jeepney==0.9.0
@@ -89,7 +89,7 @@ protobuf==6.33.2
 psutil==7.2.1
 ptyprocess==0.7.0
 pure_eval==0.2.3
-pyasn1==0.6.1
+pyasn1==0.6.2
 pyasn1_modules==0.4.2
 pycodestyle==2.14.0
 pycparser==2.23

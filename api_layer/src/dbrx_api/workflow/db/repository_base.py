@@ -12,8 +12,6 @@ from typing import Optional
 from uuid import UUID
 
 import asyncpg
-from loguru import logger
-
 from dbrx_api.workflow.db.scd2 import expire_and_insert_scd2
 from dbrx_api.workflow.db.scd2 import get_all_current_versions
 from dbrx_api.workflow.db.scd2 import get_current_version
@@ -21,6 +19,7 @@ from dbrx_api.workflow.db.scd2 import get_history
 from dbrx_api.workflow.db.scd2 import get_point_in_time_version
 from dbrx_api.workflow.db.scd2 import restore_deleted_entity
 from dbrx_api.workflow.db.scd2 import soft_delete_scd2
+from loguru import logger
 
 
 class BaseRepository:

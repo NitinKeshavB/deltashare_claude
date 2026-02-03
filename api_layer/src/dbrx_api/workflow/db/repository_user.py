@@ -6,7 +6,6 @@ Repository for Azure AD user CRUD operations with SCD Type 2 tracking.
 
 
 import asyncpg
-
 from dbrx_api.workflow.db.repository_base import BaseRepository
 
 

@@ -11,8 +11,6 @@ from urllib.parse import urlparse
 from uuid import uuid4
 
 import requests
-from loguru import logger
-
 from dbrx_api.dltshr.recipient import create_recipient_d2d
 from dbrx_api.dltshr.recipient import create_recipient_d2o
 from dbrx_api.dltshr.share import add_data_object_to_share
@@ -24,6 +22,7 @@ from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
 from dbrx_api.workflow.db.repository_recipient import RecipientRepository
 from dbrx_api.workflow.db.repository_share import ShareRepository
 from dbrx_api.workflow.orchestrator.status_tracker import StatusTracker
+from loguru import logger
 
 
 def validate_sharepack_config(config: Dict[str, Any]) -> None:

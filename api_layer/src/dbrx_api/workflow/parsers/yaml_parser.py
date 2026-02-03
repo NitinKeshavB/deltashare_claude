@@ -8,9 +8,8 @@ from pathlib import Path
 from typing import Union
 
 import yaml
-from loguru import logger
-
 from dbrx_api.workflow.models.share_pack import SharePackConfig
+from loguru import logger
 
 
 def parse_yaml(file_content: Union[str, bytes, Path]) -> SharePackConfig:

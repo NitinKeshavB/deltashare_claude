@@ -9,8 +9,6 @@ from datetime import timezone
 from typing import Any
 from typing import Dict
 
-from loguru import logger
-
 from dbrx_api.dbrx_auth.token_gen import get_auth_token
 from dbrx_api.dltshr.recipient import create_recipient_d2d
 from dbrx_api.dltshr.recipient import create_recipient_d2o
@@ -19,6 +17,7 @@ from dbrx_api.dltshr.share import add_recipients_to_share
 from dbrx_api.dltshr.share import create_share
 from dbrx_api.jobs.dbrx_pipelines import create_pipeline
 from dbrx_api.workflow.orchestrator.status_tracker import StatusTracker
+from loguru import logger
 
 
 async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):

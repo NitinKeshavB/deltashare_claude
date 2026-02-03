@@ -1,5 +1,10 @@
 """Routes for Unity Catalog management."""
 
+from dbrx_api.dependencies import get_workspace_url
+from dbrx_api.jobs.dbrx_catalog import create_catalog as create_catalog_sdk
+from dbrx_api.jobs.dbrx_catalog import get_catalog as get_catalog_sdk
+from dbrx_api.jobs.dbrx_catalog import list_catalogs as list_catalogs_sdk
+from dbrx_api.schemas.schemas import CreateCatalogRequest
 from fastapi import APIRouter
 from fastapi import Depends
 from fastapi import HTTPException
@@ -9,12 +14,6 @@ from fastapi import Response
 from fastapi import status
 from fastapi.responses import JSONResponse
 from loguru import logger
-
-from dbrx_api.dependencies import get_workspace_url
-from dbrx_api.jobs.dbrx_catalog import create_catalog as create_catalog_sdk
-from dbrx_api.jobs.dbrx_catalog import get_catalog as get_catalog_sdk
-from dbrx_api.jobs.dbrx_catalog import list_catalogs as list_catalogs_sdk
-from dbrx_api.schemas.schemas import CreateCatalogRequest
 
 ROUTER_CATALOG = APIRouter(tags=["Catalogs"])
 

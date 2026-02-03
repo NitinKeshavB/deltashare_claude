@@ -7,9 +7,8 @@ Auto-detects file format and dispatches to appropriate parser.
 from typing import BinaryIO
 from typing import Union
 
-from loguru import logger
-
 from dbrx_api.workflow.models.share_pack import SharePackConfig
+from loguru import logger
 
 
 def parse_sharepack_file(

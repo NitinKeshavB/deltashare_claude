@@ -11,7 +11,6 @@ from typing import Optional
 from uuid import UUID
 
 import asyncpg
-
 from dbrx_api.workflow.db.repository_base import BaseRepository
 from dbrx_api.workflow.enums import SharePackStatus
 

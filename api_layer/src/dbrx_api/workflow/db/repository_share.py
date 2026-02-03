@@ -10,7 +10,6 @@ from typing import List
 from uuid import UUID
 
 import asyncpg
-
 from dbrx_api.workflow.db.repository_base import BaseRepository
 
 

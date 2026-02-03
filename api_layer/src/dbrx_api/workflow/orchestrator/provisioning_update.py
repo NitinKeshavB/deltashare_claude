@@ -15,8 +15,6 @@ from typing import List
 from uuid import UUID
 from uuid import uuid4
 
-from loguru import logger
-
 from dbrx_api.dltshr.recipient import add_recipient_ip
 from dbrx_api.dltshr.recipient import get_recipients
 from dbrx_api.dltshr.recipient import revoke_recipient_ip
@@ -37,6 +35,7 @@ from dbrx_api.workflow.db.repository_share import ShareRepository
 from dbrx_api.workflow.orchestrator.provisioning import validate_metadata
 from dbrx_api.workflow.orchestrator.provisioning import validate_sharepack_config
 from dbrx_api.workflow.orchestrator.status_tracker import StatusTracker
+from loguru import logger
 
 
 async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
@@ -867,7 +866,6 @@ async def _update_pipeline_configuration(
             from datetime import timezone
 
             from databricks.sdk import WorkspaceClient
-
             from dbrx_api.dbrx_auth.token_gen import get_auth_token
 
             session_token = get_auth_token(datetime.now(timezone.utc))[0]

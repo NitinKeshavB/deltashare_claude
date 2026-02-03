@@ -3,6 +3,15 @@ from pathlib import Path
 from textwrap import dedent
 from typing import Any
 
+# Datadog APM - Initialize ddtrace early, before other imports
+# This enables automatic instrumentation for FastAPI, HTTP clients, databases, etc.
+try:
+    import ddtrace
+
+    ddtrace.patch_all()
+    _DDTRACE_AVAILABLE = True
+except ImportError:
+    _DDTRACE_AVAILABLE = False
 import pydantic
 from dbrx_api.dbrx_auth.token_manager import TokenManager
 from dbrx_api.errors import DATABRICKS_SDK_AVAILABLE
@@ -49,6 +58,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Initialize settings from environment variables
     settings = settings or Settings()
 
+    # Configure Datadog APM environment variables (for ddtrace)
+    # APM is always enabled when ddtrace is available
+    if _DDTRACE_AVAILABLE:
+        os.environ["DD_SERVICE"] = settings.dd_service
+        os.environ["DD_ENV"] = settings.dd_env or os.getenv("ENVIRONMENT", "unknown")
+        os.environ["DD_VERSION"] = "1.0.0"  # You can make this dynamic from version.txt
+        os.environ["DD_SITE"] = settings.dd_site
+        # Enable agentless mode (send traces directly to Datadog via HTTPS)
+        os.environ["DD_TRACE_AGENT_URL"] = f"https://trace.agent.{settings.dd_site}"
+        os.environ["DD_APM_DD_URL"] = f"https://trace.agent.{settings.dd_site}"
+
+        if settings.dd_api_key:
+            os.environ["DD_API_KEY"] = settings.dd_api_key
+
+        logger.info(
+            "Datadog APM enabled",
+            service=settings.dd_service,
+            env=os.environ["DD_ENV"],
+            version=os.environ["DD_VERSION"],
+            apm_available=True,
+        )
+    else:
+        logger.warning("Datadog APM not available - ddtrace not installed")
+
     # Configure logger with Azure/PostgreSQL/Datadog logging if enabled in settings
     configure_logger(
         enable_blob_logging=settings.enable_blob_logging,
@@ -61,6 +94,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         postgresql_min_level=settings.postgresql_min_log_level,
         enable_datadog_logging=settings.enable_datadog_logging,
         dd_api_key=settings.dd_api_key,
+        dd_env=settings.dd_env,
     )
 
     # Log configuration after logger is configured (so it appears in Datadog)
@@ -70,7 +104,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         account_id_set=bool(settings.account_id),
         blob_logging=settings.enable_blob_logging,
         postgresql_logging=settings.enable_postgresql_logging,
-        datadog_logging=settings.enable_datadog_logging,
+        datadog_logging=settings.enable_datadog_logging and bool(settings.dd_api_key),
+        datadog_api_key_set=bool(settings.dd_api_key),
+        datadog_apm=_DDTRACE_AVAILABLE,
     )
 
     # Log startup (workspace URL is per-request via X-Workspace-URL header)

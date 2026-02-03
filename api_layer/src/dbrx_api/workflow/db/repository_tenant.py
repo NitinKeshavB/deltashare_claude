@@ -12,7 +12,6 @@ from uuid import UUID
 from uuid import uuid4
 
 import asyncpg
-
 from dbrx_api.workflow.db.repository_base import BaseRepository
 
 

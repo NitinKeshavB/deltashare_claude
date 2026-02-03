@@ -16,9 +16,8 @@ from typing import Dict
 from typing import List
 
 from databricks.sdk import WorkspaceClient
-from loguru import logger
-
 from dbrx_api.dbrx_auth.token_gen import get_auth_token
+from loguru import logger
 
 
 class StrategyDetectionResult:
