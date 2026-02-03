@@ -6,7 +6,6 @@ from unittest.mock import patch
 
 import httpx
 import pytest
-
 from dbrx_api.dependencies import check_workspace_reachable
 from dbrx_api.dependencies import get_settings
 from dbrx_api.dependencies import get_token_manager

@@ -5,7 +5,8 @@ import os
 import traceback
 from datetime import timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
+from typing import Optional
 
 import aiohttp
 from loguru import logger
@@ -31,13 +32,12 @@ class DatadogLogHandler:
             site: Datadog site (defaults to us3.datadoghq.com)
         """
         self.api_key = api_key
-        
+
         # Auto-detect environment if not provided
         if env is not None:
             self.env = env
         else:
             # Check if .env file exists for local development
-            from pathlib import Path
             self.env = "local" if Path(".env").exists() else os.getenv("ENVIRONMENT", "unknown")
         self.service_name = service_name
         self.site = site
@@ -68,7 +68,7 @@ class DatadogLogHandler:
                 service=self.service_name,
                 env=self.env,
                 site=self.site,
-                endpoint=self._endpoint.split('/v1/input/')[0] + '/v1/input/***',
+                endpoint=self._endpoint.split("/v1/input/")[0] + "/v1/input/***",
             )
 
         except Exception as e:
@@ -139,7 +139,9 @@ class DatadogLogHandler:
                 payload["error"] = {
                     "kind": exc_type.__name__ if hasattr(exc_type, "__name__") else str(exc_type),
                     "message": str(exc_value),
-                    "stack": "".join(traceback.format_exception(exc_type, exc_value, exc_traceback)) if exc_traceback else "",
+                    "stack": "".join(traceback.format_exception(exc_type, exc_value, exc_traceback))
+                    if exc_traceback
+                    else "",
                 }
 
             try:
@@ -175,7 +177,7 @@ class DatadogLogHandler:
                         error_text = await response.text()
                         logger.error(
                             f"Datadog log failed with status {response.status}",
-                            endpoint=self._endpoint.split('/v1/input/')[0] + '/v1/input/***',
+                            endpoint=self._endpoint.split("/v1/input/")[0] + "/v1/input/***",
                             status_code=response.status,
                             error_preview=error_text[:200] if error_text else "No error message",
                         )

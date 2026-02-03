@@ -7,18 +7,13 @@ from typing import Any
 # This enables automatic instrumentation for FastAPI, HTTP clients, databases, etc.
 try:
     import ddtrace
+
     ddtrace.patch_all()
     _DDTRACE_AVAILABLE = True
 except ImportError:
     _DDTRACE_AVAILABLE = False
 
 import pydantic
-from fastapi import FastAPI
-from fastapi.openapi.utils import get_openapi
-from fastapi.responses import HTMLResponse
-from fastapi.routing import APIRoute
-from loguru import logger
-
 from dbrx_api.dbrx_auth.token_manager import TokenManager
 from dbrx_api.errors import DATABRICKS_SDK_AVAILABLE
 from dbrx_api.errors import DatabricksError
@@ -27,6 +22,7 @@ from dbrx_api.errors import handle_databricks_errors
 from dbrx_api.errors import handle_pydantic_validation_errors
 from dbrx_api.monitoring.logger import configure_logger
 from dbrx_api.monitoring.request_context import RequestContextMiddleware
+from dbrx_api.routes.routes_catalog import ROUTER_CATALOG
 from dbrx_api.routes.routes_health import ROUTER_HEALTH
 from dbrx_api.routes.routes_metrics import ROUTER_DBRX_METRICS
 from dbrx_api.routes.routes_pipelines import ROUTER_DBRX_PIPELINES
@@ -34,6 +30,11 @@ from dbrx_api.routes.routes_recipient import ROUTER_RECIPIENT
 from dbrx_api.routes.routes_schedule import ROUTER_DBRX_SCHEDULE
 from dbrx_api.routes.routes_share import ROUTER_SHARE
 from dbrx_api.settings import Settings
+from fastapi import FastAPI
+from fastapi.openapi.utils import get_openapi
+from fastapi.responses import HTMLResponse
+from fastapi.routing import APIRoute
+from loguru import logger
 
 
 def _detect_environment() -> str:
@@ -68,10 +69,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # Enable agentless mode (send traces directly to Datadog via HTTPS)
         os.environ["DD_TRACE_AGENT_URL"] = f"https://trace.agent.{settings.dd_site}"
         os.environ["DD_APM_DD_URL"] = f"https://trace.agent.{settings.dd_site}"
-        
+
         if settings.dd_api_key:
             os.environ["DD_API_KEY"] = settings.dd_api_key
-        
+
         logger.info(
             "Datadog APM enabled",
             service=settings.dd_service,
@@ -255,11 +256,65 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Add request context middleware for tracking who/where requests come from
     app.add_middleware(RequestContextMiddleware)
     app.include_router(ROUTER_HEALTH)
+    app.include_router(ROUTER_CATALOG)
     app.include_router(ROUTER_RECIPIENT)
     app.include_router(ROUTER_SHARE)
     app.include_router(ROUTER_DBRX_PIPELINES)
     app.include_router(ROUTER_DBRX_SCHEDULE)
     app.include_router(ROUTER_DBRX_METRICS)
+
+    # Workflow system integration (feature-flagged)
+    if settings.enable_workflow and settings.domain_db_connection_string:
+        logger.info("Initializing workflow system")
+
+        from dbrx_api.routes.routes_workflow import ROUTER_WORKFLOW
+        from dbrx_api.workflow.db.pool import DomainDBPool
+        from dbrx_api.workflow.queue.queue_client import SharePackQueueClient
+
+        # Initialize domain database pool
+        domain_db_pool = DomainDBPool(settings.domain_db_connection_string)
+        app.state.domain_db_pool = domain_db_pool
+
+        # Initialize queue client if configured
+        if settings.azure_queue_connection_string:
+            queue_client = SharePackQueueClient(settings.azure_queue_connection_string, settings.azure_queue_name)
+            app.state.queue_client = queue_client
+            logger.info("Workflow queue client initialized")
+        else:
+            logger.warning("Azure queue not configured - workflow upload will work but processing won't")
+
+        # Register workflow router
+        app.include_router(ROUTER_WORKFLOW)
+
+        logger.success("Workflow system enabled", queue_enabled=bool(settings.azure_queue_connection_string))
+
+        # Add startup/shutdown hooks for workflow
+        @app.on_event("startup")
+        async def startup_workflow():
+            """Initialize workflow database and start queue consumer."""
+            if hasattr(app.state, "domain_db_pool"):
+                await app.state.domain_db_pool.initialize()
+                logger.success("Workflow database initialized")
+
+                # Start queue consumer (provisioning only)
+                if hasattr(app.state, "queue_client"):
+                    import asyncio
+
+                    from dbrx_api.workflow.queue.queue_consumer import start_queue_consumer
+
+                    asyncio.create_task(start_queue_consumer(app.state.queue_client, app.state.domain_db_pool))
+                    logger.success("Share pack queue consumer started")
+
+        @app.on_event("shutdown")
+        async def shutdown_workflow():
+            """Close workflow database connections."""
+            if hasattr(app.state, "domain_db_pool"):
+                await app.state.domain_db_pool.close()
+                logger.info("Workflow database closed")
+
+    else:
+        logger.info("Workflow system disabled (enable_workflow=false or domain_db_connection_string not set)")
+
     app.add_exception_handler(
         exc_class_or_status_code=pydantic.ValidationError,
         handler=handle_pydantic_validation_errors,
