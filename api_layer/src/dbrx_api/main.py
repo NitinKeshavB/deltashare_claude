@@ -12,6 +12,7 @@ try:
     _DDTRACE_AVAILABLE = True
 except ImportError:
     _DDTRACE_AVAILABLE = False
+
 import pydantic
 from dbrx_api.dbrx_auth.token_manager import TokenManager
 from dbrx_api.errors import DATABRICKS_SDK_AVAILABLE

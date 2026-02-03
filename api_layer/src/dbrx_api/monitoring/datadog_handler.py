@@ -4,6 +4,7 @@ import json
 import os
 import traceback
 from datetime import timezone
+from pathlib import Path
 from typing import Any
 from typing import Optional
 
@@ -37,8 +38,6 @@ class DatadogLogHandler:
             self.env = env
         else:
             # Check if .env file exists for local development
-            from pathlib import Path
-
             self.env = "local" if Path(".env").exists() else os.getenv("ENVIRONMENT", "unknown")
         self.service_name = service_name
         self.site = site
