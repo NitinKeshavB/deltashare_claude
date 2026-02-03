@@ -14,9 +14,8 @@ from pathlib import Path
 from typing import Tuple
 
 import requests
-from pydantic import ValidationError
-
 from dbrx_api.settings import Settings
+from pydantic import ValidationError
 
 env_file = Path(__file__).parent.parent.parent.parent / ".env"
 

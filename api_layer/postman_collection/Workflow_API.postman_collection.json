@@ -1,0 +1,143 @@
+{
+	"info": {
+		"_postman_id": "f6a7b8c9-d0e1-4f5a-3b4c-5d6e7f8a9b0c",
+		"name": "Delta Share - Workflow API",
+		"description": "API collection for share pack workflow management and provisioning (feature-flagged: enable_workflow=true)",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+	},
+	"variable": [
+		{
+			"key": "base_url",
+			"value": "http://localhost:8000",
+			"type": "string"
+		},
+		{
+			"key": "workspace_url",
+			"value": "https://adb-1234567890123456.12.azuredatabricks.net",
+			"type": "string"
+		},
+		{
+			"key": "subscription_key",
+			"value": "your-subscription-key-here",
+			"type": "string"
+		},
+		{
+			"key": "share_pack_id",
+			"value": "550e8400-e29b-41d4-a716-446655440000",
+			"type": "string"
+		}
+	],
+	"item": [
+		{
+			"name": "Upload and Validate Share Pack (YAML)",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "X-Workspace-URL",
+						"value": "{{workspace_url}}",
+						"type": "text"
+					},
+					{
+						"key": "Ocp-Apim-Subscription-Key",
+						"value": "{{subscription_key}}",
+						"type": "text"
+					}
+				],
+				"body": {
+					"mode": "formdata",
+					"formdata": [
+						{
+							"key": "file",
+							"type": "file",
+							"src": "/path/to/sharepack.yaml",
+							"description": "YAML share pack configuration file"
+						}
+					]
+				},
+				"url": {
+					"raw": "{{base_url}}/workflow/sharepack/upload_and_validate",
+					"host": ["{{base_url}}"],
+					"path": ["workflow", "sharepack", "upload_and_validate"]
+				},
+				"description": "Upload a YAML share pack configuration file for validation and provisioning.\n\nAccepts: .yaml, .yml files\nIncludes smart strategy auto-detection (NEW vs UPDATE).\n\nResponse 202: Message, SharePackId, SharePackName, Status (IN_PROGRESS), ValidationErrors, ValidationWarnings\nResponse 400: Invalid file format or validation errors"
+			},
+			"response": []
+		},
+		{
+			"name": "Upload and Validate Share Pack (Excel)",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "X-Workspace-URL",
+						"value": "{{workspace_url}}",
+						"type": "text"
+					},
+					{
+						"key": "Ocp-Apim-Subscription-Key",
+						"value": "{{subscription_key}}",
+						"type": "text"
+					}
+				],
+				"body": {
+					"mode": "formdata",
+					"formdata": [
+						{
+							"key": "file",
+							"type": "file",
+							"src": "/path/to/sharepack.xlsx",
+							"description": "Excel share pack configuration file"
+						}
+					]
+				},
+				"url": {
+					"raw": "{{base_url}}/workflow/sharepack/upload_and_validate",
+					"host": ["{{base_url}}"],
+					"path": ["workflow", "sharepack", "upload_and_validate"]
+				},
+				"description": "Upload an Excel share pack configuration file for validation and provisioning.\n\nAccepts: .xlsx, .xls files\nIncludes smart strategy auto-detection (NEW vs UPDATE).\n\nResponse 202: Message, SharePackId, SharePackName, Status (IN_PROGRESS), ValidationErrors, ValidationWarnings\nResponse 400: Invalid file format or validation errors"
+			},
+			"response": []
+		},
+		{
+			"name": "Get Share Pack Status",
+			"request": {
+				"method": "GET",
+				"header": [
+					{
+						"key": "X-Workspace-URL",
+						"value": "{{workspace_url}}",
+						"type": "text"
+					},
+					{
+						"key": "Ocp-Apim-Subscription-Key",
+						"value": "{{subscription_key}}",
+						"type": "text"
+					}
+				],
+				"url": {
+					"raw": "{{base_url}}/workflow/sharepack/{{share_pack_id}}",
+					"host": ["{{base_url}}"],
+					"path": ["workflow", "sharepack", "{{share_pack_id}}"]
+				},
+				"description": "Get current status of a share pack by ID.\n\nResponse 200: SharePackId, SharePackName, Status (IN_PROGRESS/COMPLETED/FAILED), Strategy, ProvisioningStatus, ErrorMessage, RequestedBy, CreatedAt, LastUpdated\nResponse 404: Share pack not found"
+			},
+			"response": []
+		},
+		{
+			"name": "Workflow Health Check",
+			"request": {
+				"method": "GET",
+				"header": [],
+				"url": {
+					"raw": "{{base_url}}/workflow/health",
+					"host": ["{{base_url}}"],
+					"path": ["workflow", "health"]
+				},
+				"description": "Check workflow system health. Verifies database connection, queue connection, and database schema (16 expected tables).\n\nResponse 200: Message, DatabaseConnected, QueueConnected, TablesCount\nResponse 503: Unhealthy - database or queue connection failed"
+			},
+			"response": []
+		}
+	]
+}

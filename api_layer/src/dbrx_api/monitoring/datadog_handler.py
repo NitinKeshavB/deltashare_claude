@@ -4,7 +4,8 @@ import json
 import os
 import traceback
 from datetime import timezone
-from typing import Any, Optional
+from typing import Any
+from typing import Optional
 
 import aiohttp
 from loguru import logger
@@ -60,7 +61,7 @@ class DatadogLogHandler:
                 service=self.service_name,
                 env=self.env,
                 site=self.site,
-                endpoint=self._endpoint.split('/v1/input/')[0] + '/v1/input/***',
+                endpoint=self._endpoint.split("/v1/input/")[0] + "/v1/input/***",
             )
 
         except Exception as e:
@@ -131,7 +132,9 @@ class DatadogLogHandler:
                 payload["error"] = {
                     "kind": exc_type.__name__ if hasattr(exc_type, "__name__") else str(exc_type),
                     "message": str(exc_value),
-                    "stack": "".join(traceback.format_exception(exc_type, exc_value, exc_traceback)) if exc_traceback else "",
+                    "stack": "".join(traceback.format_exception(exc_type, exc_value, exc_traceback))
+                    if exc_traceback
+                    else "",
                 }
 
             try:
@@ -167,7 +170,7 @@ class DatadogLogHandler:
                         error_text = await response.text()
                         logger.error(
                             f"Datadog log failed with status {response.status}",
-                            endpoint=self._endpoint.split('/v1/input/')[0] + '/v1/input/***',
+                            endpoint=self._endpoint.split("/v1/input/")[0] + "/v1/input/***",
                             status_code=response.status,
                             error_preview=error_text[:200] if error_text else "No error message",
                         )

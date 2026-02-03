@@ -2,6 +2,10 @@
 
 from typing import Optional
 
+from dbrx_api.dependencies import get_workspace_url
+from dbrx_api.jobs.dbrx_pipelines import get_pipeline_by_name as get_pipeline_by_name_sdk
+from dbrx_api.metrics.pipeline_metrics import get_job_run_metrics as get_job_run_metrics_sdk
+from dbrx_api.metrics.pipeline_metrics import get_pipeline_metrics as get_pipeline_metrics_sdk
 from fastapi import APIRouter
 from fastapi import Depends
 from fastapi import HTTPException
@@ -10,11 +14,6 @@ from fastapi import Request
 from fastapi import Response
 from fastapi import status
 from loguru import logger
-
-from dbrx_api.dependencies import get_workspace_url
-from dbrx_api.jobs.dbrx_pipelines import get_pipeline_by_name as get_pipeline_by_name_sdk
-from dbrx_api.metrics.pipeline_metrics import get_job_run_metrics as get_job_run_metrics_sdk
-from dbrx_api.metrics.pipeline_metrics import get_pipeline_metrics as get_pipeline_metrics_sdk
 
 ROUTER_DBRX_METRICS = APIRouter(tags=["Metrics"])
 

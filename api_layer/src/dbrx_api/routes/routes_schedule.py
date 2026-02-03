@@ -5,6 +5,14 @@ from typing import Dict
 from typing import List
 from typing import Optional
 
+from dbrx_api.dependencies import get_workspace_url
+from dbrx_api.jobs.dbrx_pipelines import get_pipeline_by_name as get_pipeline_by_name_sdk
+from dbrx_api.jobs.dbrx_pipelines import list_pipelines_with_search_criteria as list_pipelines_with_search_sdk
+from dbrx_api.jobs.dbrx_schedule import create_schedule_for_pipeline as create_schedule_for_pipeline_sdk
+from dbrx_api.jobs.dbrx_schedule import delete_schedule_for_pipeline as delete_schedule_for_pipeline_sdk
+from dbrx_api.jobs.dbrx_schedule import list_schedules as list_schedules_sdk
+from dbrx_api.jobs.dbrx_schedule import update_schedule_for_pipeline as update_cron_expression_for_schedule_sdk
+from dbrx_api.jobs.dbrx_schedule import update_timezone_for_schedule as update_timezone_for_schedule_sdk
 from fastapi import APIRouter
 from fastapi import Depends
 from fastapi import HTTPException
@@ -17,15 +25,6 @@ from loguru import logger
 from pydantic import BaseModel
 from pydantic import Field
 from pydantic import field_validator
-
-from dbrx_api.dependencies import get_workspace_url
-from dbrx_api.jobs.dbrx_pipelines import get_pipeline_by_name as get_pipeline_by_name_sdk
-from dbrx_api.jobs.dbrx_pipelines import list_pipelines_with_search_criteria as list_pipelines_with_search_sdk
-from dbrx_api.jobs.dbrx_schedule import create_schedule_for_pipeline as create_schedule_for_pipeline_sdk
-from dbrx_api.jobs.dbrx_schedule import delete_schedule_for_pipeline as delete_schedule_for_pipeline_sdk
-from dbrx_api.jobs.dbrx_schedule import list_schedules as list_schedules_sdk
-from dbrx_api.jobs.dbrx_schedule import update_schedule_for_pipeline as update_cron_expression_for_schedule_sdk
-from dbrx_api.jobs.dbrx_schedule import update_timezone_for_schedule as update_timezone_for_schedule_sdk
 
 ROUTER_DBRX_SCHEDULE = APIRouter(tags=["Schedule"])
 
@@ -757,6 +756,24 @@ async def delete_schedule_by_job_name(
         )
 
     pipeline_id = pipeline.pipeline_id
+
+    # Find the schedule/job by name and validate it's associated with this pipeline
+    schedules, _ = list_schedules_sdk(
+        dltshr_workspace_url=workspace_url,
+        pipeline_ids=[pipeline_id],
+    )
+
+    job_id = None
+    for schedule in schedules:
+        if schedule.get("job_name") == job_name:
+            job_id = schedule.get("job_id")
+            break
+
+    if not job_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Schedule '{job_name}' is not associated with pipeline '{pipeline_name}'",
+        )
 
     # Delete the schedule
     result = delete_schedule_for_pipeline_sdk(
