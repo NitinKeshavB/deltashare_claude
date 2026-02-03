@@ -18,7 +18,7 @@ class DatadogLogHandler:
     def __init__(
         self,
         api_key: str,
-        service_name: str = "deltashare-api",
+        service_name: str,
         env: Optional[str] = None,
         site: str = "us3.datadoghq.com",
     ):
@@ -27,7 +27,7 @@ class DatadogLogHandler:
 
         Args:
             api_key: Datadog API key (required)
-            service_name: Service name (defaults to deltashare-api)
+            service_name: Service name (required, should be passed from settings)
             env: Environment name (auto-detected if not provided)
             site: Datadog site (defaults to us3.datadoghq.com)
         """
