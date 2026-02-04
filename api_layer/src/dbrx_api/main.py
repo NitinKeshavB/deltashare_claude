@@ -221,13 +221,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # Add request context middleware for tracking who/where requests come from
     app.add_middleware(RequestContextMiddleware)
-    app.include_router(ROUTER_HEALTH)
-    app.include_router(ROUTER_CATALOG)
-    app.include_router(ROUTER_RECIPIENT)
-    app.include_router(ROUTER_SHARE)
-    app.include_router(ROUTER_DBRX_PIPELINES)
-    app.include_router(ROUTER_DBRX_SCHEDULE)
-    app.include_router(ROUTER_DBRX_METRICS)
+    app.include_router(ROUTER_HEALTH, prefix="/api")
+    app.include_router(ROUTER_CATALOG, prefix="/api")
+    app.include_router(ROUTER_RECIPIENT, prefix="/api")
+    app.include_router(ROUTER_SHARE, prefix="/api")
+    app.include_router(ROUTER_DBRX_PIPELINES, prefix="/api")
+    app.include_router(ROUTER_DBRX_SCHEDULE, prefix="/api")
+    app.include_router(ROUTER_DBRX_METRICS, prefix="/api")
 
     # Workflow system integration (feature-flagged)
     if settings.enable_workflow and settings.domain_db_connection_string:
@@ -250,7 +250,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             logger.warning("Azure queue not configured - workflow upload will work but processing won't")
 
         # Register workflow router
-        app.include_router(ROUTER_WORKFLOW)
+        app.include_router(ROUTER_WORKFLOW, prefix="/api")
 
         logger.success("Workflow system enabled", queue_enabled=bool(settings.azure_queue_connection_string))
 
