@@ -36,6 +36,7 @@ _datadog_handler: Optional[any] = None
 
 # Loggers configuration runs at the start of the application -- src/files_api/__init__.py
 def configure_logger(
+    dd_service: str,
     enable_blob_logging: bool = False,
     azure_storage_url: Optional[str] = None,
     azure_storage_sas_url: Optional[str] = None,
@@ -52,6 +53,7 @@ def configure_logger(
     Configure loguru logger with multiple sinks.
 
     Args:
+        dd_service: Datadog service name (required, should be passed from settings)
         enable_blob_logging: Enable Azure Blob Storage logging
         azure_storage_url: Azure Storage Account URL
         azure_storage_sas_url: Azure Storage SAS URL for authentication
@@ -148,6 +150,7 @@ def configure_logger(
             else:
                 _datadog_handler = DatadogLogHandler(
                     api_key=dd_api_key,
+                    service_name=dd_service,
                     env=dd_env,
                 )
                 logger.add(
