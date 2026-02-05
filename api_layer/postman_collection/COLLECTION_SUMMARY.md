@@ -1,7 +1,7 @@
 # Delta Share API - Postman Collections Summary
 
 ## Overview
-This directory contains comprehensive Postman Collection v2.1.0 files for all Delta Share API endpoints. All collections use `http://localhost:8000` as the default base URL for local development.
+This directory contains comprehensive Postman Collection v2.1.0 files for all Delta Share API endpoints. All collections use `https://api-dev.jll.com/udp/dltshr` as the default base URL.
 
 ## Collections Inventory
 
@@ -120,9 +120,9 @@ All collections include these standard variables:
 
 | Variable | Default Value | Description |
 |----------|--------------|-------------|
-| `base_url` | `http://localhost:8000` | API base URL |
-| `workspace_url` | `https://adb-1234567890123456.12.azuredatabricks.net` | Databricks workspace URL |
-| `subscription_key` | `your-subscription-key-here` | Azure APIM subscription key |
+| `base_url` | `https://api-dev.jll.com/udp/dltshr` | API base URL |
+| `workspace_url` | `https://adb-1234567890123456.12.azuredatabricks.net` | Databricks workspace URL (sent via `X-Workspace-URL` header) |
+| `subscription_key` | `your-subscription-key-here` | API subscription key |
 
 Additional entity-specific variables (e.g., `share_name`, `recipient_name`, `pipeline_name`) are included in each collection.
 
@@ -130,7 +130,7 @@ Additional entity-specific variables (e.g., `share_name`, `recipient_name`, `pip
 
 All requests include:
 - `X-Workspace-URL`: Databricks workspace URL (per-request specification)
-- `Ocp-Apim-Subscription-Key`: Azure API Management subscription key
+- `Subscription-Key`: API subscription key
 
 ## Total API Coverage
 
@@ -153,9 +153,9 @@ All requests include:
 After importing:
 
 1. **Update Collection Variables**:
-   - `base_url`: Your API URL (`http://localhost:8000` for local, or Azure Web App URL)
+   - `base_url`: Your API URL (default: `https://api-dev.jll.com/udp/dltshr`)
    - `workspace_url`: Your Databricks workspace URL
-   - `subscription_key`: Your Azure APIM subscription key
+   - `subscription_key`: Your API subscription key
 
 2. **Environment Setup** (Optional):
    - Create environments for DEV/UAT/PROD
@@ -168,5 +168,5 @@ After importing:
 ## Support
 
 For API documentation, refer to the FastAPI interactive docs at:
-- Swagger UI: `http://localhost:8000/` (local) or `https://your-api.azurewebsites.net/`
-- ReDoc: `http://localhost:8000/redoc` or `https://your-api.azurewebsites.net/redoc`
+- Swagger UI: `https://api-dev.jll.com/udp/dltshr/`
+- ReDoc: `https://api-dev.jll.com/udp/dltshr/redoc`
