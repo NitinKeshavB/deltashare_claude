@@ -19,6 +19,7 @@ from fastapi import APIRouter
 from fastapi import Body
 from fastapi import Depends
 from fastapi import HTTPException
+from fastapi import Query
 from fastapi import Request
 from fastapi import Response
 from fastapi import status
@@ -226,10 +227,17 @@ async def create_share(
     response: Response,
     share_name: str,
     description: str,
-    storage_root: Optional[str] = None,
+    storage_root: Optional[str] = Query(
+        default=None,
+        description="Optional storage root URL for the share. Leave empty or omit to use default storage.",
+    ),
     workspace_url: str = Depends(get_workspace_url),
 ) -> ShareInfo:
     """Create a new Delta Sharing share for Databricks-to-Databricks data sharing."""
+    # Convert empty string to None for storage_root
+    if storage_root is not None and storage_root.strip() == "":
+        storage_root = None
+
     logger.info(
         "Creating share",
         share_name=share_name,

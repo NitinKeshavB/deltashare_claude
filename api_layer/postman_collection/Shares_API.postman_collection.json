@@ -8,7 +8,7 @@
 	"variable": [
 		{
 			"key": "base_url",
-			"value": "http://localhost:8000",
+			"value": "https://api-dev.jll.com/udp/dltshr",
 			"type": "string"
 		},
 		{
@@ -44,7 +44,7 @@
 						"type": "text"
 					},
 					{
-						"key": "Ocp-Apim-Subscription-Key",
+						"key": "Subscription-Key",
 						"value": "{{subscription_key}}",
 						"type": "text"
 					}
@@ -81,7 +81,7 @@
 						"type": "text"
 					},
 					{
-						"key": "Ocp-Apim-Subscription-Key",
+						"key": "Subscription-Key",
 						"value": "{{subscription_key}}",
 						"type": "text"
 					}
@@ -106,13 +106,13 @@
 						"type": "text"
 					},
 					{
-						"key": "Ocp-Apim-Subscription-Key",
+						"key": "Subscription-Key",
 						"value": "{{subscription_key}}",
 						"type": "text"
 					}
 				],
 				"url": {
-					"raw": "{{base_url}}/shares/{{share_name}}?description=Test share for analytics&storage_root=",
+					"raw": "{{base_url}}/shares/{{share_name}}?description=Test share for analytics",
 					"host": ["{{base_url}}"],
 					"path": ["shares", "{{share_name}}"],
 					"query": [
@@ -124,11 +124,12 @@
 						{
 							"key": "storage_root",
 							"value": "",
-							"description": "Optional storage root path"
+							"description": "Optional storage root URL. Leave empty, omit, or set to blank/null to use default storage.",
+							"disabled": true
 						}
 					]
 				},
-				"description": "Create a new share with the specified name and description.\n\nResponse 201: ShareInfo object\nResponse 400: Invalid share name\nResponse 409: Share already exists"
+				"description": "Create a new share with the specified name and description.\n\nQuery Parameters:\n- description (required): Share description\n- storage_root (optional): Storage root URL. Accepts empty string, null, or can be omitted entirely to use default storage.\n\nResponse 201: ShareInfo object\nResponse 400: Invalid share name\nResponse 409: Share already exists"
 			},
 			"response": []
 		},
@@ -143,7 +144,7 @@
 						"type": "text"
 					},
 					{
-						"key": "Ocp-Apim-Subscription-Key",
+						"key": "Subscription-Key",
 						"value": "{{subscription_key}}",
 						"type": "text"
 					}
@@ -168,7 +169,7 @@
 						"type": "text"
 					},
 					{
-						"key": "Ocp-Apim-Subscription-Key",
+						"key": "Subscription-Key",
 						"value": "{{subscription_key}}",
 						"type": "text"
 					},
@@ -207,7 +208,7 @@
 						"type": "text"
 					},
 					{
-						"key": "Ocp-Apim-Subscription-Key",
+						"key": "Subscription-Key",
 						"value": "{{subscription_key}}",
 						"type": "text"
 					},
@@ -246,7 +247,7 @@
 						"type": "text"
 					},
 					{
-						"key": "Ocp-Apim-Subscription-Key",
+						"key": "Subscription-Key",
 						"value": "{{subscription_key}}",
 						"type": "text"
 					}
@@ -278,7 +279,7 @@
 						"type": "text"
 					},
 					{
-						"key": "Ocp-Apim-Subscription-Key",
+						"key": "Subscription-Key",
 						"value": "{{subscription_key}}",
 						"type": "text"
 					}

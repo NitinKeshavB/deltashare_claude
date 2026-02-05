@@ -8,7 +8,7 @@
 	"variable": [
 		{
 			"key": "base_url",
-			"value": "http://localhost:8000",
+			"value": "https://api-dev.jll.com/udp/dltshr",
 			"type": "string"
 		},
 		{
@@ -35,10 +35,10 @@
 						"description": "Databricks workspace URL"
 					},
 					{
-						"key": "Ocp-Apim-Subscription-Key",
+						"key": "Subscription-Key",
 						"value": "{{subscription_key}}",
 						"type": "text",
-						"description": "Azure API Management subscription key"
+						"description": "API subscription key"
 					}
 				],
 				"url": {
@@ -62,10 +62,10 @@
 						"description": "Databricks workspace URL"
 					},
 					{
-						"key": "Ocp-Apim-Subscription-Key",
+						"key": "Subscription-Key",
 						"value": "{{subscription_key}}",
 						"type": "text",
-						"description": "Azure API Management subscription key"
+						"description": "API subscription key"
 					}
 				],
 				"url": {
