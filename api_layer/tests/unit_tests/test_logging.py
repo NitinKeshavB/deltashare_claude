@@ -9,23 +9,15 @@ from unittest.mock import Mock
 from unittest.mock import patch
 
 import pytest
+from tests.consts import API_BASE
 
 
 class TestAzureBlobLogHandler:
     """Tests for Azure Blob Storage logging handler."""
 
     @patch("dbrx_api.monitoring.azure_blob_handler.AZURE_SDK_AVAILABLE", True)
-    @patch("dbrx_api.monitoring.azure_blob_handler.BlobServiceClient")
-    @patch("dbrx_api.monitoring.azure_blob_handler.DefaultAzureCredential")
-    def test_handler_initialization_with_managed_identity(self, mock_credential, mock_blob_service):
-        """Test handler initialization with managed identity."""
-        # Mock container client
-        mock_container_client = MagicMock()
-        mock_container_client.exists.return_value = True
-        mock_service_instance = MagicMock()
-        mock_service_instance.get_container_client.return_value = mock_container_client
-        mock_blob_service.return_value = mock_service_instance
-
+    def test_handler_initialization_with_managed_identity(self):
+        """Test handler stores URL and container when no SAS URL (managed identity path later)."""
         from dbrx_api.monitoring.azure_blob_handler import AzureBlobLogHandler
 
         handler = AzureBlobLogHandler(
@@ -34,53 +26,46 @@ class TestAzureBlobLogHandler:
 
         assert handler.storage_account_url == "https://test.blob.core.windows.net"
         assert handler.container_name == "test-logs"
-        mock_credential.assert_called_once()
-        mock_blob_service.assert_called_once()
+        assert handler.sas_url is None
+        assert handler.blob_service_client is None  # Lazy init on first sink()
 
     @patch("dbrx_api.monitoring.azure_blob_handler.AZURE_SDK_AVAILABLE", True)
-    @patch("dbrx_api.monitoring.azure_blob_handler.BlobServiceClient")
-    @patch("dbrx_api.monitoring.azure_blob_handler.DefaultAzureCredential")
-    def test_handler_initialization_without_managed_identity(self, mock_credential, mock_blob_service):
-        """Test handler initialization without managed identity."""
-        # Mock container client
-        mock_container_client = MagicMock()
-        mock_container_client.exists.return_value = True
-        mock_service_instance = MagicMock()
-        mock_service_instance.get_container_client.return_value = mock_container_client
-        mock_blob_service.return_value = mock_service_instance
-
+    def test_handler_initialization_with_sas_url(self):
+        """Test handler stores SAS URL (client is created lazily on first sink())."""
         from dbrx_api.monitoring.azure_blob_handler import AzureBlobLogHandler
 
+        sas_url = "https://test.blob.core.windows.net?sv=2020-08-04&sig=abc"
         handler = AzureBlobLogHandler(
             storage_account_url="https://test.blob.core.windows.net",
             container_name="test-logs",
-            use_managed_identity=False,
+            sas_url=sas_url,
         )
 
         assert handler.storage_account_url == "https://test.blob.core.windows.net"
-        mock_blob_service.assert_called_once_with(account_url="https://test.blob.core.windows.net")
+        assert handler.container_name == "test-logs"
+        assert handler.sas_url == sas_url
+        assert handler.blob_service_client is None  # Lazy init on first sink()
 
     @patch("dbrx_api.monitoring.azure_blob_handler.AZURE_SDK_AVAILABLE", True)
     @patch("dbrx_api.monitoring.azure_blob_handler.BlobServiceClient")
-    @patch("dbrx_api.monitoring.azure_blob_handler.DefaultAzureCredential")
-    def test_sink_creates_correct_blob_path(self, mock_credential, mock_blob_service):
+    def test_sink_creates_correct_blob_path(self, mock_blob_service):
         """Test that sink creates correct blob path with date partitioning."""
         from dbrx_api.monitoring.azure_blob_handler import AzureBlobLogHandler
 
-        # Setup mocks
-        mock_service_instance = MagicMock()
         mock_blob_client = MagicMock()
         mock_container_client = MagicMock()
         mock_container_client.exists.return_value = True
+        mock_service_instance = MagicMock()
         mock_service_instance.get_blob_client.return_value = mock_blob_client
         mock_service_instance.get_container_client.return_value = mock_container_client
         mock_blob_service.return_value = mock_service_instance
 
         handler = AzureBlobLogHandler(
-            storage_account_url="https://test.blob.core.windows.net", container_name="test-logs"
+            storage_account_url="https://test.blob.core.windows.net",
+            container_name="test-logs",
+            sas_url="https://test.blob.core.windows.net?sv=2020&sig=abc",
         )
 
-        # Create a mock log record
         mock_record = {
             "time": datetime(2026, 1, 2, 15, 30, 45, tzinfo=timezone.utc),
             "level": {"name": "INFO"},
@@ -91,41 +76,38 @@ class TestAzureBlobLogHandler:
             "extra": {"key": "value"},
             "exception": None,
         }
-
         mock_message = MagicMock()
         mock_message.record = mock_record
 
-        # Call the sink
         handler.sink(mock_message)
 
-        # Verify blob path format: YYYY/MM/DD/HH/log_YYYYMMDD_HHMMSS_ffffff.json
         call_args = mock_service_instance.get_blob_client.call_args
-        blob_name = call_args[1]["blob"]
-
+        assert call_args is not None
+        blob_name = call_args[1].get("blob")
+        assert blob_name is not None
         assert blob_name.startswith("2026/01/02/15/log_20260102_")
         assert blob_name.endswith(".json")
 
     @patch("dbrx_api.monitoring.azure_blob_handler.AZURE_SDK_AVAILABLE", True)
     @patch("dbrx_api.monitoring.azure_blob_handler.BlobServiceClient")
-    @patch("dbrx_api.monitoring.azure_blob_handler.DefaultAzureCredential")
-    def test_sink_uploads_json_data(self, mock_credential, mock_blob_service):
+    def test_sink_uploads_json_data(self, mock_blob_service):
         """Test that sink uploads properly formatted JSON data."""
         from dbrx_api.monitoring.azure_blob_handler import AzureBlobLogHandler
 
-        # Setup mocks
-        mock_service_instance = MagicMock()
         mock_blob_client = MagicMock()
         mock_container_client = MagicMock()
         mock_container_client.exists.return_value = True
+        mock_service_instance = MagicMock()
         mock_service_instance.get_blob_client.return_value = mock_blob_client
         mock_service_instance.get_container_client.return_value = mock_container_client
         mock_blob_service.return_value = mock_service_instance
 
         handler = AzureBlobLogHandler(
-            storage_account_url="https://test.blob.core.windows.net", container_name="test-logs"
+            storage_account_url="https://test.blob.core.windows.net",
+            container_name="test-logs",
+            sas_url="https://test.blob.core.windows.net?sv=2020&sig=abc",
         )
 
-        # Create a mock log record
         mock_record = {
             "time": datetime(2026, 1, 2, 15, 30, 45, tzinfo=timezone.utc),
             "level": {"name": "WARNING"},
@@ -136,20 +118,14 @@ class TestAzureBlobLogHandler:
             "extra": {"user_id": "12345", "action": "delete"},
             "exception": None,
         }
-
         mock_message = MagicMock()
         mock_message.record = mock_record
 
-        # Call the sink
         handler.sink(mock_message)
 
-        # Verify upload was called
         mock_blob_client.upload_blob.assert_called_once()
-
-        # Verify the uploaded data is valid JSON
         uploaded_data = mock_blob_client.upload_blob.call_args[0][0]
         log_data = json.loads(uploaded_data)
-
         assert log_data["level"] == "WARNING"
         assert log_data["message"] == "Test warning message"
         assert log_data["extra"]["user_id"] == "12345"
@@ -166,6 +142,8 @@ class TestPostgreSQLLogHandler:
         from dbrx_api.monitoring.postgresql_handler import PostgreSQLLogHandler
 
         mock_pool = AsyncMock()
+        mock_pool.get_size = Mock(return_value=1)
+        mock_pool.get_max_size = Mock(return_value=10)
         mock_connection = AsyncMock()
         mock_acquire_cm = MagicMock()
         mock_acquire_cm.__aenter__ = AsyncMock(return_value=mock_connection)
@@ -195,6 +173,8 @@ class TestPostgreSQLLogHandler:
 
         # Setup mock pool and connection
         mock_pool = AsyncMock()
+        mock_pool.get_size = Mock(return_value=1)
+        mock_pool.get_max_size = Mock(return_value=10)
         mock_connection = AsyncMock()
         # Mock the async context manager for pool.acquire()
         # Note: pool.acquire() is NOT async, it returns an async context manager
@@ -231,6 +211,8 @@ class TestPostgreSQLLogHandler:
         from dbrx_api.monitoring.postgresql_handler import PostgreSQLLogHandler
 
         mock_pool = AsyncMock()
+        mock_pool.get_size = Mock(return_value=1)
+        mock_pool.get_max_size = Mock(return_value=10)
         mock_connection = AsyncMock()
         mock_acquire_cm = MagicMock()
         mock_acquire_cm.__aenter__ = AsyncMock(return_value=mock_connection)
@@ -289,8 +271,8 @@ class TestLoggerConfiguration:
         """Test logger configuration with default settings."""
         from dbrx_api.monitoring.logger import configure_logger
 
-        # This should not raise an error
-        configure_logger()
+        # dd_service is required; this should not raise
+        configure_logger(dd_service="test")
 
     @patch("dbrx_api.monitoring.logger.logger")
     @patch("dbrx_api.monitoring.logger.AzureBlobLogHandler")
@@ -299,8 +281,10 @@ class TestLoggerConfiguration:
         from dbrx_api.monitoring.logger import configure_logger
 
         configure_logger(
+            dd_service="test",
             enable_blob_logging=True,
             azure_storage_url="https://test.blob.core.windows.net",
+            azure_storage_sas_url="https://test.blob.core.windows.net?sv=2020&sig=test",
             blob_container="test-logs",
         )
 
@@ -315,6 +299,7 @@ class TestLoggerConfiguration:
         from dbrx_api.monitoring.logger import configure_logger
 
         configure_logger(
+            dd_service="test",
             enable_postgresql_logging=True,
             postgresql_connection_string="postgresql://user:pass@localhost/testdb",
             postgresql_table="test_logs",
@@ -333,8 +318,10 @@ class TestLoggerConfiguration:
         from dbrx_api.monitoring.logger import configure_logger
 
         configure_logger(
+            dd_service="test",
             enable_blob_logging=True,
             azure_storage_url="https://test.blob.core.windows.net",
+            azure_storage_sas_url="https://test.blob.core.windows.net?sv=2020&sig=test",
             blob_container="test-logs",
             enable_postgresql_logging=True,
             postgresql_connection_string="postgresql://user:pass@localhost/testdb",
@@ -354,7 +341,7 @@ class TestIntegrationLogging:
     def test_api_logs_on_request(self, client, mock_share_business_logic):
         """Test that API logs are created on request."""
         with patch("dbrx_api.routes.routes_share.logger") as mock_logger:
-            response = client.get("/shares/test_share")
+            response = client.get(f"{API_BASE}/shares/test_share")
 
             assert response.status_code == 200
             # Verify logging was called
@@ -366,7 +353,7 @@ class TestIntegrationLogging:
         mock_share_business_logic["get"].return_value = None
 
         with patch("dbrx_api.routes.routes_share.logger") as mock_logger:
-            response = client.get("/shares/nonexistent_share")
+            response = client.get(f"{API_BASE}/shares/nonexistent_share")
 
             assert response.status_code == 404
             # Verify warning was logged
