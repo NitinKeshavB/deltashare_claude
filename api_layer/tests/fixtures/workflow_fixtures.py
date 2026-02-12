@@ -54,6 +54,7 @@ def mock_queue_client():
 @pytest.fixture
 def app_with_workflow(workflow_settings, mock_domain_db_pool, mock_queue_client):
     """FastAPI app with workflow router enabled and mocked DB/queue."""
+
     async def noop_start_queue_consumer(*args, **kwargs):
         """No-op so startup does not run a real consumer loop."""
         return

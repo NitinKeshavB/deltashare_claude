@@ -1,8 +1,5 @@
 """Fixtures for Catalog API testing."""
 
-from typing import Any
-from typing import Dict
-from typing import List
 
 import pytest
 

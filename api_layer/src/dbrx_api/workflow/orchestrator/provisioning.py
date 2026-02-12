@@ -218,12 +218,13 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
         "pipelines": [],
     }
 
-    # Track database IDs for rollback
+    # Track database IDs for rollback (append whenever we create in Databricks so rollback can run)
     created_db_records = {
         "recipients": [],
         "shares": [],
         "pipelines": [],
     }
+    current_step = ""
 
     try:
         import json
@@ -239,16 +240,19 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
         logger.info(f"Target workspace: {workspace_url}")
 
         # Validate metadata before proceeding
-        await tracker.update("Step 0/8: Validating metadata and configuration")
+        current_step = "Step 0/8: Validating metadata and configuration"
+        await tracker.update(current_step)
         validate_metadata(config["metadata"])
         validate_sharepack_config(config)
 
         # Step 1: Skip tenant/project resolution for MVP
-        await tracker.update("Step 1/8: Initializing provisioning")
+        current_step = "Step 1/8: Initializing provisioning"
+        await tracker.update(current_step)
         logger.debug("Skipping tenant/project resolution for MVP")
 
         # Step 2: Create Recipients
-        await tracker.update("Step 2/8: Creating recipients")
+        current_step = "Step 2/8: Creating recipients"
+        await tracker.update(current_step)
         recipient_results = {}
 
         for recip_config in config["recipient"]:
@@ -380,9 +384,9 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                             if extra_ips:
                                 logger.warning(f"Unexpected IPs found on {recipient_name}: {extra_ips}")
 
-                    # Track in database
+                    # Track in database (append ID for rollback even if DB tracking fails)
+                    recipient_id = uuid4()
                     try:
-                        recipient_id = uuid4()
                         await recipient_repo.create_from_config(
                             recipient_id=recipient_id,
                             share_pack_id=share_pack_id,
@@ -400,12 +404,12 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                             bearer_token=None,
                             created_by="orchestrator",
                         )
-                        created_db_records["recipients"].append(recipient_id)
                         logger.debug(f"Tracked recipient {recipient_name} in database (id: {recipient_id})")
                     except Exception as db_error:
                         logger.info(
                             f"Failed to track recipient {recipient_name} in database (NEW strategy - expected for new objects): {db_error}"
                         )
+                    created_db_records["recipients"].append(recipient_id)
             except Exception as e:
                 # Catch any exception and check if it's an "already exists" type error
                 error_str = str(e).lower()
@@ -417,7 +421,8 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                     raise
 
         # Step 3: Validate recipient references
-        await tracker.update("Step 3/8: Validating recipient references")
+        current_step = "Step 3/8: Validating recipient references"
+        await tracker.update(current_step)
         logger.info("Validating that all recipients referenced in shares exist...")
 
         # Get all recipients declared in YAML
@@ -468,7 +473,8 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
         logger.success("All recipient references validated successfully")
 
         # Step 4: Create Shares
-        await tracker.update("Step 4/8: Creating shares")
+        current_step = "Step 4/8: Creating shares"
+        await tracker.update(current_step)
         share_results = {}
 
         for share_config in config["share"]:
@@ -500,9 +506,9 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                     created_resources["shares"].append(share_name)
                     logger.success(f"Created share: {share_name}")
 
-                    # Track in database
+                    # Track in database (append ID for rollback even if DB tracking fails)
+                    share_id = uuid4()
                     try:
-                        share_id = uuid4()
                         await share_repo.create_from_config(
                             share_id=share_id,
                             share_pack_id=share_pack_id,
@@ -514,12 +520,12 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                             recipients_attached=share_config.get("recipients", []),
                             created_by="orchestrator",
                         )
-                        created_db_records["shares"].append(share_id)
                         logger.debug(f"Tracked share {share_name} in database (id: {share_id})")
                     except Exception as db_error:
                         logger.info(
                             f"Failed to track share {share_name} in database (NEW strategy - expected for new objects): {db_error}"
                         )
+                    created_db_records["shares"].append(share_id)
             except Exception as e:
                 # Catch any exception and check if it's an "already exists" type error
                 error_str = str(e).lower()
@@ -531,7 +537,8 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                     raise
 
         # Step 4: Add Data Objects to Shares
-        await tracker.update("Step 4/8: Adding data objects to shares")
+        current_step = "Step 4/8: Adding data objects to shares"
+        await tracker.update(current_step)
 
         for share_config in config["share"]:
             share_name = share_config["name"]
@@ -577,7 +584,8 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                 logger.success(f"Added all assets to share: {share_name}")
 
         # Step 5: Attach Recipients to Shares
-        await tracker.update("Step 5/8: Attaching recipients to shares")
+        current_step = "Step 5/8: Attaching recipients to shares"
+        await tracker.update(current_step)
 
         for share_config in config["share"]:
             share_name = share_config["name"]
@@ -605,7 +613,8 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
             logger.success(f"Attached all recipients to share: {share_name}")
 
         # Step 6: Create DLT Pipelines
-        await tracker.update("Step 6/8: Creating DLT pipelines")
+        current_step = "Step 6/8: Creating DLT pipelines"
+        await tracker.update(current_step)
 
         # Track pipelines for schedule creation in Step 7
         pipelines_for_scheduling = []
@@ -731,27 +740,34 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                                 elif isinstance(schedule, str):
                                     schedule_type = schedule.upper()
 
-                                await pipeline_repo.create_from_config(
-                                    pipeline_id=pipeline_id_db,
-                                    share_id=share_id,
-                                    share_pack_id=share_pack_id,
-                                    pipeline_name=pipeline_name,
-                                    databricks_pipeline_id=pipeline_id,
-                                    asset_name=target_asset,
-                                    source_table=source_asset,
-                                    target_table=target_asset,
-                                    scd_type=pipeline_config.get("scd_type", "2"),
-                                    key_columns=pipeline_config.get("key_columns", ""),
-                                    schedule_type=schedule_type,
-                                    cron_expression=cron_expr,
-                                    timezone=timezone,
-                                    serverless=pipeline_config.get("serverless", False),
-                                    tags=pipeline_config.get("tags", {}),
-                                    notification_emails=pipeline_config.get("notification", []),
-                                    created_by="orchestrator",
-                                )
+                                try:
+                                    await pipeline_repo.create_from_config(
+                                        pipeline_id=pipeline_id_db,
+                                        share_id=share_id,
+                                        share_pack_id=share_pack_id,
+                                        pipeline_name=pipeline_name,
+                                        databricks_pipeline_id=pipeline_id,
+                                        asset_name=target_asset,
+                                        source_table=source_asset,
+                                        target_table=target_asset,
+                                        scd_type=pipeline_config.get("scd_type", "2"),
+                                        key_columns=pipeline_config.get("key_columns", ""),
+                                        schedule_type=schedule_type,
+                                        cron_expression=cron_expr,
+                                        timezone=timezone,
+                                        serverless=pipeline_config.get("serverless", False),
+                                        tags=pipeline_config.get("tags", {}),
+                                        notification_emails=pipeline_config.get("notification", []),
+                                        created_by="orchestrator",
+                                    )
+                                    logger.debug(
+                                        f"Tracked pipeline {pipeline_name} in database (id: {pipeline_id_db})"
+                                    )
+                                except Exception as db_error:
+                                    logger.info(
+                                        f"Failed to track pipeline {pipeline_name} in database (NEW strategy - expected for new objects): {db_error}"
+                                    )
                                 created_db_records["pipelines"].append(pipeline_id_db)
-                                logger.debug(f"Tracked pipeline {pipeline_name} in database (id: {pipeline_id_db})")
                             else:
                                 logger.warning(
                                     f"Could not find share_id for {share_name}, skipping pipeline database tracking"
@@ -811,7 +827,8 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                         logger.warning(f"✗ Pipeline {pipeline_name} NOT queued: schedule value is empty/false")
 
         # Step 7: Create Pipeline Schedules
-        await tracker.update("Step 7/8: Creating pipeline schedules")
+        current_step = "Step 7/8: Creating pipeline schedules"
+        await tracker.update(current_step)
         logger.info(f"Creating schedules for {len(pipelines_for_scheduling)} pipelines")
 
         schedules_created = 0
@@ -934,24 +951,24 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
         )
 
     except Exception as e:
-        await tracker.fail(str(e))
+        await tracker.fail(str(e), current_step or "Provisioning failed")
         logger.error(f"Provisioning failed for {share_pack_id}: {e}", exc_info=True)
         logger.warning(f"Resources created before failure: {created_resources}")
 
-        # Rollback: Mark created database records as deleted
-        logger.info("Starting rollback of database records")
+        # Rollback: Mark created database records as deleted (reverse order of creation)
+        logger.info("Starting rollback of database records (pipelines → shares → recipients)")
         try:
-            # Rollback recipients
-            for recipient_id in created_db_records["recipients"]:
+            # Rollback pipelines first (created last)
+            for pipeline_id in created_db_records["pipelines"]:
                 try:
-                    await recipient_repo.soft_delete(
-                        recipient_id,
+                    await pipeline_repo.soft_delete(
+                        pipeline_id,
                         deleted_by="orchestrator",
                         deletion_reason=f"Rollback due to provisioning failure: {str(e)[:200]}",
                     )
-                    logger.info(f"Rolled back recipient {recipient_id}")
+                    logger.info(f"Rolled back pipeline {pipeline_id}")
                 except Exception as rb_error:
-                    logger.error(f"Failed to rollback recipient {recipient_id}: {rb_error}")
+                    logger.error(f"Failed to rollback pipeline {pipeline_id}: {rb_error}")
 
             # Rollback shares
             for share_id in created_db_records["shares"]:
@@ -965,17 +982,17 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                 except Exception as rb_error:
                     logger.error(f"Failed to rollback share {share_id}: {rb_error}")
 
-            # Rollback pipelines
-            for pipeline_id in created_db_records["pipelines"]:
+            # Rollback recipients (created first)
+            for recipient_id in created_db_records["recipients"]:
                 try:
-                    await pipeline_repo.soft_delete(
-                        pipeline_id,
+                    await recipient_repo.soft_delete(
+                        recipient_id,
                         deleted_by="orchestrator",
                         deletion_reason=f"Rollback due to provisioning failure: {str(e)[:200]}",
                     )
-                    logger.info(f"Rolled back pipeline {pipeline_id}")
+                    logger.info(f"Rolled back recipient {recipient_id}")
                 except Exception as rb_error:
-                    logger.error(f"Failed to rollback pipeline {pipeline_id}: {rb_error}")
+                    logger.error(f"Failed to rollback recipient {recipient_id}: {rb_error}")
 
             logger.success("Database rollback completed")
         except Exception as rollback_error:
