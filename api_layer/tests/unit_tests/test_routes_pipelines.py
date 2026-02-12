@@ -1,8 +1,10 @@
 """Test suite for DLT Pipeline API endpoints."""
 
+from unittest.mock import MagicMock
 from unittest.mock import patch
 
 from fastapi import status
+from tests.consts import API_BASE
 
 
 class TestPipelineAuthenticationHeaders:
@@ -11,7 +13,7 @@ class TestPipelineAuthenticationHeaders:
     def test_missing_workspace_url_header(self, unauthenticated_client):
         """Test that requests without X-Workspace-URL header are rejected."""
         response = unauthenticated_client.put(
-            "/pipelines/test-pipeline/continuous",
+            f"{API_BASE}/pipelines/test-pipeline/continuous",
             json={"continuous": True},
         )
 
@@ -33,7 +35,7 @@ class TestUpdatePipelineContinuousEndpoint:
             mock_update.return_value = None  # Success
 
             response = client.put(
-                "/pipelines/test-pipeline/continuous",
+                f"{API_BASE}/pipelines/test-pipeline/continuous",
                 json=sample_update_continuous_request,
             )
 
@@ -54,7 +56,7 @@ class TestUpdatePipelineContinuousEndpoint:
             mock_update.return_value = None  # Success
 
             response = client.put(
-                "/pipelines/test-pipeline/continuous",
+                f"{API_BASE}/pipelines/test-pipeline/continuous",
                 json={"continuous": False},
             )
 
@@ -74,7 +76,7 @@ class TestUpdatePipelineContinuousEndpoint:
             mock_update.return_value = "Pipeline not found: nonexistent-pipeline"
 
             response = client.put(
-                "/pipelines/nonexistent-pipeline/continuous",
+                f"{API_BASE}/pipelines/nonexistent-pipeline/continuous",
                 json=sample_update_continuous_request,
             )
 
@@ -92,7 +94,7 @@ class TestUpdatePipelineContinuousEndpoint:
             mock_update.return_value = "Permission denied: User is not an owner"
 
             response = client.put(
-                "/pipelines/test-pipeline/continuous",
+                f"{API_BASE}/pipelines/test-pipeline/continuous",
                 json=sample_update_continuous_request,
             )
 
@@ -106,7 +108,7 @@ class TestUpdatePipelineContinuousEndpoint:
     ):
         """Test updating continuous mode with missing required field."""
         response = client.put(
-            "/pipelines/test-pipeline/continuous",
+            f"{API_BASE}/pipelines/test-pipeline/continuous",
             json={},  # Missing 'continuous' field
         )
 
@@ -119,7 +121,7 @@ class TestUpdatePipelineContinuousEndpoint:
     ):
         """Test updating continuous mode with invalid type."""
         response = client.put(
-            "/pipelines/test-pipeline/continuous",
+            f"{API_BASE}/pipelines/test-pipeline/continuous",
             json={"continuous": "not-a-boolean"},  # Should be boolean
         )
 
@@ -139,7 +141,7 @@ class TestPipelineFullRefreshEndpoint:
         with patch("dbrx_api.routes.routes_pipelines.pipeline_full_refresh_sdk") as mock_refresh:
             mock_refresh.return_value = mock_start_update_response()
 
-            response = client.post("/pipelines/test-pipeline/full-refresh")
+            response = client.post(f"{API_BASE}/pipelines/test-pipeline/full-refresh")
 
             assert response.status_code == status.HTTP_200_OK
             data = response.json()
@@ -160,7 +162,7 @@ class TestPipelineFullRefreshEndpoint:
         with patch("dbrx_api.routes.routes_pipelines.pipeline_full_refresh_sdk") as mock_refresh:
             mock_refresh.return_value = "Pipeline not found: nonexistent-pipeline"
 
-            response = client.post("/pipelines/nonexistent-pipeline/full-refresh")
+            response = client.post(f"{API_BASE}/pipelines/nonexistent-pipeline/full-refresh")
 
             assert response.status_code == status.HTTP_404_NOT_FOUND
             assert "not found" in response.json()["detail"].lower()
@@ -176,7 +178,7 @@ class TestPipelineFullRefreshEndpoint:
                 "Pipeline did not stop within 600 seconds (10 minutes). Current state: STOPPING"
             )
 
-            response = client.post("/pipelines/test-pipeline/full-refresh")
+            response = client.post(f"{API_BASE}/pipelines/test-pipeline/full-refresh")
 
             assert response.status_code == status.HTTP_408_REQUEST_TIMEOUT
             assert "did not stop within" in response.json()["detail"]
@@ -190,7 +192,7 @@ class TestPipelineFullRefreshEndpoint:
         with patch("dbrx_api.routes.routes_pipelines.pipeline_full_refresh_sdk") as mock_refresh:
             mock_refresh.return_value = "Permission denied: User is not the owner"
 
-            response = client.post("/pipelines/test-pipeline/full-refresh")
+            response = client.post(f"{API_BASE}/pipelines/test-pipeline/full-refresh")
 
             assert response.status_code == status.HTTP_403_FORBIDDEN
             assert "permission" in response.json()["detail"].lower()
@@ -204,7 +206,7 @@ class TestPipelineFullRefreshEndpoint:
         with patch("dbrx_api.routes.routes_pipelines.pipeline_full_refresh_sdk") as mock_refresh:
             mock_refresh.return_value = "Some unexpected error occurred"
 
-            response = client.post("/pipelines/test-pipeline/full-refresh")
+            response = client.post(f"{API_BASE}/pipelines/test-pipeline/full-refresh")
 
             assert response.status_code == status.HTTP_400_BAD_REQUEST
             assert "failed to start full refresh" in response.json()["detail"].lower()
@@ -225,7 +227,7 @@ class TestDeletePipelineEndpoint:
                 mock_get.return_value = mock_pipeline_state_info()
                 mock_delete.return_value = None  # Success
 
-                response = client.delete("/pipelines/test-pipeline")
+                response = client.delete(f"{API_BASE}/pipelines/test-pipeline")
 
                 assert response.status_code == status.HTTP_200_OK
                 data = response.json()
@@ -244,7 +246,7 @@ class TestDeletePipelineEndpoint:
         with patch("dbrx_api.routes.routes_pipelines.get_pipeline_by_name_sdk") as mock_get:
             mock_get.return_value = None
 
-            response = client.delete("/pipelines/nonexistent-pipeline")
+            response = client.delete(f"{API_BASE}/pipelines/nonexistent-pipeline")
 
             assert response.status_code == status.HTTP_404_NOT_FOUND
             assert "not found" in response.json()["detail"].lower()
@@ -261,7 +263,7 @@ class TestDeletePipelineEndpoint:
                 mock_get.return_value = mock_pipeline_state_info()
                 mock_delete.return_value = "User is not an owner of the pipeline"
 
-                response = client.delete("/pipelines/test-pipeline")
+                response = client.delete(f"{API_BASE}/pipelines/test-pipeline")
 
                 assert response.status_code == status.HTTP_403_FORBIDDEN
                 assert "permission" in response.json()["detail"].lower()
@@ -281,7 +283,7 @@ class TestGetPipelineByNameEndpoint:
             pipeline = mock_get_pipeline_response()
             mock_get.return_value = pipeline
 
-            response = client.get("/pipelines/test-pipeline")
+            response = client.get(f"{API_BASE}/pipelines/test-pipeline")
 
             # Should return 200 with pipeline details
             assert response.status_code == status.HTTP_200_OK
@@ -295,7 +297,7 @@ class TestGetPipelineByNameEndpoint:
         with patch("dbrx_api.routes.routes_pipelines.get_pipeline_by_name_sdk") as mock_get:
             mock_get.return_value = None
 
-            response = client.get("/pipelines/nonexistent-pipeline")
+            response = client.get(f"{API_BASE}/pipelines/nonexistent-pipeline")
 
             # Expect 404 for non-existent pipeline
             assert response.status_code == status.HTTP_404_NOT_FOUND
@@ -317,7 +319,7 @@ class TestListPipelinesEndpoint:
                 mock_pipeline_state_info(pipeline_name="pipeline2"),
             ]
 
-            response = client.get("/pipelines")
+            response = client.get(f"{API_BASE}/pipelines")
 
             # Assert based on your actual implementation
             if response.status_code == status.HTTP_200_OK:
@@ -333,7 +335,327 @@ class TestListPipelinesEndpoint:
         with patch("dbrx_api.routes.routes_pipelines.list_pipelines_sdk") as mock_list:
             mock_list.return_value = []
 
-            response = client.get("/pipelines")
+            response = client.get(f"{API_BASE}/pipelines")
 
             # Should handle empty list gracefully
             assert response.status_code in [status.HTTP_200_OK, status.HTTP_404_NOT_FOUND]
+
+
+class TestUpdatePipelineConfigurationEndpoint:
+    """Tests for PUT /pipelines/{pipeline_name}/configuration endpoint."""
+
+    def test_update_configuration_success(
+        self,
+        client,
+        mock_auth_token,
+        mock_pipeline_state_info,
+        mock_get_pipeline_response,
+    ):
+        """Test successfully updating pipeline configuration."""
+        existing = mock_pipeline_state_info()
+        full = mock_get_pipeline_response(
+            configuration={
+                "pipelines.source_table": "catalog.schema.table",
+                "pipelines.keys": "id",
+                "pipelines.target_table": "old_table",
+                "pipelines.sequence_by": "_commit_version",
+                "pipelines.delete_expr": "_change_type = 'delete'",
+            }
+        )
+        with (
+            patch("dbrx_api.routes.routes_pipelines._get_pipeline_with_full_spec") as mock_get,
+            patch("dbrx_api.routes.routes_pipelines.update_pipeline_configuration_sdk") as mock_update,
+        ):
+            mock_get.return_value = (existing, full, MagicMock())
+            mock_update.return_value = None
+
+            response = client.put(
+                f"{API_BASE}/pipelines/test-pipeline/configuration",
+                json={"pipelines.target_table": "new_table"},
+            )
+
+            assert response.status_code == status.HTTP_200_OK
+            data = response.json()
+            assert "configuration updated successfully" in data["message"]
+
+    def test_update_configuration_pipeline_not_found(
+        self,
+        client,
+        mock_auth_token,
+    ):
+        """Test updating configuration when pipeline does not exist."""
+        from fastapi import HTTPException
+
+        with patch("dbrx_api.routes.routes_pipelines._get_pipeline_with_full_spec") as mock_get:
+            mock_get.side_effect = HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Pipeline not found: nonexistent-pipeline",
+            )
+
+            response = client.put(
+                f"{API_BASE}/pipelines/nonexistent-pipeline/configuration",
+                json={"pipelines.target_table": "new_table"},
+            )
+
+            assert response.status_code == status.HTTP_404_NOT_FOUND
+
+    def test_update_configuration_error(
+        self,
+        client,
+        mock_auth_token,
+        mock_pipeline_state_info,
+        mock_get_pipeline_response,
+    ):
+        """Test configuration update returns 400 on SDK error."""
+        existing = mock_pipeline_state_info()
+        full = mock_get_pipeline_response()
+        with (
+            patch("dbrx_api.routes.routes_pipelines._get_pipeline_with_full_spec") as mock_get,
+            patch("dbrx_api.routes.routes_pipelines.update_pipeline_configuration_sdk") as mock_update,
+        ):
+            mock_get.return_value = (existing, full, MagicMock())
+            mock_update.return_value = "Invalid keys provided"
+
+            response = client.put(
+                f"{API_BASE}/pipelines/test-pipeline/configuration",
+                json={"pipelines.keys": "bad_key"},
+            )
+
+            assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+
+class TestUpdatePipelineLibrariesEndpoint:
+    """Tests for PUT /pipelines/{pipeline_name}/libraries endpoint."""
+
+    def test_update_libraries_success(
+        self,
+        client,
+        mock_auth_token,
+        mock_pipeline_state_info,
+        mock_get_pipeline_response,
+    ):
+        """Test successfully updating pipeline libraries."""
+        existing = mock_pipeline_state_info()
+        full = mock_get_pipeline_response()
+        with (
+            patch("dbrx_api.routes.routes_pipelines._get_pipeline_with_full_spec") as mock_get,
+            patch("dbrx_api.routes.routes_pipelines.update_pipeline_configuration_sdk") as mock_update,
+        ):
+            mock_get.return_value = (existing, full, MagicMock())
+            mock_update.return_value = None
+
+            response = client.put(
+                f"{API_BASE}/pipelines/test-pipeline/libraries",
+                json={"library_path": "/Workspace/Shared/pipeline/etl.py"},
+            )
+
+            assert response.status_code == status.HTTP_200_OK
+
+    def test_update_libraries_pipeline_not_found(
+        self,
+        client,
+        mock_auth_token,
+    ):
+        """Test updating libraries when pipeline does not exist."""
+        from fastapi import HTTPException
+
+        with patch("dbrx_api.routes.routes_pipelines._get_pipeline_with_full_spec") as mock_get:
+            mock_get.side_effect = HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Pipeline not found: nonexistent-pipeline",
+            )
+
+            response = client.put(
+                f"{API_BASE}/pipelines/nonexistent-pipeline/libraries",
+                json={"library_path": "/Workspace/Shared/etl.py"},
+            )
+
+            assert response.status_code == status.HTTP_404_NOT_FOUND
+
+
+class TestUpdatePipelineNotificationsAddEndpoint:
+    """Tests for PUT /pipelines/{pipeline_name}/notifications/add endpoint."""
+
+    def test_notifications_add_success(
+        self,
+        client,
+        mock_auth_token,
+        mock_pipeline_state_info,
+        mock_get_pipeline_response,
+    ):
+        """Test successfully adding pipeline notifications."""
+        existing = mock_pipeline_state_info()
+        full = mock_get_pipeline_response()
+        with (
+            patch("dbrx_api.routes.routes_pipelines._get_pipeline_with_full_spec") as mock_get,
+            patch("dbrx_api.routes.routes_pipelines.update_pipeline_configuration_sdk") as mock_update,
+        ):
+            mock_get.return_value = (existing, full, MagicMock())
+            mock_update.return_value = None
+
+            response = client.put(
+                f"{API_BASE}/pipelines/test-pipeline/notifications/add",
+                json={"notifications_list": ["newuser@example.com"]},
+            )
+
+            assert response.status_code == status.HTTP_200_OK
+            data = response.json()
+            assert "notifications added successfully" in data["message"]
+
+    def test_notifications_add_pipeline_not_found(
+        self,
+        client,
+        mock_auth_token,
+    ):
+        """Test adding notifications when pipeline does not exist."""
+        from fastapi import HTTPException
+
+        with patch("dbrx_api.routes.routes_pipelines._get_pipeline_with_full_spec") as mock_get:
+            mock_get.side_effect = HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Pipeline not found: my-pipeline",
+            )
+
+            response = client.put(
+                f"{API_BASE}/pipelines/test-pipeline/notifications/add",
+                json={"notifications_list": ["user@example.com"]},
+            )
+
+            assert response.status_code == status.HTTP_404_NOT_FOUND
+
+
+class TestUpdatePipelineNotificationsRemoveEndpoint:
+    """Tests for PUT /pipelines/{pipeline_name}/notifications/remove endpoint."""
+
+    def test_notifications_remove_success(
+        self,
+        client,
+        mock_auth_token,
+        mock_pipeline_state_info,
+        mock_get_pipeline_response,
+    ):
+        """Test successfully removing pipeline notifications."""
+        from databricks.sdk.service.pipelines import Notifications
+
+        existing = mock_pipeline_state_info()
+        full = mock_get_pipeline_response(
+            notifications=Notifications(email_recipients=["admin@example.com", "user@example.com"])
+        )
+        # Route expects full_pipeline.spec.notifications as list
+        if full.spec and full.spec.notifications is not None:
+            full.spec.notifications = [full.spec.notifications]
+        with (
+            patch("dbrx_api.routes.routes_pipelines._get_pipeline_with_full_spec") as mock_get,
+            patch("dbrx_api.routes.routes_pipelines.update_pipeline_configuration_sdk") as mock_update,
+        ):
+            mock_get.return_value = (existing, full, MagicMock())
+            mock_update.return_value = None
+
+            response = client.put(
+                f"{API_BASE}/pipelines/test-pipeline/notifications/remove",
+                json={"notifications_list": ["user@example.com"]},
+            )
+
+            assert response.status_code == status.HTTP_200_OK
+            data = response.json()
+            assert "notifications removed successfully" in data["message"]
+
+    def test_notifications_remove_pipeline_not_found(
+        self,
+        client,
+        mock_auth_token,
+    ):
+        """Test removing notifications when pipeline does not exist."""
+        from fastapi import HTTPException
+
+        with patch("dbrx_api.routes.routes_pipelines._get_pipeline_with_full_spec") as mock_get:
+            mock_get.side_effect = HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Pipeline not found: my-pipeline",
+            )
+
+            response = client.put(
+                f"{API_BASE}/pipelines/test-pipeline/notifications/remove",
+                json={"notifications_list": ["user@example.com"]},
+            )
+
+            assert response.status_code == status.HTTP_404_NOT_FOUND
+
+
+class TestCreatePipelineEndpoint:
+    """Tests for POST /pipelines/{pipeline_name} endpoint."""
+
+    def test_create_pipeline_success(
+        self,
+        client,
+        mock_auth_token,
+    ):
+        """Test successfully creating a pipeline."""
+        from databricks.sdk.service.pipelines import CreatePipelineResponse
+
+        with (
+            patch("dbrx_api.routes.routes_pipelines.get_pipeline_by_name_sdk") as mock_get,
+            patch("dbrx_api.routes.routes_pipelines.create_pipeline_sdk") as mock_create,
+        ):
+            mock_get.return_value = None
+            mock_create.return_value = CreatePipelineResponse(pipeline_id="new-id-123")
+
+            response = client.post(
+                f"{API_BASE}/pipelines/new-pipeline",
+                json={
+                    "target_catalog_name": "cat",
+                    "target_schema_name": "schema",
+                    "configuration": {
+                        "pipelines.source_table": "catalog.schema.table",
+                        "pipelines.keys": "id",
+                        "pipelines.target_table": "t",
+                        "pipelines.scd_type": "2",
+                    },
+                },
+            )
+
+            assert response.status_code == status.HTTP_201_CREATED
+            mock_create.assert_called_once()
+
+    def test_create_pipeline_already_exists(
+        self,
+        client,
+        mock_auth_token,
+        mock_pipeline_state_info,
+    ):
+        """Test creating pipeline when it already exists."""
+        with patch("dbrx_api.routes.routes_pipelines.get_pipeline_by_name_sdk") as mock_get:
+            mock_get.return_value = mock_pipeline_state_info(pipeline_name="existing-pipeline")
+
+            response = client.post(
+                f"{API_BASE}/pipelines/existing-pipeline",
+                json={
+                    "target_catalog_name": "cat",
+                    "target_schema_name": "schema",
+                    "configuration": {
+                        "pipelines.source_table": "c.s.t",
+                        "pipelines.keys": "id",
+                        "pipelines.target_table": "t",
+                        "pipelines.scd_type": "2",
+                    },
+                },
+            )
+
+            assert response.status_code == status.HTTP_409_CONFLICT
+            assert "already exists" in response.json()["detail"].lower()
+
+    def test_create_pipeline_validation_error(
+        self,
+        client,
+        mock_auth_token,
+    ):
+        """Test creating pipeline with invalid body returns 422."""
+        with patch("dbrx_api.routes.routes_pipelines.get_pipeline_by_name_sdk") as mock_get:
+            mock_get.return_value = None
+
+            response = client.post(
+                f"{API_BASE}/pipelines/new-pipeline",
+                json={},
+            )
+
+            assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT

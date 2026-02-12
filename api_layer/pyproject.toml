@@ -56,6 +56,7 @@ test = [
     "httpx",
     "pytest-asyncio",
     "uvicorn",
+    "python-multipart",
 ]
 release = ["build", "twine"]
 static-code-qa = [
@@ -97,6 +98,10 @@ testpaths = ["api_layer/tests"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
+filterwarnings = [
+    "ignore:on_event is deprecated:DeprecationWarning",
+    "ignore:Support for class-based .* config.*:pydantic.PydanticDeprecatedSince20",
+]
 addopts = [
     "--verbose",
     "--cov=api_layer/src/dbrx_api",
