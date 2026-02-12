@@ -7,15 +7,16 @@ from unittest.mock import patch
 
 import pytest
 from fastapi import status
-
 from tests.consts import API_BASE
 
 try:
     import python_multipart  # noqa: F401  # preferred; avoids PendingDeprecationWarning
+
     MULTIPART_AVAILABLE = True
 except ImportError:
     try:
         import multipart  # noqa: F401  # fallback for older python-multipart
+
         MULTIPART_AVAILABLE = True
     except ImportError:
         MULTIPART_AVAILABLE = False
@@ -79,7 +80,9 @@ class TestWorkflowSharepackUploadEndpoint:
         """POST with valid YAML returns 202 Accepted."""
         with (
             patch("dbrx_api.workflow.parsers.parser_factory.parse_sharepack_file") as mock_parse,
-            patch("dbrx_api.workflow.validators.strategy_detector.detect_optimal_strategy", new_callable=AsyncMock) as mock_detect,
+            patch(
+                "dbrx_api.workflow.validators.strategy_detector.detect_optimal_strategy", new_callable=AsyncMock
+            ) as mock_detect,
             patch("dbrx_api.workflow.db.repository_share_pack.SharePackRepository") as mock_repo_class,
         ):
             mock_parse.return_value = MagicMock(
@@ -98,7 +101,9 @@ class TestWorkflowSharepackUploadEndpoint:
                     }
                 ),
             )
-            mock_detect.return_value = MagicMock(strategy_changed=False, get_summary=MagicMock(return_value=""), warnings=[])
+            mock_detect.return_value = MagicMock(
+                strategy_changed=False, get_summary=MagicMock(return_value=""), warnings=[]
+            )
             mock_repo = MagicMock()
             mock_repo.get_by_name = AsyncMock(return_value=None)
             mock_repo.create_from_config = AsyncMock(return_value=None)
@@ -106,7 +111,13 @@ class TestWorkflowSharepackUploadEndpoint:
 
             response = client_with_workflow.post(
                 f"{API_BASE}/workflow/sharepack/upload_and_validate",
-                files={"file": ("pack.yaml", BytesIO(b"metadata:\n  strategy: full\nrecipient: []\nshare: []"), "application/yaml")},
+                files={
+                    "file": (
+                        "pack.yaml",
+                        BytesIO(b"metadata:\n  strategy: full\nrecipient: []\nshare: []"),
+                        "application/yaml",
+                    )
+                },
             )
 
             assert response.status_code == status.HTTP_202_ACCEPTED
@@ -138,9 +149,7 @@ class TestWorkflowSharepackStatusEndpoint:
             mock_repo.get_current = AsyncMock(return_value=None)
             mock_repo_class.return_value = mock_repo
 
-            response = client_with_workflow.get(
-                f"{API_BASE}/workflow/sharepack/00000000-0000-0000-0000-000000000001"
-            )
+            response = client_with_workflow.get(f"{API_BASE}/workflow/sharepack/00000000-0000-0000-0000-000000000001")
 
             assert response.status_code == status.HTTP_404_NOT_FOUND
 
@@ -162,9 +171,7 @@ class TestWorkflowSharepackStatusEndpoint:
             )
             mock_repo_class.return_value = mock_repo
 
-            response = client_with_workflow.get(
-                f"{API_BASE}/workflow/sharepack/00000000-0000-0000-0000-000000000001"
-            )
+            response = client_with_workflow.get(f"{API_BASE}/workflow/sharepack/00000000-0000-0000-0000-000000000001")
 
             assert response.status_code == status.HTTP_200_OK
             data = response.json()

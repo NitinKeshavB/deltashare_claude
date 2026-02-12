@@ -82,6 +82,7 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
         "shares": [],  # List of (share_id, databricks_share_id)
         "pipelines": [],  # List of (pipeline_id, databricks_pipeline_id)
     }
+    current_step = ""
 
     try:
         import json
@@ -97,7 +98,8 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
         logger.info(f"Target workspace: {workspace_url}")
 
         # Validate metadata before proceeding
-        await tracker.update("Step 0/7: Validating metadata and configuration")
+        current_step = "Step 0/7: Validating metadata and configuration"
+        await tracker.update(current_step)
         validate_metadata(config["metadata"])
         validate_sharepack_config(config)
 
@@ -108,11 +110,13 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
         logger.info(f"Update scope: recipients={has_recipients}, shares={has_shares}")
 
         # Step 1: Initialize
-        await tracker.update("Step 1/7: Initializing update")
+        current_step = "Step 1/7: Initializing update"
+        await tracker.update(current_step)
 
         # Step 2: Update Recipients (if present)
         if has_recipients:
-            await tracker.update("Step 2/7: Updating recipients")
+            current_step = "Step 2/7: Updating recipients"
+            await tracker.update(current_step)
             await _update_recipients(
                 workspace_url,
                 config["recipient"],
@@ -128,7 +132,8 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
 
         # Step 3: Update Shares (if present)
         if has_shares:
-            await tracker.update("Step 3/7: Updating shares")
+            current_step = "Step 3/7: Updating shares"
+            await tracker.update(current_step)
             await _update_shares(
                 workspace_url,
                 config["share"],
@@ -143,21 +148,24 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
 
         # Step 4: Update Share Data Objects (if shares present)
         if has_shares:
-            await tracker.update("Step 4/7: Updating share data objects")
+            current_step = "Step 4/7: Updating share data objects"
+            await tracker.update(current_step)
             await _update_share_data_objects(workspace_url, config["share"], updated_resources)
         else:
             await tracker.update("Step 4/7: Skipping data objects (not in config)")
 
         # Step 5: Update Share Permissions (if shares present)
         if has_shares:
-            await tracker.update("Step 5/7: Updating share permissions")
+            current_step = "Step 5/7: Updating share permissions"
+            await tracker.update(current_step)
             await _update_share_permissions(workspace_url, config["share"], updated_resources)
         else:
             await tracker.update("Step 5/7: Skipping permissions (not in config)")
 
         # Step 6: Update Pipelines (if shares present)
         if has_shares:
-            await tracker.update("Step 6/7: Updating pipelines")
+            current_step = "Step 6/7: Updating pipelines"
+            await tracker.update(current_step)
             await _update_pipelines_and_schedules(
                 workspace_url,
                 config["share"],
@@ -187,24 +195,24 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
         )
 
     except Exception as e:
-        await tracker.fail(str(e))
+        await tracker.fail(str(e), current_step or "Provisioning failed")
         logger.error(f"Update failed for {share_pack_id}: {e}", exc_info=True)
         logger.warning(f"Resources updated before failure: {updated_resources}")
 
-        # Rollback: Mark created database records as deleted
-        logger.info("Starting rollback of database records")
+        # Rollback: Mark created database records as deleted (reverse order of creation)
+        logger.info("Starting rollback of database records (pipelines → shares → recipients)")
         try:
-            # Rollback recipients
-            for recipient_id in created_db_records["recipients"]:
+            # Rollback pipelines first (created last)
+            for pipeline_id in created_db_records["pipelines"]:
                 try:
-                    await recipient_repo.soft_delete(
-                        recipient_id,
+                    await pipeline_repo.soft_delete(
+                        pipeline_id,
                         deleted_by="orchestrator",
                         deletion_reason=f"Rollback due to provisioning failure: {str(e)[:200]}",
                     )
-                    logger.info(f"Rolled back recipient {recipient_id}")
+                    logger.info(f"Rolled back pipeline {pipeline_id}")
                 except Exception as rb_error:
-                    logger.error(f"Failed to rollback recipient {recipient_id}: {rb_error}")
+                    logger.error(f"Failed to rollback pipeline {pipeline_id}: {rb_error}")
 
             # Rollback shares
             for share_id in created_db_records["shares"]:
@@ -218,17 +226,17 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                 except Exception as rb_error:
                     logger.error(f"Failed to rollback share {share_id}: {rb_error}")
 
-            # Rollback pipelines
-            for pipeline_id in created_db_records["pipelines"]:
+            # Rollback recipients (created first)
+            for recipient_id in created_db_records["recipients"]:
                 try:
-                    await pipeline_repo.soft_delete(
-                        pipeline_id,
+                    await recipient_repo.soft_delete(
+                        recipient_id,
                         deleted_by="orchestrator",
                         deletion_reason=f"Rollback due to provisioning failure: {str(e)[:200]}",
                     )
-                    logger.info(f"Rolled back pipeline {pipeline_id}")
+                    logger.info(f"Rolled back recipient {recipient_id}")
                 except Exception as rb_error:
-                    logger.error(f"Failed to rollback pipeline {pipeline_id}: {rb_error}")
+                    logger.error(f"Failed to rollback recipient {recipient_id}: {rb_error}")
 
             logger.success("Database rollback completed")
         except Exception as rollback_error:
@@ -738,27 +746,32 @@ async def _create_pipeline(
                 elif isinstance(schedule, str):
                     schedule_type = schedule.upper()
 
-                await pipeline_repo.create_from_config(
-                    pipeline_id=pipeline_id_db,
-                    share_id=share_id,
-                    share_pack_id=share_pack_id,
-                    pipeline_name=pipeline_name,
-                    databricks_pipeline_id=result.pipeline_id,
-                    asset_name=target_asset,
-                    source_table=source_asset,
-                    target_table=target_asset,
-                    scd_type=pipeline_config.get("scd_type", "2"),
-                    key_columns=pipeline_config.get("key_columns", ""),
-                    schedule_type=schedule_type,
-                    cron_expression=cron_expr,
-                    timezone=timezone,
-                    serverless=pipeline_config.get("serverless", False),
-                    tags=pipeline_config.get("tags", {}),
-                    notification_emails=pipeline_config.get("notification", []),
-                    created_by="orchestrator",
-                )
+                try:
+                    await pipeline_repo.create_from_config(
+                        pipeline_id=pipeline_id_db,
+                        share_id=share_id,
+                        share_pack_id=share_pack_id,
+                        pipeline_name=pipeline_name,
+                        databricks_pipeline_id=result.pipeline_id,
+                        asset_name=target_asset,
+                        source_table=source_asset,
+                        target_table=target_asset,
+                        scd_type=pipeline_config.get("scd_type", "2"),
+                        key_columns=pipeline_config.get("key_columns", ""),
+                        schedule_type=schedule_type,
+                        cron_expression=cron_expr,
+                        timezone=timezone,
+                        serverless=pipeline_config.get("serverless", False),
+                        tags=pipeline_config.get("tags", {}),
+                        notification_emails=pipeline_config.get("notification", []),
+                        created_by="orchestrator",
+                    )
+                    logger.debug(f"Tracked pipeline {pipeline_name} in database (id: {pipeline_id_db})")
+                except Exception as db_error:
+                    logger.warning(
+                        f"Failed to track pipeline {pipeline_name} in database (UPDATE strategy - object should exist): {db_error}"
+                    )
                 created_db_records["pipelines"].append(pipeline_id_db)
-                logger.debug(f"Tracked pipeline {pipeline_name} in database (id: {pipeline_id_db})")
         except Exception as db_error:
             logger.warning(
                 f"Failed to track pipeline {pipeline_name} in database (UPDATE strategy - object should exist): {db_error}"
