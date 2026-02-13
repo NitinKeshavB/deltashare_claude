@@ -64,7 +64,7 @@ async def upload_and_validate_sharepack(
             detail=f"Invalid file format: {str(e)}",
         )
 
-    # 2. Smart strategy detection (auto-detect optimal strategy)
+    # 2. Smart strategy detection (skip for DELETE; auto-detect for NEW/UPDATE)
     from dbrx_api.workflow.validators.strategy_detector import detect_optimal_strategy
 
     user_strategy = config.metadata.strategy
@@ -73,32 +73,36 @@ async def upload_and_validate_sharepack(
 
     logger.info(f"User specified strategy: {user_strategy}")
 
-    try:
-        # Get token manager from app state (for auth)
-        token_manager = getattr(request.app.state, "token_manager", None)
+    if user_strategy == "DELETE":
+        # DELETE uses name-only lists; no strategy auto-detection
+        validation_warnings = []
+    else:
+        try:
+            # Get token manager from app state (for auth)
+            token_manager = getattr(request.app.state, "token_manager", None)
 
-        # Detect optimal strategy based on existing resources
-        detection_result = await detect_optimal_strategy(
-            workspace_url=workspace_url,
-            config=config.dict(),
-            user_strategy=user_strategy,
-            token_manager=token_manager,
-        )
+            # Detect optimal strategy based on existing resources
+            detection_result = await detect_optimal_strategy(
+                workspace_url=workspace_url,
+                config=config.dict(),
+                user_strategy=user_strategy,
+                token_manager=token_manager,
+            )
 
-        # Update strategy if auto-corrected
-        if detection_result.strategy_changed:
-            logger.warning(f"Strategy auto-corrected: {user_strategy} → {detection_result.final_strategy}")
-            config.metadata.strategy = detection_result.final_strategy
+            # Update strategy if auto-corrected
+            if detection_result.strategy_changed:
+                logger.warning(f"Strategy auto-corrected: {user_strategy} → {detection_result.final_strategy}")
+                config.metadata.strategy = detection_result.final_strategy
 
-        validation_warnings = detection_result.warnings
+            validation_warnings = detection_result.warnings
 
-        # Log detection summary
-        logger.info(f"Strategy detection: {detection_result.get_summary()}")
+            # Log detection summary
+            logger.info(f"Strategy detection: {detection_result.get_summary()}")
 
-    except Exception as e:
-        # If detection fails, use user's original strategy
-        logger.error(f"Strategy detection failed: {e}", exc_info=True)
-        validation_warnings = [f"Could not auto-detect strategy: {str(e)}. Using '{user_strategy}' as specified."]
+        except Exception as e:
+            # If detection fails, use user's original strategy
+            logger.error(f"Strategy detection failed: {e}", exc_info=True)
+            validation_warnings = [f"Could not auto-detect strategy: {str(e)}. Using '{user_strategy}' as specified."]
 
     # 3. Store in database (with deduplication)
     from dbrx_api.workflow.db.repository_share_pack import SharePackRepository

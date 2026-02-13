@@ -24,10 +24,13 @@ Every mutable table includes:
 | `is_current` | BOOLEAN | `true` for latest version |
 | `is_deleted` | BOOLEAN | Soft-delete flag |
 | `version` | INT | Sequential version number |
-| `created_by` | VARCHAR(255) | Who/what created this version |
+| `created_by` | VARCHAR(255) | **By whom** (who/what created this version) |
 | `change_reason` | VARCHAR(500) | Why this version was created |
+| `request_source` | VARCHAR(50) | **Where from:** `share_pack`, `api`, or `sync` (origin of create/update/delete) |
 
 **Query patterns:** Current state: `WHERE is_current = true AND is_deleted = false`. Point-in-time: `WHERE effective_from <= $ts AND effective_to > $ts`.
+
+**Tracking create/update/delete:** For every version you can see **where** the request came from (`request_source`: `share_pack`, `api`, or `sync`), **by whom** (`created_by`), and **when** (`effective_from`). On soft-delete, the new version row also gets `request_source` so you know whether the delete was triggered by share pack, API, or sync.
 
 ---
 
@@ -41,11 +44,11 @@ Every mutable table includes:
 | **users** | `user_id` | `email`, `display_name`, `job_title`, `department`, `is_active`, `ad_object_id`, `source` (e.g. azure_ad) |
 | **ad_groups** | `group_id` | `group_name`, `ad_object_id`, `members` (JSONB), `source` |
 | **databricks_objects** | `object_id` | `workspace_url`, `full_name`, `object_type` (TABLE/VIEW/SCHEMA/CATALOG/NOTEBOOK/VOLUME), `catalog_name`, `schema_name`, `table_name`, `owner` |
-| **share_packs** | `share_pack_id` | `share_pack_name`, `requested_by`, `strategy` (NEW/UPDATE), `share_pack_status`, `provisioning_status`, `error_message`, `config` (JSONB), `file_format`, `original_filename`, `tenant_id`, `project_id` |
+| **share_packs** | `share_pack_id` | `share_pack_name`, `requested_by`, `strategy` (NEW/UPDATE/DELETE), `share_pack_status`, `provisioning_status`, `error_message`, `config` (JSONB), `file_format`, `original_filename`, `tenant_id`, `project_id` |
 | **requests** | `request_id` | `project_id`, `share_pack_id`, `requested_by`, `approved_by`, `assigned_to`, `service_now_ticket`, `ado_ticket`, `request_description`, `status`, `request_type`, `approver_status`, `assigned_datetime`, `approved_datetime` |
-| **recipients** | `recipient_id` | `share_pack_id`, `recipient_name`, `recipient_contact_email`, `recipient_type` (D2D/D2O), `recipient_databricks_org`, `recipient_databricks_id`, `description`, `client_ip_addresses` (JSONB), `token_expiry_days`, `token_rotation` |
-| **shares** | `share_id` | `share_pack_id`, `share_name`, `databricks_share_id`, `share_assets` (JSONB), `recipients` (JSONB), `ext_catalog_name`, `ext_schema_name`, `prefix_assetname`, `share_tags` (JSONB) |
-| **pipelines** | `pipeline_id` | `share_pack_id`, `share_id`, `pipeline_name`, `databricks_pipeline_id`, `databricks_job_id`, `name_prefix`, `asset_name`, `source_table`, `target_table`, `scd_type`, `key_columns`, `schedule_type`, `cron_expression`, `cron_timezone`, `notification_list` (JSONB), `tags` (JSONB), `serverless` |
+| **recipients** | `recipient_id` | `share_pack_id`, `recipient_name`, `recipient_contact_email`, `recipient_type` (D2D/D2O), `recipient_databricks_org`, `recipient_databricks_id`, `description`, `client_ip_addresses` (JSONB), `token_expiry_days`, `token_rotation`, `request_source` |
+| **shares** | `share_id` | `share_pack_id`, `share_name`, `databricks_share_id`, `share_assets` (JSONB), `recipients` (JSONB), `ext_catalog_name`, `ext_schema_name`, `prefix_assetname`, `share_tags` (JSONB), `request_source` |
+| **pipelines** | `pipeline_id` | `share_pack_id`, `share_id`, `pipeline_name`, `databricks_pipeline_id`, `databricks_job_id`, `name_prefix`, `asset_name`, `source_table`, `target_table`, `scd_type`, `key_columns`, `schedule_type`, `cron_expression`, `cron_timezone`, `notification_list` (JSONB), `tags` (JSONB), `serverless`, `request_source` |
 
 ---
 
@@ -155,7 +158,7 @@ These Pydantic models represent the **canonical share pack** structure parsed fr
 
 | Model | Description |
 |-------|-------------|
-| **SharePackMetadata** | `version`, `last_updated`, `owner`, `contact_email`, `business_line`, `delta_share_region` (AM/EMEA), `configurator`, `approver`, `executive_team`, `approver_status`, `requestor`, `strategy` (NEW/UPDATE), `workspace_url`, `servicenow_ticket`. |
+| **SharePackMetadata** | `version`, `last_updated`, `owner`, `contact_email`, `business_line`, `delta_share_region` (AM/EMEA), `configurator`, `approver`, `executive_team`, `approver_status`, `requestor`, `strategy` (NEW/UPDATE/DELETE), `workspace_url`, `servicenow_ticket`. |
 
 ### 3.3 Recipients
 
@@ -215,3 +218,16 @@ erDiagram
 
 - **Config flow:** YAML/Excel → `SharePackConfig` (metadata + recipient + share) → validated → stored as `share_packs.config` (JSONB) and normalized into `recipients`, `shares`, `pipelines` (and related) during provisioning.
 - **API flow:** REST request → Pydantic schemas in `schemas.py` / `schemas_workflow.py` → routes → Databricks SDK or workflow DB (repositories in `workflow/db/`).
+
+---
+
+## 5. Where records in recipients, shares, pipelines come from
+
+| Table        | Share pack (YAML/Excel) provisioning | Direct API/APIM (REST) create/update |
+|-------------|---------------------------------------|--------------------------------------|
+| **recipients** | Yes — logged via `RecipientRepository.create_from_config` / `upsert_from_config` in `recipient_flow.py` during NEW/UPDATE. | No — create/update recipient APIs only call Databricks SDK; they do **not** insert into `deltashare.recipients`. Delete recipient API does soft-delete in DB when the recipient name exists in the table. |
+| **shares**     | Yes — logged via `ShareRepository.create_from_config` / `upsert_from_config` in `share_flow.py` during NEW/UPDATE. | No — create/update share APIs only call Databricks SDK; they do **not** insert into `deltashare.shares`. |
+| **pipelines**  | Yes — logged via `PipelineRepository.create_from_config` / `upsert_from_config` in `pipeline_flow.py` during NEW/UPDATE. Includes schedule fields (`schedule_type`, `cron_expression`, `cron_timezone`, `databricks_job_id`). | No — create/update pipeline APIs only call Databricks SDK; they do **not** insert into `deltashare.pipelines`. |
+| **Schedules**   | No separate table. Schedule data is stored on **pipelines** (`schedule_type`, `cron_expression`, `cron_timezone`, `databricks_job_id`). So any pipeline row logged from share pack provisioning includes its schedule. | Same — no separate schedule table; schedule is part of pipeline. API-created pipelines are not logged to the DB. |
+
+**Summary:** Only resources created or updated through **share pack templates** (upload YAML/Excel → workflow queue → orchestrator) are written to the workflow data model tables `recipients`, `shares`, and `pipelines`. Resources created or updated via **direct REST APIs** (or APIM in front of them) exist only in Databricks unless they were previously provisioned via a share pack (in which case later updates via API still do not update the DB).

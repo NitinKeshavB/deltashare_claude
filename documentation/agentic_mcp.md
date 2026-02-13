@@ -106,6 +106,75 @@ flowchart LR
 
 ---
 
+## Task breakdown: MCP, agents, and chatbot
+
+The following diagram breaks down responsibilities and tasks for the MCP server, agentic layer (agents), and chatbot.
+
+```mermaid
+flowchart TB
+    subgraph mcp [MCP Server]
+        MCP_Expose["Expose API as tools"]
+        MCP_Tools["Tools: list_shares, get_share, create_recipient, add_recipients_to_share"]
+        MCP_More["get_pipeline, create_pipeline, upload_share_pack, get_share_pack_status, list_schedules"]
+        MCP_Auth["Pass auth and X-Workspace-URL as tool context"]
+        MCP_Adapter["Thin HTTP adapter to FastAPI or OpenAPI-driven tools"]
+    end
+
+    subgraph agents [Agents]
+        A_Strategy["Strategy selection: recommend NEW vs UPDATE with explanation"]
+        A_Authoring["Share pack authoring: generate YAML/Excel from intent"]
+        A_MultiStep["Multi-step provisioning: sequence API calls from goal"]
+        A_Errors["Error recovery: explain 4xx/5xx and suggest next call"]
+        A_Proactive["Proactive checks: workflow health, share pack status, suggest retry"]
+        A_Discovery["Discovery: what shares, who has access, pick right GET"]
+        A_Plan["Optional: dry-run or recommended-actions plan endpoints"]
+    end
+
+    subgraph chatbot [Chatbot]
+        C_Discovery["Discovery: answer what shares exist, what is in share X, who has access"]
+        C_Status["Status: is share pack done, why did it fail"]
+        C_Guided["Guided actions: add recipient to share, create share, confirm before destructive"]
+        C_Errors["Errors: summarize user-pasted 4xx/5xx and suggest next call"]
+        C_SharePack["Share pack help: generate draft from natural language"]
+        C_Schedules["Schedules and pipelines: when does P run, enable daily schedule"]
+    end
+
+    subgraph api [Existing FastAPI API]
+        FastAPI_Label["Health, Catalogs, Recipients, Shares, Pipelines, Schedules, Metrics, Workflow"]
+    end
+
+    MCP_Expose --> MCP_Tools
+    MCP_Tools --> MCP_More
+    MCP_Adapter --> MCP_Expose
+    MCP_Auth --> MCP_Expose
+
+    agents --> MCP_Expose
+    A_Strategy --> A_Authoring
+    A_Authoring --> A_MultiStep
+    A_Errors --> A_Proactive
+    A_Discovery --> A_Plan
+
+    chatbot --> C_Discovery
+    C_Discovery --> C_Status
+    C_Status --> C_Guided
+    C_Guided --> C_SharePack
+    C_SharePack --> C_Schedules
+
+    MCP_Expose --> FastAPI_Label
+    A_MultiStep --> FastAPI_Label
+    C_Guided --> FastAPI_Label
+```
+
+**Legend:**
+
+| Layer | Role | Key tasks |
+|-------|------|-----------|
+| **MCP** | Expose DeltaShare as tools for any MCP client (Cursor, CLI, other agents) | Map API operations to tools; pass auth and workspace URL; single source of truth remains FastAPI. |
+| **Agents** | Goal-oriented behavior using MCP or API | Strategy recommendation, share-pack generation, multi-step flows, error explanation and suggestions, proactive health/share-pack checks, discovery and dry-run plans. |
+| **Chatbot** | Conversational interface for end users | Discovery (what shares, who has access), status (share pack done/failed), guided create/update with confirmation, error explanation, share-pack draft generation, schedule and pipeline questions. |
+
+---
+
 ## Summary
 
 | Question | Answer |

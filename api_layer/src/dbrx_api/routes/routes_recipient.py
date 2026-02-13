@@ -161,7 +161,7 @@ async def delete_recipient_by_name(
     recipient_name: str,
     workspace_url: str = Depends(get_workspace_url),
 ):
-    """Delete a Recipient."""
+    """Delete a Recipient in Databricks and soft-delete in the workflow data model (audit trail)."""
     logger.info(
         "Deleting recipient",
         recipient_name=recipient_name,
@@ -178,6 +178,32 @@ async def delete_recipient_by_name(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Permission denied to delete recipient as user is not the owner: {recipient_name}",
             )
+        # Update data model: soft-delete all recipient records with this name (SCD2 + audit trail)
+        if hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None:
+            try:
+                from dbrx_api.workflow.db.repository_recipient import RecipientRepository
+
+                repo = RecipientRepository(request.app.state.domain_db_pool.pool)
+                records = await repo.list_by_recipient_name(recipient_name)
+                for rec in records:
+                    await repo.soft_delete(
+                        rec["recipient_id"],
+                        deleted_by="api",
+                        deletion_reason="Deleted via API (delete recipient by name)",
+                        request_source="api",
+                    )
+                if records:
+                    logger.info(
+                        "Soft-deleted recipient records in data model",
+                        recipient_name=recipient_name,
+                        count=len(records),
+                    )
+            except Exception as db_err:
+                logger.warning(
+                    "Failed to soft-delete recipient in data model (Databricks delete succeeded)",
+                    recipient_name=recipient_name,
+                    error=str(db_err),
+                )
         logger.info("Recipient deleted successfully", recipient_name=recipient_name, status_code=status.HTTP_200_OK)
         return JSONResponse(
             status_code=status.HTTP_200_OK,
@@ -267,6 +293,29 @@ async def create_recipient_databricks_to_databricks(
     if recipient:
         response.status_code = status.HTTP_201_CREATED
         logger.info("D2D recipient created successfully", recipient_name=recipient_name, owner=recipient.owner)
+        if hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None:
+            try:
+                from dbrx_api.workflow.db.repository_recipient import RecipientRepository
+
+                repo = RecipientRepository(request.app.state.domain_db_pool.pool)
+                databricks_id = getattr(recipient, "id", recipient_name) or recipient_name
+                await repo.create_or_upsert_from_api(
+                    recipient_name=recipient_name,
+                    databricks_recipient_id=str(databricks_id),
+                    recipient_type="D2D",
+                    recipient_contact_email=None,
+                    recipient_databricks_org=recipient_identifier,
+                    ip_access_list=None,
+                    description=description,
+                    created_by="api",
+                )
+                logger.info("Logged D2D recipient to workflow DB", recipient_name=recipient_name)
+            except Exception as db_err:
+                logger.warning(
+                    "Failed to log recipient to workflow DB (Databricks create succeeded)",
+                    recipient_name=recipient_name,
+                    error=str(db_err),
+                )
     return recipient
 
 
@@ -352,6 +401,29 @@ async def create_recipient_databricks_to_opensharing(
     if recipient:
         response.status_code = status.HTTP_201_CREATED
         logger.info("D2O recipient created successfully", recipient_name=recipient_name, owner=recipient.owner)
+        if hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None:
+            try:
+                from dbrx_api.workflow.db.repository_recipient import RecipientRepository
+
+                repo = RecipientRepository(request.app.state.domain_db_pool.pool)
+                databricks_id = getattr(recipient, "id", recipient_name) or recipient_name
+                await repo.create_or_upsert_from_api(
+                    recipient_name=recipient_name,
+                    databricks_recipient_id=str(databricks_id),
+                    recipient_type="D2O",
+                    recipient_contact_email=None,
+                    recipient_databricks_org=None,
+                    ip_access_list=parsed_ip_list,
+                    description=description,
+                    created_by="api",
+                )
+                logger.info("Logged D2O recipient to workflow DB", recipient_name=recipient_name)
+            except Exception as db_err:
+                logger.warning(
+                    "Failed to log recipient to workflow DB (Databricks create succeeded)",
+                    recipient_name=recipient_name,
+                    error=str(db_err),
+                )
     return recipient
 
 
