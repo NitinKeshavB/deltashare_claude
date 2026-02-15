@@ -162,6 +162,7 @@ class BaseRepository:
         entity_id: UUID,
         deleted_by: str,
         deletion_reason: str,
+        request_source: Optional[str] = None,
     ) -> Optional[UUID]:
         """
         Soft delete an entity (sets is_deleted=true via SCD2).
@@ -170,6 +171,7 @@ class BaseRepository:
             entity_id: Business key
             deleted_by: Who/what is deleting this entity
             deletion_reason: Why this entity is being deleted
+            request_source: Origin of delete (share_pack, api, sync)
 
         Returns:
             record_id (UUID) of deleted version, or None if not found
@@ -186,6 +188,7 @@ class BaseRepository:
                     entity_id,
                     deleted_by,
                     deletion_reason,
+                    request_source=request_source,
                 )
 
                 if record_id:

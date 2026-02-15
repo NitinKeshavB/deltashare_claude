@@ -120,9 +120,10 @@ async def start_queue_consumer(queue_client, db_pool):
 
                     # Call orchestrator based on strategy with retry logic
                     from dbrx_api.workflow.orchestrator.provisioning import provision_sharepack_new
+                    from dbrx_api.workflow.orchestrator.provisioning_delete import provision_sharepack_delete
                     from dbrx_api.workflow.orchestrator.provisioning_update import provision_sharepack_update
 
-                    strategy = share_pack["strategy"].upper()
+                    strategy = (share_pack.get("strategy") or "NEW").strip().upper()
                     logger.info(f"Provisioning share pack {share_pack_id} with strategy: {strategy}")
 
                     # Retry logic - retry only once on failure (2 total attempts)
@@ -142,13 +143,18 @@ async def start_queue_consumer(queue_client, db_pool):
                                     pool=db_pool.pool,
                                     share_pack=share_pack,
                                 )
+                            elif strategy == "DELETE":
+                                await provision_sharepack_delete(
+                                    pool=db_pool.pool,
+                                    share_pack=share_pack,
+                                )
                             else:
                                 logger.error(f"Unknown strategy '{strategy}' for {share_pack_id}")
                                 await repo.update_status(
                                     UUID(share_pack_id),
                                     "FAILED",
                                     f"Unknown strategy: {strategy}",
-                                    f"Strategy must be NEW or UPDATE, got: {strategy}",
+                                    f"Strategy must be NEW, UPDATE, or DELETE, got: {strategy}",
                                     "orchestrator",
                                 )
                                 break

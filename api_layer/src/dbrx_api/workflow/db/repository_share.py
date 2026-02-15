@@ -4,10 +4,13 @@ Share Repository
 Repository for Delta Share CRUD operations with SCD Type 2 tracking.
 """
 
+import json
 from typing import Any
 from typing import Dict
 from typing import List
+from typing import Optional
 from uuid import UUID
+from uuid import uuid4
 
 import asyncpg
 from dbrx_api.workflow.db.repository_base import BaseRepository
@@ -32,20 +35,96 @@ class ShareRepository(BaseRepository):
         created_by: str = "orchestrator",
     ) -> UUID:
         """Create a new share from provisioning."""
-        import json
-
         fields = {
             "share_pack_id": share_pack_id,
             "share_name": share_name,
             "databricks_share_id": databricks_share_id,
-            "description": description,
-            "storage_root": storage_root,
             "share_assets": json.dumps(share_assets or []),
-            "recipients_attached": json.dumps(recipients_attached or []),
+            "recipients": json.dumps(recipients_attached or []),
             "is_deleted": False,
+            "request_source": "share_pack",
         }
-
         return await self.create_or_update(share_id, fields, created_by, "Provisioned from share pack")
+
+    async def upsert_from_config(
+        self,
+        share_pack_id: UUID,
+        share_name: str,
+        databricks_share_id: str,
+        share_assets: List[str],
+        recipients_attached: List[str],
+        created_by: str = "orchestrator",
+        share_id: Optional[UUID] = None,
+    ) -> UUID:
+        """
+        Create or update a share in the data model (SCD2 + audit trail).
+
+        If share_id is provided, use it. Otherwise look up by share_pack_id and
+        share_name; if found update that row, else create a new one.
+        Logs CREATED or UPDATED via BaseRepository.create_or_update (audit trail).
+        """
+        if share_id is None:
+            existing_list = await self.list_by_share_pack(share_pack_id)
+            match = next((r for r in existing_list if r.get("share_name") == share_name), None)
+            share_id = match["share_id"] if match else uuid4()
+            is_update = match is not None
+        else:
+            is_update = await self.exists(share_id)
+        change_reason = "Updated from share pack provisioning" if is_update else "Provisioned from share pack"
+        fields = {
+            "share_pack_id": share_pack_id,
+            "share_name": share_name,
+            "databricks_share_id": databricks_share_id,
+            "share_assets": json.dumps(share_assets or []),
+            "recipients": json.dumps(recipients_attached or []),
+            "is_deleted": False,
+            "request_source": "share_pack",
+        }
+        return await self.create_or_update(share_id, fields, created_by, change_reason)
+
+    async def list_by_share_name(
+        self,
+        share_name: str,
+    ) -> List[Dict[str, Any]]:
+        """Get all current share records with this name (any share_pack_id or NULL)."""
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT * FROM deltashare.shares
+                WHERE share_name = $1 AND is_current = true AND is_deleted = false
+                ORDER BY share_pack_id NULLS LAST
+                """,
+                share_name,
+            )
+            return [dict(row) for row in rows]
+
+    async def create_or_upsert_from_api(
+        self,
+        share_name: str,
+        databricks_share_id: str,
+        created_by: str = "api",
+    ) -> UUID:
+        """
+        Create or update a share record from direct API/APIM (share_pack_id=NULL, request_source=api).
+        """
+        existing_list = await self.list_by_share_name(share_name)
+        if existing_list:
+            share_id = existing_list[0]["share_id"]
+            change_reason = "Updated via API"
+        else:
+            share_id = uuid4()
+            change_reason = "Created via API"
+
+        fields = {
+            "share_pack_id": None,
+            "share_name": share_name,
+            "databricks_share_id": databricks_share_id,
+            "share_assets": json.dumps([]),
+            "recipients": json.dumps([]),
+            "is_deleted": False,
+            "request_source": "api",
+        }
+        return await self.create_or_update(share_id, fields, created_by, change_reason)
 
     async def list_by_share_pack(
         self,

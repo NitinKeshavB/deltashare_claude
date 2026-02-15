@@ -58,6 +58,37 @@ async def run_migrations(pool: asyncpg.Pool) -> None:
             logger.error(f"❌ Migration failed: {e}")
             raise
 
+        # Incremental: add request_source to SCD2 tables (existing DBs)
+        for table in ("share_packs", "recipients", "shares", "pipelines"):
+            try:
+                await conn.execute(
+                    f"""
+                    ALTER TABLE deltashare.{table}
+                    ADD COLUMN IF NOT EXISTS request_source VARCHAR(50) DEFAULT NULL
+                    """
+                )
+                logger.debug(f"Ensured request_source on deltashare.{table}")
+            except Exception as col_err:
+                logger.warning(f"Column request_source on {table} (may already exist): {col_err}")
+
+        # Allow NULL share_pack_id / share_id for API-created rows
+        for table, col in (
+            ("recipients", "share_pack_id"),
+            ("shares", "share_pack_id"),
+            ("pipelines", "share_pack_id"),
+            ("pipelines", "share_id"),
+        ):
+            try:
+                await conn.execute(
+                    f"""
+                    ALTER TABLE deltashare.{table}
+                    ALTER COLUMN {col} DROP NOT NULL
+                    """
+                )
+                logger.debug(f"Allowed NULL {col} on deltashare.{table}")
+            except Exception as alt_err:
+                logger.warning(f"ALTER {table}.{col} (may already be nullable): {alt_err}")
+
 
 async def verify_schema(pool: asyncpg.Pool) -> dict:
     """Verify that all required tables exist.

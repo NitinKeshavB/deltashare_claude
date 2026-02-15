@@ -298,6 +298,29 @@ async def create_pipeline(
 
     response.status_code = status.HTTP_201_CREATED
     logger.info("Pipeline created successfully", pipeline_name=pipeline_name, pipeline_id=pipeline.pipeline_id)
+    if hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None:
+        try:
+            from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
+
+            repo = PipelineRepository(request.app.state.domain_db_pool.pool)
+            config = create_request.configuration.model_dump(by_alias=True)
+            source_table = config.get("pipelines.source_table", pipeline_name) or pipeline_name
+            target_table = config.get("pipelines.target_table", pipeline_name) or pipeline_name
+            await repo.create_or_upsert_from_api(
+                pipeline_name=pipeline_name,
+                databricks_pipeline_id=pipeline.pipeline_id,
+                asset_name=pipeline_name,
+                source_table=source_table,
+                target_table=target_table,
+                created_by="api",
+            )
+            logger.info("Logged pipeline to workflow DB", pipeline_name=pipeline_name)
+        except Exception as db_err:
+            logger.warning(
+                "Failed to log pipeline to workflow DB (Databricks create succeeded)",
+                pipeline_name=pipeline_name,
+                error=str(db_err),
+            )
     return pipeline
 
 

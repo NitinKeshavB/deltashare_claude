@@ -298,6 +298,24 @@ async def create_share(
 
     response.status_code = status.HTTP_201_CREATED
     logger.info("Share created successfully", share_name=share_name, owner=share_resp.owner)
+    if hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None:
+        try:
+            from dbrx_api.workflow.db.repository_share import ShareRepository
+
+            repo = ShareRepository(request.app.state.domain_db_pool.pool)
+            databricks_share_id = getattr(share_resp, "id", share_resp.name) or share_name
+            await repo.create_or_upsert_from_api(
+                share_name=share_name,
+                databricks_share_id=str(databricks_share_id),
+                created_by="api",
+            )
+            logger.info("Logged share to workflow DB", share_name=share_name)
+        except Exception as db_err:
+            logger.warning(
+                "Failed to log share to workflow DB (Databricks create succeeded)",
+                share_name=share_name,
+                error=str(db_err),
+            )
     return share_resp
 
 

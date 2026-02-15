@@ -794,7 +794,7 @@ The workflow system enables bulk provisioning via YAML or Excel files:
 metadata:
   version: "1.0"
   workspace_url: "https://adb-xxx.azuredatabricks.net"
-  strategy: "NEW"  # or UPDATE
+  strategy: "NEW"  # NEW, UPDATE, or DELETE
   business_line: "Data Engineering"
   delta_share_region: "AM"  # AM or EMEA
   contact_email: "team@example.com"
@@ -845,6 +845,7 @@ pipeline:
 |----------|-------------|
 | NEW | Create all resources from scratch |
 | UPDATE | Update existing resources, create missing ones |
+| DELETE | Name-only: list of recipients and shares. Unschedule (delete schedule) pipelines for each share; if pipelines are explicitly listed, unschedule and delete those pipelines. Then delete shares and recipients. |
 
 ---
 

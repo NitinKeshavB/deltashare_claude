@@ -13,6 +13,7 @@ except ImportError:
 from dbrx_api.dbrx_auth.token_gen import get_auth_token
 from dbrx_api.monitoring.logger import logger
 
+
 def create_catalog(
     workspace_url: str,
     catalog_name: str,

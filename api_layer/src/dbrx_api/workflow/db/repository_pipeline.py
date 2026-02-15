@@ -4,10 +4,13 @@ Pipeline Repository
 Repository for Databricks pipeline CRUD operations with SCD Type 2 tracking.
 """
 
+import json
 from typing import Any
 from typing import Dict
 from typing import List
+from typing import Optional
 from uuid import UUID
+from uuid import uuid4
 
 import asyncpg
 from dbrx_api.workflow.db.repository_base import BaseRepository
@@ -40,8 +43,6 @@ class PipelineRepository(BaseRepository):
         created_by: str = "orchestrator",
     ) -> UUID:
         """Create a new pipeline from provisioning."""
-        import json
-
         fields = {
             "share_id": share_id,
             "share_pack_id": share_pack_id,
@@ -59,9 +60,174 @@ class PipelineRepository(BaseRepository):
             "tags": json.dumps(tags or {}),
             "notification_emails": json.dumps(notification_emails or []),
             "is_deleted": False,
+            "request_source": "share_pack",
         }
 
         return await self.create_or_update(pipeline_id, fields, created_by, "Provisioned from share pack")
+
+    async def upsert_from_config(
+        self,
+        share_id: UUID,
+        share_pack_id: UUID,
+        pipeline_name: str,
+        databricks_pipeline_id: str,
+        asset_name: str,
+        source_table: str,
+        target_table: str,
+        scd_type: str = "2",
+        key_columns: str = "",
+        schedule_type: str = "CRON",
+        cron_expression: str = "",
+        timezone: str = "UTC",
+        serverless: bool = False,
+        tags: Optional[Dict[str, str]] = None,
+        notification_emails: Optional[List[str]] = None,
+        created_by: str = "orchestrator",
+        pipeline_id: Optional[UUID] = None,
+    ) -> UUID:
+        """Create or update a pipeline in the data model (SCD2 + audit trail)."""
+        if pipeline_id is None:
+            existing_list = await self.list_by_share_pack(share_pack_id)
+            match = next(
+                (r for r in existing_list if r.get("pipeline_name") == pipeline_name),
+                None,
+            )
+            pipeline_id = match["pipeline_id"] if match else uuid4()
+            is_update = match is not None
+        else:
+            is_update = await self.exists(pipeline_id)
+        change_reason = "Updated from share pack provisioning" if is_update else "Provisioned from share pack"
+        fields = {
+            "share_id": share_id,
+            "share_pack_id": share_pack_id,
+            "pipeline_name": pipeline_name,
+            "databricks_pipeline_id": databricks_pipeline_id,
+            "asset_name": asset_name,
+            "source_table": source_table,
+            "target_table": target_table,
+            "scd_type": scd_type,
+            "key_columns": key_columns,
+            "schedule_type": schedule_type,
+            "cron_expression": cron_expression,
+            "timezone": timezone,
+            "serverless": serverless,
+            "tags": json.dumps(tags or {}),
+            "notification_emails": json.dumps(notification_emails or []),
+            "is_deleted": False,
+            "request_source": "share_pack",
+        }
+        return await self.create_or_update(pipeline_id, fields, created_by, change_reason)
+
+    async def list_by_pipeline_name(
+        self,
+        pipeline_name: str,
+    ) -> List[Dict[str, Any]]:
+        """Get all current pipeline records with this pipeline_name (any share_pack_id or NULL)."""
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT * FROM deltashare.pipelines
+                WHERE pipeline_name = $1 AND is_current = true AND is_deleted = false
+                ORDER BY share_pack_id NULLS LAST
+                """,
+                pipeline_name,
+            )
+            return [dict(row) for row in rows]
+
+    async def create_or_upsert_from_api(
+        self,
+        pipeline_name: str,
+        databricks_pipeline_id: str,
+        asset_name: str = "",
+        source_table: str = "",
+        target_table: str = "",
+        schedule_type: str = "CRON",
+        cron_expression: str = "",
+        timezone: str = "UTC",
+        serverless: bool = False,
+        created_by: str = "api",
+    ) -> UUID:
+        """
+        Create or update a pipeline record from direct API/APIM (share_pack_id=NULL, share_id=NULL, request_source=api).
+        """
+        existing_list = await self.list_by_pipeline_name(pipeline_name)
+        if existing_list:
+            pipeline_id = existing_list[0]["pipeline_id"]
+            change_reason = "Updated via API"
+        else:
+            pipeline_id = uuid4()
+            change_reason = "Created via API"
+
+        asset = asset_name or pipeline_name
+        source = source_table or pipeline_name
+        target = target_table or pipeline_name
+
+        fields = {
+            "share_pack_id": None,
+            "share_id": None,
+            "pipeline_name": pipeline_name,
+            "databricks_pipeline_id": databricks_pipeline_id,
+            "asset_name": asset,
+            "source_table": source,
+            "target_table": target,
+            "scd_type": "2",
+            "key_columns": "",
+            "schedule_type": schedule_type,
+            "cron_expression": cron_expression,
+            "timezone": timezone,
+            "serverless": serverless,
+            "tags": json.dumps({}),
+            "notification_emails": json.dumps([]),
+            "is_deleted": False,
+            "request_source": "api",
+        }
+        return await self.create_or_update(pipeline_id, fields, created_by, change_reason)
+
+    async def update_schedule_from_api(
+        self,
+        pipeline_name: str,
+        databricks_job_id: str,
+        cron_expression: Optional[str] = None,
+        timezone_str: Optional[str] = None,
+        created_by: str = "api",
+    ) -> None:
+        """
+        Update schedule fields on an API-created pipeline (share_pack_id IS NULL, request_source=api).
+        No-op if no such pipeline exists. Used after schedule create/update via direct API.
+        """
+        existing_list = await self.list_by_pipeline_name(pipeline_name)
+        api_rows = [r for r in existing_list if r.get("request_source") == "api"]
+        if not api_rows:
+            return
+        pipeline_id = api_rows[0][self.entity_id_col]
+        current = await self.get_current(pipeline_id)
+        if not current:
+            return
+        scd2_columns = {
+            "record_id",
+            "effective_from",
+            "effective_to",
+            "is_current",
+            "version",
+            "created_by",
+            "change_reason",
+            self.entity_id_col,
+        }
+        fields = {k: v for k, v in current.items() if k not in scd2_columns}
+        fields["databricks_job_id"] = databricks_job_id
+        if cron_expression is not None:
+            fields["cron_expression"] = cron_expression
+        if timezone_str is not None:
+            if "cron_timezone" in fields:
+                fields["cron_timezone"] = timezone_str
+            if "timezone" in fields:
+                fields["timezone"] = timezone_str
+        await self.create_or_update(
+            pipeline_id,
+            fields,
+            created_by,
+            "Schedule updated via API",
+        )
 
     async def list_by_share_pack(
         self,
