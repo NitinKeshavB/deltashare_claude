@@ -55,10 +55,10 @@ class PipelineRepository(BaseRepository):
             "key_columns": key_columns,
             "schedule_type": schedule_type,
             "cron_expression": cron_expression,
-            "timezone": timezone,
+            "cron_timezone": timezone,
             "serverless": serverless,
             "tags": json.dumps(tags or {}),
-            "notification_emails": json.dumps(notification_emails or []),
+            "notification_list": json.dumps(notification_emails or []),
             "is_deleted": False,
             "request_source": "share_pack",
         }
@@ -109,10 +109,10 @@ class PipelineRepository(BaseRepository):
             "key_columns": key_columns,
             "schedule_type": schedule_type,
             "cron_expression": cron_expression,
-            "timezone": timezone,
+            "cron_timezone": timezone,
             "serverless": serverless,
             "tags": json.dumps(tags or {}),
-            "notification_emails": json.dumps(notification_emails or []),
+            "notification_list": json.dumps(notification_emails or []),
             "is_deleted": False,
             "request_source": "share_pack",
         }
@@ -174,10 +174,10 @@ class PipelineRepository(BaseRepository):
             "key_columns": "",
             "schedule_type": schedule_type,
             "cron_expression": cron_expression,
-            "timezone": timezone,
+            "cron_timezone": timezone,
             "serverless": serverless,
             "tags": json.dumps({}),
-            "notification_emails": json.dumps([]),
+            "notification_list": json.dumps([]),
             "is_deleted": False,
             "request_source": "api",
         }
@@ -218,10 +218,8 @@ class PipelineRepository(BaseRepository):
         if cron_expression is not None:
             fields["cron_expression"] = cron_expression
         if timezone_str is not None:
-            if "cron_timezone" in fields:
-                fields["cron_timezone"] = timezone_str
-            if "timezone" in fields:
-                fields["timezone"] = timezone_str
+            fields.pop("timezone", None)
+            fields["cron_timezone"] = timezone_str
         await self.create_or_update(
             pipeline_id,
             fields,
