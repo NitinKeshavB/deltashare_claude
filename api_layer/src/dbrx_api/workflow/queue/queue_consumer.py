@@ -94,19 +94,15 @@ async def start_queue_consumer(queue_client, db_pool):
     while True:
         try:
             poll_count += 1
-            # #region agent log
             if poll_count == 1 or poll_count % 12 == 0:
                 logger.warning(f"[QC-HEARTBEAT] Consumer alive, poll_count={poll_count}")
-            # #endregion
 
             # Poll for messages
             messages = queue_client.receive_messages(max_messages=1, visibility_timeout=600)  # 10 minutes to process
 
-            # #region agent log
             msg_count = len(messages) if messages else 0
             if msg_count > 0:
                 logger.warning(f"[QC-RECV] Received {msg_count} message(s) at poll {poll_count}")
-            # #endregion
 
             for msg in messages:
                 try:
@@ -213,9 +209,7 @@ async def start_queue_consumer(queue_client, db_pool):
                     # Don't delete - let it retry after visibility timeout
 
         except asyncio.CancelledError:
-            # #region agent log
             logger.warning("[QC-CANCEL] Consumer task was CANCELLED - exiting")
-            # #endregion
             raise
         except Exception as e:
             logger.error(f"Queue consumer error: {e}", exc_info=True)
@@ -224,7 +218,5 @@ async def start_queue_consumer(queue_client, db_pool):
             # Sleep between polls
             await asyncio.sleep(5)
         except asyncio.CancelledError:
-            # #region agent log
             logger.warning("[QC-CANCEL] Consumer cancelled during sleep - exiting")
-            # #endregion
             raise
