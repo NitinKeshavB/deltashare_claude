@@ -268,7 +268,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
                     from dbrx_api.workflow.queue.queue_consumer import start_queue_consumer
 
-                    asyncio.create_task(start_queue_consumer(app.state.queue_client, app.state.domain_db_pool))
+                    app.state.queue_consumer_task = asyncio.create_task(
+                        start_queue_consumer(app.state.queue_client, app.state.domain_db_pool)
+                    )
                     logger.success("Share pack queue consumer started")
 
         @app.on_event("shutdown")

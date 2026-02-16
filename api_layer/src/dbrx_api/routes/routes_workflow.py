@@ -319,8 +319,9 @@ async def workflow_health(
 
     # Check queue
     queue_healthy = False
+    queue_message_count = 0
     try:
-        queue_client.get_queue_length()
+        queue_message_count = queue_client.get_queue_length()
         queue_healthy = True
     except Exception as e:
         logger.error(f"Queue health check failed: {e}")
@@ -341,12 +342,17 @@ async def workflow_health(
                 "DatabaseConnected": db_healthy,
                 "QueueConnected": queue_healthy,
                 "TablesCount": tables_count,
+                "QueueMessageCount": queue_message_count,
             },
         )
 
-    return WorkflowHealthResponse(
-        Message="Workflow system healthy",
-        DatabaseConnected=db_healthy,
-        QueueConnected=queue_healthy,
-        TablesCount=tables_count,
+    return JSONResponse(
+        status_code=200,
+        content={
+            "Message": "Workflow system healthy",
+            "DatabaseConnected": db_healthy,
+            "QueueConnected": queue_healthy,
+            "TablesCount": tables_count,
+            "QueueMessageCount": queue_message_count,
+        },
     )
