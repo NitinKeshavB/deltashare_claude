@@ -287,7 +287,7 @@ class BaseRepository:
             # #region agent log
             logger.error(
                 f"[DBG-H2] AUDIT TRAIL FAILED: table={self.table}, entity_id={entity_id}, "
-                f"error_type={type(e).__name__}, error={e} — THIS MAY ABORT THE TRANSACTION"
+                f"error_type={type(e).__name__}, error={e} - THIS MAY ABORT THE TRANSACTION"
             )
             # #endregion
 
