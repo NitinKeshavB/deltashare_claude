@@ -18,8 +18,8 @@ on:
 jobs:
   call_udp_data:
     name: Call Data workflow
-    uses: JLLT-Apps/JLLT-EDP-DATAResource/.github/workflows/edp_data_deploy.yml@feature/selva
+    uses: JLLT-Apps/JLLT-EDP-DATAResource/.github/workflows/edp_data_deploy.yml@develop
     secrets: inherit
     with:
       app_name: dltshr
-      dataResource_ref: feature/selva
+      dataResource_ref: develop
