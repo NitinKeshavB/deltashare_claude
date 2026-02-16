@@ -189,7 +189,7 @@ def _apply_recipient_updates(
         if isinstance(result, str) and "error" in result.lower():
             raise RuntimeError(f"Failed to set token expiry for {recipient_name}: {result}")
 
-    # D2O: IPs — add only when not present in Databricks; remove only when recipient_ips_to_remove is explicitly set
+    # D2O: IPs - add only when not present in Databricks; remove only when recipient_ips_to_remove is explicitly set
     current_ips = set()
     if existing.ip_access_list and getattr(existing.ip_access_list, "allowed_ip_addresses", None):
         current_ips = set(existing.ip_access_list.allowed_ip_addresses)
@@ -274,29 +274,12 @@ async def ensure_recipients(
 
                 if all_match:
                     logger.info(f"Recipient parameters for '{recipient_name}' are already matching; no update needed")
-                    # #region agent log
-                    logger.warning(f"[DBG-H1] RECIPIENT SKIP: '{recipient_name}' all_match=True, skipping DB write")
-                    import json as _jd
-                    import time as _td
-
-                    try:
-                        with open("/home/nitinkeshav/jllt-projects/JLLT-EDP-DeltaShare/.cursor/debug.log", "a") as _f:
-                            _f.write(
-                                _jd.dumps(
-                                    {
-                                        "hypothesisId": "H1",
-                                        "location": "recipient_flow:all_match_skip",
-                                        "message": "Recipient skipped - already matching",
-                                        "data": {"recipient_name": recipient_name, "recipient_type": recipient_type},
-                                        "timestamp": int(_td.time() * 1000),
-                                    }
-                                )
-                                + "\n"
-                            )
-                    except Exception:
-                        pass
-                    # #endregion
-                    # Ensure recipient is in DB even if Databricks state matches
+                    # Ensure recipient is recorded in DB even if Databricks state matches
+                    current_ips_list = (
+                        list(existing.ip_access_list.allowed_ip_addresses)
+                        if existing.ip_access_list and getattr(existing.ip_access_list, "allowed_ip_addresses", None)
+                        else []
+                    )
                     try:
                         await recipient_repo.upsert_from_config(
                             share_pack_id=share_pack_id,
@@ -307,24 +290,15 @@ async def ensure_recipients(
                             recipient_databricks_org=recip_config.get("recipient_databricks_org")
                             if recipient_type == "D2D"
                             else None,
-                            ip_access_list=list(
-                                set(
-                                    existing.ip_access_list.allowed_ip_addresses
-                                    if existing.ip_access_list
-                                    and getattr(existing.ip_access_list, "allowed_ip_addresses", None)
-                                    else []
-                                )
-                            )
-                            if recipient_type == "D2O"
-                            else [],
+                            ip_access_list=current_ips_list if recipient_type == "D2O" else [],
                             token_expiry_days=recip_config.get("token_expiry", 0),
                             token_rotation_enabled=recip_config.get("token_rotation", False),
                             created_by="orchestrator",
                             recipient_id=None,
                         )
-                        logger.info(f"[DBG-H1] Ensured recipient '{recipient_name}' in DB (already matching)")
+                        logger.info(f"Ensured recipient '{recipient_name}' in DB (already matching)")
                     except Exception as db_err:
-                        logger.warning(f"[DBG-H1] Failed to ensure matching recipient in DB: {db_err}")
+                        logger.warning(f"Failed to ensure matching recipient '{recipient_name}' in DB: {db_err}")
                     created_resources["recipients"].append(f"{recipient_name} (already matching)")
                     continue
 
@@ -353,11 +327,6 @@ async def ensure_recipients(
                     _effective_ips_after_changes(recip_config, current_ips) if recipient_type == "D2O" else []
                 )
                 try:
-                    # #region agent log
-                    logger.warning(
-                        f"[DBG-H2] RECIPIENT UPDATE DB WRITE: '{recipient_name}' attempting upsert_from_config"
-                    )
-                    # #endregion
                     await recipient_repo.upsert_from_config(
                         share_pack_id=share_pack_id,
                         recipient_name=recipient_name,
@@ -373,36 +342,8 @@ async def ensure_recipients(
                         created_by="orchestrator",
                         recipient_id=None,
                     )
-                    # #region agent log
-                    logger.warning(f"[DBG-H2] RECIPIENT UPDATE DB WRITE SUCCESS: '{recipient_name}'")
-                    # #endregion
                 except Exception as db_error:
-                    # #region agent log
-                    logger.warning(f"[DBG-H2] RECIPIENT UPDATE DB WRITE FAILED: '{recipient_name}' error={db_error}")
-                    import json as _jd
-                    import time as _td
-
-                    try:
-                        with open("/home/nitinkeshav/jllt-projects/JLLT-EDP-DeltaShare/.cursor/debug.log", "a") as _f:
-                            _f.write(
-                                _jd.dumps(
-                                    {
-                                        "hypothesisId": "H2",
-                                        "location": "recipient_flow:upsert_catch",
-                                        "message": "Recipient upsert FAILED",
-                                        "data": {
-                                            "recipient_name": recipient_name,
-                                            "error": str(db_error),
-                                            "error_type": type(db_error).__name__,
-                                        },
-                                        "timestamp": int(_td.time() * 1000),
-                                    }
-                                )
-                                + "\n"
-                            )
-                    except Exception:
-                        pass
-                    # #endregion
+                    logger.warning(f"Failed to log recipient update in database: {db_error}")
                 continue
 
             # Recipient does not exist: create
@@ -474,9 +415,6 @@ async def ensure_recipients(
             # Track in DB for rollback
             recipient_id = uuid4()
             try:
-                # #region agent log
-                logger.warning(f"[DBG-H3] RECIPIENT CREATE DB WRITE: '{recipient_name}' attempting create_from_config")
-                # #endregion
                 await recipient_repo.create_from_config(
                     recipient_id=recipient_id,
                     share_pack_id=share_pack_id,
@@ -490,39 +428,8 @@ async def ensure_recipients(
                     ip_access_list=recip_config.get("recipient_ips") or recip_config.get("recipient_ips_to_add") or [],
                     created_by="orchestrator",
                 )
-                # #region agent log
-                logger.warning(f"[DBG-H3] RECIPIENT CREATE DB WRITE SUCCESS: '{recipient_name}'")
-                # #endregion
             except Exception as db_error:
-                # #region agent log
-                logger.warning(
-                    f"[DBG-H3] RECIPIENT CREATE DB WRITE FAILED: '{recipient_name}' "
-                    f"error_type={type(db_error).__name__} error={db_error}"
-                )
-                import json as _jd
-                import time as _td
-
-                try:
-                    with open("/home/nitinkeshav/jllt-projects/JLLT-EDP-DeltaShare/.cursor/debug.log", "a") as _f:
-                        _f.write(
-                            _jd.dumps(
-                                {
-                                    "hypothesisId": "H3",
-                                    "location": "recipient_flow:create_catch",
-                                    "message": "Recipient create FAILED",
-                                    "data": {
-                                        "recipient_name": recipient_name,
-                                        "error": str(db_error),
-                                        "error_type": type(db_error).__name__,
-                                    },
-                                    "timestamp": int(_td.time() * 1000),
-                                }
-                            )
-                            + "\n"
-                        )
-                except Exception:
-                    pass
-                # #endregion
+                logger.warning(f"Failed to track recipient {recipient_name} in database: {db_error}")
             created_db_records["recipients"].append(recipient_id)
 
     except Exception as e:
