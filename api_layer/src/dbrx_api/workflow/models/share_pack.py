@@ -40,6 +40,9 @@ class SharePackMetadata(BaseModel):
     )
     workspace_url: str  # Databricks workspace URL for provisioning (required)
     servicenow_ticket: str = Field(alias="servicenow")  # ServiceNow ticket number or link (required)
+    project_name: Optional[str] = None  # Project name (used for tenant/project resolution and stable name)
+    description: Optional[str] = None  # Share pack description
+    client: Optional[str] = None  # Client name (e.g. customer identifier)
 
     class Config:
         populate_by_name = True  # Allow both 'servicenow_ticket' and 'servicenow'
@@ -80,6 +83,21 @@ class SharePackMetadata(BaseModel):
         if v_lower not in ("approved", "declined", "request_more_info", "pending"):
             raise ValueError("approver_status must be approved, declined, request_more_info, or pending")
         return v_lower
+
+    @field_validator("project_name", "description", "client")
+    @classmethod
+    def validate_optional_string_fields(cls, v: Optional[str], info) -> Optional[str]:
+        """Strip and validate length for optional metadata fields; empty string becomes None."""
+        if v is None:
+            return None
+        s = str(v).strip()
+        if not s:
+            return None
+        field_name = info.field_name
+        max_len = {"project_name": 255, "description": 2000, "client": 255}.get(field_name, 500)
+        if len(s) > max_len:
+            raise ValueError(f"{field_name} must be at most {max_len} characters (got {len(s)})")
+        return s
 
     @field_validator("requestor", "contact_email", "configurator", "approver", "executive_team")
     @classmethod

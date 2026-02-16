@@ -10,6 +10,7 @@ from typing import Any
 from typing import Dict
 from typing import List
 from typing import Optional
+from typing import Tuple
 from uuid import UUID
 from uuid import uuid4
 
@@ -25,13 +26,34 @@ from dbrx_api.dltshr.recipient import update_recipient_expiration_time
 from loguru import logger
 
 
-def _desired_ips_from_config(recip_config: Dict[str, Any], current_ips: set) -> set:
-    """Compute desired IP set from config (declarative or explicit add/remove)."""
-    if recip_config.get("recipient_ips") is not None:
-        return set(recip_config["recipient_ips"])
+def _ips_add_and_remove_from_config(
+    recip_config: Dict[str, Any],
+    current_ips: set,
+) -> Tuple[set, set]:
+    """
+    Compute which IPs to add and which to remove. Idempotent and explicit:
+    - Add: only IPs from recipient_ips_to_add that are not already in Databricks (current_ips).
+    - Remove: only when recipient_ips_to_remove is explicitly set (non-empty); only revoke IPs
+      that are both in that list and currently present in Databricks.
+    We never remove IPs based on a "full list" (recipient_ips); only recipient_ips_to_remove.
+    """
     add_list = recip_config.get("recipient_ips_to_add") or []
     remove_list = recip_config.get("recipient_ips_to_remove") or []
-    return (current_ips | set(add_list)) - set(remove_list)
+    ips_to_add = set(add_list) - current_ips
+    if remove_list and len(remove_list) > 0:
+        ips_to_remove = set(remove_list) & current_ips
+    else:
+        ips_to_remove = set()
+    return ips_to_add, ips_to_remove
+
+
+def _effective_ips_after_changes(
+    recip_config: Dict[str, Any],
+    current_ips: set,
+) -> set:
+    """Effective IP set after applying add/remove (for DB logging)."""
+    ips_to_add, ips_to_remove = _ips_add_and_remove_from_config(recip_config, current_ips)
+    return (current_ips | ips_to_add) - ips_to_remove
 
 
 def _previous_state_d2d(existing: Any) -> Dict[str, Any]:
@@ -167,14 +189,11 @@ def _apply_recipient_updates(
         if isinstance(result, str) and "error" in result.lower():
             raise RuntimeError(f"Failed to set token expiry for {recipient_name}: {result}")
 
-    # D2O: IPs (declarative or explicit add/remove)
+    # D2O: IPs — add only when not present in Databricks; remove only when recipient_ips_to_remove is explicitly set
     current_ips = set()
     if existing.ip_access_list and getattr(existing.ip_access_list, "allowed_ip_addresses", None):
         current_ips = set(existing.ip_access_list.allowed_ip_addresses)
-    desired_ips = _desired_ips_from_config(recip_config, current_ips)
-
-    ips_to_add = desired_ips - current_ips
-    ips_to_remove = current_ips - desired_ips
+    ips_to_add, ips_to_remove = _ips_add_and_remove_from_config(recip_config, current_ips)
 
     if ips_to_add:
         result = add_recipient_ip(
@@ -244,8 +263,8 @@ async def ensure_recipients(
                     current_ips = set()
                     if existing.ip_access_list and getattr(existing.ip_access_list, "allowed_ip_addresses", None):
                         current_ips = set(existing.ip_access_list.allowed_ip_addresses)
-                    desired_ips = _desired_ips_from_config(recip_config, current_ips)
-                    ips_match = desired_ips == current_ips
+                    ips_to_add, ips_to_remove = _ips_add_and_remove_from_config(recip_config, current_ips)
+                    ips_match = len(ips_to_add) == 0 and len(ips_to_remove) == 0
                     token_expiry = recip_config.get("token_expiry")
                     token_rotation = recip_config.get("token_rotation")
                     token_unchanged = not token_expiry and not token_rotation
@@ -279,7 +298,9 @@ async def ensure_recipients(
                 current_ips = set()
                 if existing.ip_access_list and getattr(existing.ip_access_list, "allowed_ip_addresses", None):
                     current_ips = set(existing.ip_access_list.allowed_ip_addresses)
-                desired_ips = _desired_ips_from_config(recip_config, current_ips)
+                effective_ips = (
+                    _effective_ips_after_changes(recip_config, current_ips) if recipient_type == "D2O" else []
+                )
                 try:
                     await recipient_repo.upsert_from_config(
                         share_pack_id=share_pack_id,
@@ -290,7 +311,7 @@ async def ensure_recipients(
                         recipient_databricks_org=recip_config.get("recipient_databricks_org")
                         if recipient_type == "D2D"
                         else None,
-                        ip_access_list=list(desired_ips) if recipient_type == "D2O" else [],
+                        ip_access_list=list(effective_ips) if recipient_type == "D2O" else [],
                         token_expiry_days=recip_config.get("token_expiry", 0),
                         token_rotation_enabled=recip_config.get("token_rotation", False),
                         activation_url=(existing.activation_url if hasattr(existing, "activation_url") else None),

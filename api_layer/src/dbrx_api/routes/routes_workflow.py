@@ -113,8 +113,8 @@ async def upload_and_validate_sharepack(
     # Generate unique identifier for deduplication
     # Based on: requestor + business_line + project_name (if available)
     requestor = config.metadata.requestor
-    business_line = config.metadata.business_line
-    project_name = getattr(config.metadata, "project_name", None) or "default"
+    business_line = config.metadata.business_line.strip()
+    project_name = (config.metadata.project_name or "default").strip() or "default"
 
     # Create a stable share pack name for deduplication
     stable_name = f"SharePack_{requestor}_{business_line}_{project_name}".replace(" ", "_")
@@ -163,6 +163,60 @@ async def upload_and_validate_sharepack(
         )
 
         logger.info(f"Share pack created: {share_pack_id}")
+
+    # 3b. Resolve tenant and project from metadata and log to DB (best-effort).
+    # Tenants and tenant_regions are reference data (manually maintained / admin-uploaded).
+    # We only link share pack to an existing tenant that has at least one tenant_region.
+    if hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None:
+        try:
+            from dbrx_api.workflow.db.repository_project import ProjectRepository
+            from dbrx_api.workflow.db.repository_tenant import TenantRegionRepository
+            from dbrx_api.workflow.db.repository_tenant import TenantRepository
+
+            tenant_repo = TenantRepository(db_pool.pool)
+            tenant_region_repo = TenantRegionRepository(db_pool.pool)
+            project_repo = ProjectRepository(db_pool.pool)
+
+            tenant = await tenant_repo.get_by_name(business_line)
+            if not tenant:
+                logger.warning(
+                    "Skipping tenant/project link: tenant not found (tenant_regions reference data must be loaded first)",
+                    business_line=business_line,
+                    share_pack_id=str(share_pack_id),
+                )
+            else:
+                regions = await tenant_region_repo.list_by_tenant(UUID(str(tenant["tenant_id"])))
+                if not regions:
+                    logger.warning(
+                        "Skipping tenant/project link: tenant has no tenant_regions (reference data must be loaded first)",
+                        business_line=business_line,
+                        tenant_id=str(tenant["tenant_id"]),
+                        share_pack_id=str(share_pack_id),
+                    )
+                else:
+                    project = await project_repo.get_or_create_by_tenant_and_name(
+                        UUID(str(tenant["tenant_id"])),
+                        project_name,
+                        created_by=requestor,
+                    )
+                    await repo.update_tenant_and_project(
+                        share_pack_id,
+                        UUID(str(tenant["tenant_id"])),
+                        UUID(str(project["project_id"])),
+                        updated_by=requestor,
+                    )
+                    logger.info(
+                        "Resolved tenant and project for share pack",
+                        share_pack_id=str(share_pack_id),
+                        tenant_id=str(tenant["tenant_id"]),
+                        project_id=str(project["project_id"]),
+                    )
+        except Exception as resolve_err:
+            logger.warning(
+                "Failed to resolve tenant/project for share pack (upload succeeded)",
+                share_pack_id=str(share_pack_id),
+                error=str(resolve_err),
+            )
 
     # 4. Enqueue for processing
     queue_client = request.app.state.queue_client
