@@ -284,12 +284,6 @@ class BaseRepository:
         except Exception as e:
             # Audit trail failures should not break the main operation
             logger.error(f"Failed to write audit trail: {e}", exc_info=True)
-            # #region agent log
-            logger.error(
-                f"[DBG-H2] AUDIT TRAIL FAILED: table={self.table}, entity_id={entity_id}, "
-                f"error_type={type(e).__name__}, error={e} - THIS MAY ABORT THE TRANSACTION"
-            )
-            # #endregion
 
     async def exists(self, entity_id: UUID, include_deleted: bool = False) -> bool:
         """

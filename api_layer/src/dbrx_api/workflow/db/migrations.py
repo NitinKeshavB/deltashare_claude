@@ -86,6 +86,18 @@ async def _run_incremental_migrations_impl(conn: asyncpg.Connection) -> None:
         except Exception as col_err:
             logger.warning(f"Column request_source on {table} (may already exist): {col_err}")
 
+    # Temporary deployment marker (remove in next deployment)
+    try:
+        await conn.execute(
+            """
+            ALTER TABLE deltashare.users
+            ADD COLUMN IF NOT EXISTS deployment_marker VARCHAR(50) DEFAULT 'v2026_02_16'
+            """
+        )
+        logger.info("deployment_marker column added to users table - code is current")
+    except Exception as marker_err:
+        logger.warning(f"deployment_marker on users (may already exist): {marker_err}")
+
     # Allow NULL share_pack_id / share_id for API-created rows
     for table, col in (
         ("recipients", "share_pack_id"),
