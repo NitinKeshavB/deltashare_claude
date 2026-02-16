@@ -123,7 +123,9 @@ def _rollback_pipelines(
             prev_job_id = item[11]
             prev_cron = item[12]
             prev_timezone = item[13]
-            config_list = _config_dict_to_list(prev_config) if isinstance(prev_config, dict) else list(prev_config or [])
+            config_list = (
+                _config_dict_to_list(prev_config) if isinstance(prev_config, dict) else list(prev_config or [])
+            )
             try:
                 res = update_pipeline_target_configuration(
                     dltshr_workspace_url=_ws,
@@ -180,16 +182,10 @@ async def _create_pipeline_and_schedule(
     source_asset = _resolve_source_asset(pipeline_config, pipeline_name)
     target_asset = pipeline_config.get("target_asset") or source_asset.split(".")[-1]
 
-    target_catalog = (
-        pipeline_config.get("ext_catalog_name") or delta_share_config.get("ext_catalog_name")
-    )
-    target_schema = (
-        pipeline_config.get("ext_schema_name") or delta_share_config.get("ext_schema_name")
-    )
+    target_catalog = pipeline_config.get("ext_catalog_name") or delta_share_config.get("ext_catalog_name")
+    target_schema = pipeline_config.get("ext_schema_name") or delta_share_config.get("ext_schema_name")
     if not target_catalog or not target_schema:
-        raise ValueError(
-            f"Pipeline '{pipeline_name}': delta_share must contain ext_catalog_name and ext_schema_name."
-        )
+        raise ValueError(f"Pipeline '{pipeline_name}': delta_share must contain ext_catalog_name and ext_schema_name.")
 
     configuration = {
         "pipelines.source_table": source_asset,
@@ -220,9 +216,7 @@ async def _create_pipeline_and_schedule(
             for p in pipelines_list:
                 if p.name == pipeline_name:
                     return p.pipeline_id
-            raise RuntimeError(
-                f"Pipeline '{pipeline_name}' reported as existing but could not be found"
-            )
+            raise RuntimeError(f"Pipeline '{pipeline_name}' reported as existing but could not be found")
         raise RuntimeError(f"Failed to create pipeline {pipeline_name}: {result}")
 
     pipeline_id = result.pipeline_id
@@ -264,19 +258,13 @@ async def _create_pipeline_and_schedule(
                         job_id=schedules_after[0]["job_id"],
                         time_zone=timezone,
                     )
-                    created_resources.setdefault("schedules", []).append(
-                        f"{pipeline_name} (schedule updated)"
-                    )
+                    created_resources.setdefault("schedules", []).append(f"{pipeline_name} (schedule updated)")
                 else:
-                    created_resources.setdefault("schedules", []).append(
-                        f"{pipeline_name} (created)"
-                    )
+                    created_resources.setdefault("schedules", []).append(f"{pipeline_name} (created)")
             elif "error" in schedule_result.lower():
                 raise RuntimeError(f"Failed to create schedule for {pipeline_name}: {schedule_result}")
             else:
-                created_resources.setdefault("schedules", []).append(
-                    f"{pipeline_name} (created)"
-                )
+                created_resources.setdefault("schedules", []).append(f"{pipeline_name} (created)")
         else:
             created_resources.setdefault("schedules", []).append(f"{pipeline_name} (created)")
 
@@ -346,9 +334,7 @@ async def _update_pipeline_and_schedule(
             "Source asset is immutable; delete and recreate to change it."
         )
 
-    new_target = pipeline_config.get("target_asset") or (
-        existing_source.split(".")[-1] if existing_source else ""
-    )
+    new_target = pipeline_config.get("target_asset") or (existing_source.split(".")[-1] if existing_source else "")
     new_keys = pipeline_config.get("key_columns") or existing_config.get("pipelines.keys", "")
     configuration = existing_config.copy()
     configuration["pipelines.target_table"] = new_target
@@ -437,9 +423,7 @@ async def _update_pipeline_and_schedule(
                         job_id=schedules[0]["job_id"],
                         time_zone=timezone,
                     )
-            created_resources.setdefault("schedules", []).append(
-                f"{pipeline_name} (schedule created)"
-            )
+            created_resources.setdefault("schedules", []).append(f"{pipeline_name} (schedule created)")
         else:
             job_id = schedules[0]["job_id"]
             update_schedule_for_pipeline(
@@ -558,18 +542,12 @@ async def ensure_pipelines(
                         created_resources=created_resources,
                     )
                     if pipeline_id:
-                        rollback_list.append(
-                            ("created", workspace_url, pipeline_id, pipeline_name)
-                        )
+                        rollback_list.append(("created", workspace_url, pipeline_id, pipeline_name))
                 else:
                     pipeline_id = existing.pipeline_id
                     # Capture previous state for rollback if a later step fails
                     spec = existing.spec
-                    prev_config = (
-                        copy.deepcopy(dict(spec.configuration))
-                        if spec and spec.configuration
-                        else {}
-                    )
+                    prev_config = copy.deepcopy(dict(spec.configuration)) if spec and spec.configuration else {}
                     prev_catalog = spec.catalog if spec else None
                     prev_target = spec.target if spec else None
                     prev_libraries = copy.deepcopy(spec.libraries) if spec and spec.libraries else None

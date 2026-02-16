@@ -67,9 +67,7 @@ def _share_specs_from_config(config: Dict[str, Any]) -> List[Tuple[str, List[str
                 if isinstance(p, str) and p.strip():
                     pipeline_names.append(p.strip())
                 elif isinstance(p, dict) and (p.get("name_prefix") or p.get("name")):
-                    pipeline_names.append(
-                        str(p.get("name_prefix") or p.get("name")).strip()
-                    )
+                    pipeline_names.append(str(p.get("name_prefix") or p.get("name")).strip())
             specs.append((share_name, pipeline_names))
     return specs
 
@@ -160,8 +158,7 @@ async def provision_sharepack_delete(pool, share_pack: Dict[str, Any]) -> None:
                             )
                             if isinstance(sch_result, str):
                                 if "no schedules found" in sch_result.lower() or (
-                                    "not found" in sch_result.lower()
-                                    and "error" not in sch_result.lower()
+                                    "not found" in sch_result.lower() and "error" not in sch_result.lower()
                                 ):
                                     logger.info(
                                         "Schedule for pipeline '%s' does not exist in Databricks, "
@@ -177,9 +174,7 @@ async def provision_sharepack_delete(pool, share_pack: Dict[str, Any]) -> None:
                                 pipeline_id=pipeline_id,
                             )
                             if result is not None:
-                                raise RuntimeError(
-                                    f"Failed to delete pipeline {name_prefix}: {result}"
-                                )
+                                raise RuntimeError(f"Failed to delete pipeline {name_prefix}: {result}")
                             logger.info(f"Deleted pipeline (explicit): {name_prefix}")
                             if share_pack_uuid:
                                 for rec in pipelines_list:
@@ -214,12 +209,10 @@ async def provision_sharepack_delete(pool, share_pack: Dict[str, Any]) -> None:
                         )
                         if isinstance(sch_result, str):
                             if "no schedules found" in sch_result.lower() or (
-                                "not found" in sch_result.lower()
-                                and "error" not in sch_result.lower()
+                                "not found" in sch_result.lower() and "error" not in sch_result.lower()
                             ):
                                 logger.info(
-                                    "Schedule for pipeline '%s' does not exist in Databricks, "
-                                    "skipping unschedule",
+                                    "Schedule for pipeline '%s' does not exist in Databricks, " "skipping unschedule",
                                     pipeline_name,
                                 )
                             elif "error" in sch_result.lower():
@@ -241,9 +234,7 @@ async def provision_sharepack_delete(pool, share_pack: Dict[str, Any]) -> None:
                 logger.info(f"Share '{share_name}' does not exist in Databricks, skipping deletion")
                 continue
             try:
-                result = delete_share(
-                    share_name=share_name, dltshr_workspace_url=workspace_url
-                )
+                result = delete_share(share_name=share_name, dltshr_workspace_url=workspace_url)
                 if result is not None:
                     raise RuntimeError(f"Failed to delete share {share_name}: {result}")
                 logger.info(f"Deleted share: {share_name}")
@@ -268,9 +259,7 @@ async def provision_sharepack_delete(pool, share_pack: Dict[str, Any]) -> None:
                     dltshr_workspace_url=workspace_url,
                 )
                 if isinstance(result, str):
-                    raise RuntimeError(
-                        f"Failed to delete recipient {recipient_name}: {result}"
-                    )
+                    raise RuntimeError(f"Failed to delete recipient {recipient_name}: {result}")
                 logger.info(f"Deleted recipient: {recipient_name}")
                 recipients_list = await recipient_repo.list_by_share_pack(share_pack_uuid)
                 for rec in recipients_list:
