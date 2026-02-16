@@ -92,9 +92,7 @@ def _restore_recipient_state(
                     dltshr_workspace_url=workspace_url,
                 )
         if previous_state.get("expiration_time") is not None:
-            logger.warning(
-                f"Rollback: expiration_time for {recipient_name} not restored (API uses days from now)"
-            )
+            logger.warning(f"Rollback: expiration_time for {recipient_name} not restored (API uses days from now)")
     except Exception as e:
         logger.error(f"Rollback: failed to restore {recipient_name} to previous state: {e}")
 
@@ -179,7 +177,9 @@ def _apply_recipient_updates(
     ips_to_remove = current_ips - desired_ips
 
     if ips_to_add:
-        result = add_recipient_ip(recipient_name=recipient_name, ip_access_list=list(ips_to_add), dltshr_workspace_url=workspace_url)
+        result = add_recipient_ip(
+            recipient_name=recipient_name, ip_access_list=list(ips_to_add), dltshr_workspace_url=workspace_url
+        )
         if isinstance(result, str):
             raise RuntimeError(f"Failed to add IPs to {recipient_name}: {result}")
     if ips_to_remove:
@@ -235,18 +235,14 @@ async def ensure_recipients(
             if existing:
                 # Recipient exists: compare and update if needed
                 current_comment = (
-                    (existing.comment or "").strip()
-                    if hasattr(existing, "comment") and existing.comment
-                    else ""
+                    (existing.comment or "").strip() if hasattr(existing, "comment") and existing.comment else ""
                 )
                 new_description = (recip_config.get("description") or "").strip()
                 description_matches = current_comment == new_description
 
                 if recipient_type == "D2O":
                     current_ips = set()
-                    if existing.ip_access_list and getattr(
-                        existing.ip_access_list, "allowed_ip_addresses", None
-                    ):
+                    if existing.ip_access_list and getattr(existing.ip_access_list, "allowed_ip_addresses", None):
                         current_ips = set(existing.ip_access_list.allowed_ip_addresses)
                     desired_ips = _desired_ips_from_config(recip_config, current_ips)
                     ips_match = desired_ips == current_ips
@@ -258,9 +254,7 @@ async def ensure_recipients(
                     all_match = description_matches
 
                 if all_match:
-                    logger.info(
-                        f"Recipient parameters for '{recipient_name}' are already matching; no update needed"
-                    )
+                    logger.info(f"Recipient parameters for '{recipient_name}' are already matching; no update needed")
                     created_resources["recipients"].append(f"{recipient_name} (already matching)")
                     continue
 
@@ -283,9 +277,7 @@ async def ensure_recipients(
 
                 # Log update in data model (SCD2 + audit trail)
                 current_ips = set()
-                if existing.ip_access_list and getattr(
-                    existing.ip_access_list, "allowed_ip_addresses", None
-                ):
+                if existing.ip_access_list and getattr(existing.ip_access_list, "allowed_ip_addresses", None):
                     current_ips = set(existing.ip_access_list.allowed_ip_addresses)
                 desired_ips = _desired_ips_from_config(recip_config, current_ips)
                 try:
@@ -301,9 +293,7 @@ async def ensure_recipients(
                         ip_access_list=list(desired_ips) if recipient_type == "D2O" else [],
                         token_expiry_days=recip_config.get("token_expiry", 0),
                         token_rotation_enabled=recip_config.get("token_rotation", False),
-                        activation_url=(
-                            existing.activation_url if hasattr(existing, "activation_url") else None
-                        ),
+                        activation_url=(existing.activation_url if hasattr(existing, "activation_url") else None),
                         bearer_token=None,
                         created_by="orchestrator",
                         recipient_id=None,
@@ -373,9 +363,7 @@ async def ensure_recipients(
                         dltshr_workspace_url=workspace_url,
                     )
                     if isinstance(add_result, str):
-                        raise RuntimeError(
-                            f"Failed to add IP addresses to recipient '{recipient_name}': {add_result}"
-                        )
+                        raise RuntimeError(f"Failed to add IP addresses to recipient '{recipient_name}': {add_result}")
 
             created_resources["recipients"].append(recipient_name)
             logger.success(f"Created recipient: {recipient_name}")
@@ -393,8 +381,7 @@ async def ensure_recipients(
                     recipient_databricks_org=recip_config.get("recipient_databricks_org")
                     if recipient_type == "D2D"
                     else None,
-                    ip_access_list=recip_config.get("recipient_ips") or recip_config.get("recipient_ips_to_add")
-                    or [],
+                    ip_access_list=recip_config.get("recipient_ips") or recip_config.get("recipient_ips_to_add") or [],
                     activation_url=result.activation_url if hasattr(result, "activation_url") else None,
                     bearer_token=None,
                     created_by="orchestrator",

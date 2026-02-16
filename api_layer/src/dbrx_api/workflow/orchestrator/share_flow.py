@@ -60,9 +60,7 @@ def _rollback_shares(
             _rec_removed = item[5]
             try:
                 if _objs_added and (
-                    _objs_added.get("tables")
-                    or _objs_added.get("views")
-                    or _objs_added.get("schemas")
+                    _objs_added.get("tables") or _objs_added.get("views") or _objs_added.get("schemas")
                 ):
                     revoke_data_object_from_share(
                         dltshr_workspace_url=workspace_url,
@@ -71,9 +69,7 @@ def _rollback_shares(
                     )
                     logger.info(f"Rollback: revoked added objects from share {share_name}")
                 if _objs_removed and (
-                    _objs_removed.get("tables")
-                    or _objs_removed.get("views")
-                    or _objs_removed.get("schemas")
+                    _objs_removed.get("tables") or _objs_removed.get("views") or _objs_removed.get("schemas")
                 ):
                     add_data_object_to_share(
                         dltshr_workspace_url=workspace_url,
@@ -154,9 +150,7 @@ async def ensure_shares(
                         logger.warning(f"Share {share_name} already exists, treating as update")
                         existing = get_shares(share_name=share_name, dltshr_workspace_url=workspace_url)
                         if existing is None:
-                            raise RuntimeError(
-                                f"Share {share_name} reported as existing but get_shares returned None"
-                            )
+                            raise RuntimeError(f"Share {share_name} reported as existing but get_shares returned None")
                     else:
                         raise RuntimeError(f"Failed to create share {share_name}: {result}")
                 if existing is None:
@@ -173,9 +167,7 @@ async def ensure_shares(
                             objects_to_add=objects_dict,
                         )
                         if isinstance(add_result, str) and "already" not in add_result.lower():
-                            raise RuntimeError(
-                                f"Failed to add data objects to share {share_name}: {add_result}"
-                            )
+                            raise RuntimeError(f"Failed to add data objects to share {share_name}: {add_result}")
                     for recipient_name in desired_recipients:
                         add_rec_result = add_recipients_to_share(
                             dltshr_workspace_url=workspace_url,
@@ -184,8 +176,7 @@ async def ensure_shares(
                         )
                         if isinstance(add_rec_result, str) and "already" not in add_rec_result.lower():
                             raise RuntimeError(
-                                f"Failed to add recipient {recipient_name} to share {share_name}: "
-                                f"{add_rec_result}"
+                                f"Failed to add recipient {recipient_name} to share {share_name}: " f"{add_rec_result}"
                             )
 
                     share_id = uuid4()
@@ -208,9 +199,7 @@ async def ensure_shares(
 
             # Share exists: update objects and recipients to match config
             current_objects = get_share_objects(share_name=share_name, dltshr_workspace_url=workspace_url)
-            current_recipients = get_share_recipients(
-                share_name=share_name, dltshr_workspace_url=workspace_url
-            )
+            current_recipients = get_share_recipients(share_name=share_name, dltshr_workspace_url=workspace_url)
 
             desired_objects = _assets_to_objects_dict(share_assets)
             current_tables = set(current_objects.get("tables", []))
@@ -252,9 +241,7 @@ async def ensure_shares(
                 or recipients_added
                 or recipients_removed
             ):
-                logger.info(
-                    f"Share '{share_name}' objects and recipients already match config; no update needed"
-                )
+                logger.info(f"Share '{share_name}' objects and recipients already match config; no update needed")
                 created_resources["shares"].append(f"{share_name} (already matching)")
                 continue
 
@@ -276,9 +263,7 @@ async def ensure_shares(
                     objects_to_add=objects_added,
                 )
                 if isinstance(add_result, str) and "already" not in add_result.lower():
-                    raise RuntimeError(
-                        f"Failed to add data objects to share {share_name}: {add_result}"
-                    )
+                    raise RuntimeError(f"Failed to add data objects to share {share_name}: {add_result}")
             for rec in recipients_added:
                 add_rec_result = add_recipients_to_share(
                     dltshr_workspace_url=workspace_url,
@@ -286,21 +271,15 @@ async def ensure_shares(
                     recipient_name=rec,
                 )
                 if isinstance(add_rec_result, str) and "already" not in add_rec_result.lower():
-                    raise RuntimeError(
-                        f"Failed to add recipient {rec} to share {share_name}: {add_rec_result}"
-                    )
-            if objects_removed.get("tables") or objects_removed.get("views") or objects_removed.get(
-                "schemas"
-            ):
+                    raise RuntimeError(f"Failed to add recipient {rec} to share {share_name}: {add_rec_result}")
+            if objects_removed.get("tables") or objects_removed.get("views") or objects_removed.get("schemas"):
                 revoke_result = revoke_data_object_from_share(
                     dltshr_workspace_url=workspace_url,
                     share_name=share_name,
                     objects_to_revoke=objects_removed,
                 )
                 if isinstance(revoke_result, str):
-                    raise RuntimeError(
-                        f"Failed to revoke data objects from share {share_name}: {revoke_result}"
-                    )
+                    raise RuntimeError(f"Failed to revoke data objects from share {share_name}: {revoke_result}")
             for rec in recipients_removed:
                 rem_result = remove_recipients_from_share(
                     dltshr_workspace_url=workspace_url,
@@ -308,9 +287,7 @@ async def ensure_shares(
                     recipient_name=rec,
                 )
                 if isinstance(rem_result, str) and "not found" not in rem_result.lower():
-                    raise RuntimeError(
-                        f"Failed to remove recipient {rec} from share {share_name}: {rem_result}"
-                    )
+                    raise RuntimeError(f"Failed to remove recipient {rec} from share {share_name}: {rem_result}")
 
             created_resources["shares"].append(f"{share_name} (updated)")
             logger.success(f"Updated share: {share_name}")
