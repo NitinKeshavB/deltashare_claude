@@ -274,10 +274,18 @@ async def _create_pipeline_and_schedule(
         if rec.get("share_name") == share_name:
             share_id = rec["share_id"]
             break
+    # #region agent log
+    logger.warning(
+        f"[DBG-H5] PIPELINE DB GATE: share_name={share_name}, share_id={share_id}, share_records_count={len(share_records)}, pipeline_name={pipeline_name}"
+    )
+    # #endregion
     if share_id:
         schedule_type = "CRON" if cron_expr else "CONTINUOUS"
         pipeline_id_db = uuid4()
         try:
+            # #region agent log
+            logger.warning(f"[DBG-H5] PIPELINE CREATE DB WRITE: '{pipeline_name}' attempting create_from_config")
+            # #endregion
             await pipeline_repo.create_from_config(
                 pipeline_id=pipeline_id_db,
                 share_id=share_id,
@@ -297,9 +305,20 @@ async def _create_pipeline_and_schedule(
                 notification_emails=pipeline_config.get("notification", []),
                 created_by="orchestrator",
             )
+            # #region agent log
+            logger.warning(f"[DBG-H5] PIPELINE CREATE DB WRITE SUCCESS: '{pipeline_name}'")
+            # #endregion
         except Exception as db_err:
-            logger.warning(f"Failed to log pipeline {pipeline_name} in database: {db_err}")
+            # #region agent log
+            logger.warning(
+                f"[DBG-H5] PIPELINE CREATE DB WRITE FAILED: '{pipeline_name}' error_type={type(db_err).__name__} error={db_err}"
+            )
+            # #endregion
         created_db_records["pipelines"].append(pipeline_id_db)
+    else:
+        # #region agent log
+        logger.warning(f"[DBG-H5] PIPELINE DB WRITE SKIPPED: no share_id found for share_name={share_name}")
+        # #endregion
 
     return pipeline_id
 

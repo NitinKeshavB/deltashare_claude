@@ -94,7 +94,41 @@ async def expire_and_insert_scd2(
     RETURNING record_id
     """
 
-    record_id = await conn.fetchval(insert_sql, *values)
+    # #region agent log
+    try:
+        record_id = await conn.fetchval(insert_sql, *values)
+    except Exception as _scd2_err:
+        logger.error(
+            f"[DBG-SCD2] INSERT FAILED: table={table}, entity_id={entity_id}, "
+            f"columns={columns}, error_type={type(_scd2_err).__name__}, error={_scd2_err}"
+        )
+        import json as _jd
+        import time as _td
+
+        try:
+            with open("/home/nitinkeshav/jllt-projects/JLLT-EDP-DeltaShare/.cursor/debug.log", "a") as _f:
+                _f.write(
+                    _jd.dumps(
+                        {
+                            "hypothesisId": "H2-H3-H4",
+                            "location": "scd2.py:insert_failed",
+                            "message": "SCD2 INSERT error",
+                            "data": {
+                                "table": table,
+                                "entity_id": str(entity_id),
+                                "columns": columns,
+                                "error": str(_scd2_err),
+                                "error_type": type(_scd2_err).__name__,
+                            },
+                            "timestamp": int(_td.time() * 1000),
+                        }
+                    )
+                    + "\n"
+                )
+        except Exception:
+            pass
+        raise
+    # #endregion
 
     logger.debug(f"SCD2 insert: {table}.{entity_id_column}={entity_id}, version={new_version}, record_id={record_id}")
 
