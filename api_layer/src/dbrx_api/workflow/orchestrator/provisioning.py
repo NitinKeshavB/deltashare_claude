@@ -13,8 +13,12 @@ import requests
 from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
 from dbrx_api.workflow.db.repository_recipient import RecipientRepository
 from dbrx_api.workflow.db.repository_share import ShareRepository
+from dbrx_api.workflow.orchestrator.db_persist import persist_pipelines_to_db
+from dbrx_api.workflow.orchestrator.db_persist import persist_recipients_to_db
+from dbrx_api.workflow.orchestrator.db_persist import persist_shares_to_db
 from dbrx_api.workflow.orchestrator.pipeline_flow import _rollback_pipelines
 from dbrx_api.workflow.orchestrator.pipeline_flow import ensure_pipelines
+from dbrx_api.workflow.orchestrator.recipient_flow import _rollback_recipients
 from dbrx_api.workflow.orchestrator.recipient_flow import ensure_recipients
 from dbrx_api.workflow.orchestrator.share_flow import _rollback_shares
 from dbrx_api.workflow.orchestrator.share_flow import ensure_shares
@@ -359,15 +363,13 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
         "pipelines": [],
     }
 
-    # Track database IDs for rollback (append whenever we create in Databricks so rollback can run)
-    created_db_records = {
-        "recipients": [],
-        "shares": [],
-        "pipelines": [],
-    }
     current_step = ""
+    recipient_rollback_list = []
+    recipient_db_entries = []
     share_rollback_list = []
+    share_db_entries = []
     pipeline_rollback_list = []
+    pipeline_db_entries = []
 
     try:
         import json
@@ -388,104 +390,129 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
         validate_metadata(config["metadata"])
         validate_sharepack_config(config)
 
-        # Step 1: Skip tenant/project resolution for MVP
+        # Step 1: Initialize and detect scope
         current_step = "Step 1/8: Initializing provisioning"
         await tracker.update(current_step)
-        logger.debug("Skipping tenant/project resolution for MVP")
 
-        # Step 2: Ensure recipients (create if missing, update if exists; strategy-agnostic, with rollback)
-        current_step = "Step 2/8: Creating/updating recipients"
+        has_recipients = bool(config.get("recipient"))
+        has_shares = bool(config.get("share"))
+        logger.info(f"Provisioning scope: recipients={has_recipients}, shares={has_shares}")
+
+        # Step 2: Ensure recipients (Databricks only — no DB writes)
+        if has_recipients:
+            current_step = "Step 2/8: Creating/updating recipients"
+            await tracker.update(current_step)
+            await ensure_recipients(
+                workspace_url=workspace_url,
+                recipients_config=config["recipient"],
+                rollback_list=recipient_rollback_list,
+                db_entries=recipient_db_entries,
+                created_resources=created_resources,
+            )
+        else:
+            logger.info("No recipients in config - skipping recipient provisioning")
+            await tracker.update("Step 2/8: Skipping recipients (not in config)")
+
+        # Step 3: Validate recipient references in shares
+        if has_shares:
+            current_step = "Step 3/8: Validating recipient references"
+            await tracker.update(current_step)
+            logger.info("Validating that all recipients referenced in shares exist...")
+
+            # Get all recipients declared in YAML
+            yaml_recipients = {r["name"] for r in config["recipient"]}
+
+            # Get all recipients referenced in shares
+            referenced_recipients = set()
+            for share_config in config["share"]:
+                referenced_recipients.update(share_config.get("recipients", []))
+
+            # Find recipients not in YAML
+            unknown_recipients = referenced_recipients - yaml_recipients
+
+            if unknown_recipients:
+                logger.info(f"Found {len(unknown_recipients)} recipient(s) not in YAML, checking Databricks...")
+                from dbrx_api.dltshr.recipient import get_recipients
+
+                # Check if each unknown recipient exists in Databricks
+                missing_recipients = []
+                for recipient_name in unknown_recipients:
+                    try:
+                        logger.debug(f"Checking if recipient '{recipient_name}' exists in Databricks...")
+                        existing = get_recipients(recipient_name, workspace_url)
+                        if existing:
+                            logger.info(f"✓ Recipient '{recipient_name}' found in Databricks (not in YAML)")
+                        else:
+                            logger.error(f"✗ Recipient '{recipient_name}' not found in YAML or Databricks")
+                            missing_recipients.append(recipient_name)
+                    except Exception as check_error:
+                        logger.warning(f"Could not verify recipient '{recipient_name}' in Databricks: {check_error}")
+                        logger.warning(f"Assuming recipient '{recipient_name}' exists (verification failed)")
+                        # Don't add to missing_recipients - assume it exists if verification fails
+
+                if missing_recipients:
+                    error_msg = (
+                        f"The following recipients are referenced in shares but do not exist:\n"
+                        f"  Missing recipients: {', '.join(missing_recipients)}\n\n"
+                        f"These recipients are:\n"
+                        f"  - NOT declared in your YAML recipient section\n"
+                        f"  - NOT found in Databricks workspace\n\n"
+                        f"Please either:\n"
+                        f"  1. Add them to the 'recipient' section in your YAML, OR\n"
+                        f"  2. Create them in Databricks first, OR\n"
+                        f"  3. Remove the references from your shares"
+                    )
+                    raise ValueError(error_msg)
+
+            logger.success("All recipient references validated successfully")
+        else:
+            await tracker.update("Step 3/8: Skipping recipient validation (no shares)")
+
+        # Step 4: Create/update shares (Databricks only — no DB writes)
+        if has_shares:
+            current_step = "Step 4/8: Creating/updating shares"
+            await tracker.update(current_step)
+            await ensure_shares(
+                workspace_url=workspace_url,
+                shares_config=config["share"],
+                rollback_list=share_rollback_list,
+                db_entries=share_db_entries,
+                created_resources=created_resources,
+            )
+        else:
+            logger.info("No shares in config - skipping share provisioning")
+            await tracker.update("Step 4/8: Skipping shares (not in config)")
+
+        # Step 5/6: Ensure pipelines and schedules (Databricks only — no DB writes)
+        if has_shares:
+            current_step = "Step 5/8: Creating/updating DLT pipelines and schedules"
+            await tracker.update(current_step)
+            await ensure_pipelines(
+                workspace_url=workspace_url,
+                shares_config=config["share"],
+                rollback_list=pipeline_rollback_list,
+                db_entries=pipeline_db_entries,
+                created_resources=created_resources,
+            )
+        else:
+            await tracker.update("Step 5/8: Skipping pipelines (no shares in config)")
+
+        # Step 6: ALL Databricks ops succeeded → persist to DB
+        current_step = "Step 6/8: Persisting to database"
         await tracker.update(current_step)
-        await ensure_recipients(
-            workspace_url=workspace_url,
-            recipients_config=config["recipient"],
-            configurator=config["metadata"]["configurator"],
-            share_pack_id=share_pack_id,
-            recipient_repo=recipient_repo,
-            created_db_records=created_db_records,
-            created_resources=created_resources,
-        )
 
-        # Step 3: Validate recipient references
-        current_step = "Step 3/8: Validating recipient references"
-        await tracker.update(current_step)
-        logger.info("Validating that all recipients referenced in shares exist...")
-
-        # Get all recipients declared in YAML
-        yaml_recipients = {r["name"] for r in config["recipient"]}
-
-        # Get all recipients referenced in shares
-        referenced_recipients = set()
-        for share_config in config["share"]:
-            referenced_recipients.update(share_config.get("recipients", []))
-
-        # Find recipients not in YAML
-        unknown_recipients = referenced_recipients - yaml_recipients
-
-        if unknown_recipients:
-            logger.info(f"Found {len(unknown_recipients)} recipient(s) not in YAML, checking Databricks...")
-            from dbrx_api.dltshr.recipient import get_recipients
-
-            # Check if each unknown recipient exists in Databricks
-            missing_recipients = []
-            for recipient_name in unknown_recipients:
-                try:
-                    logger.debug(f"Checking if recipient '{recipient_name}' exists in Databricks...")
-                    existing = get_recipients(recipient_name, workspace_url)
-                    if existing:
-                        logger.info(f"✓ Recipient '{recipient_name}' found in Databricks (not in YAML)")
-                    else:
-                        logger.error(f"✗ Recipient '{recipient_name}' not found in YAML or Databricks")
-                        missing_recipients.append(recipient_name)
-                except Exception as check_error:
-                    logger.warning(f"Could not verify recipient '{recipient_name}' in Databricks: {check_error}")
-                    logger.warning(f"Assuming recipient '{recipient_name}' exists (verification failed)")
-                    # Don't add to missing_recipients - assume it exists if verification fails
-
-            if missing_recipients:
-                error_msg = (
-                    f"The following recipients are referenced in shares but do not exist:\n"
-                    f"  Missing recipients: {', '.join(missing_recipients)}\n\n"
-                    f"These recipients are:\n"
-                    f"  - NOT declared in your YAML recipient section\n"
-                    f"  - NOT found in Databricks workspace\n\n"
-                    f"Please either:\n"
-                    f"  1. Add them to the 'recipient' section in your YAML, OR\n"
-                    f"  2. Create them in Databricks first, OR\n"
-                    f"  3. Remove the references from your shares"
-                )
-                raise ValueError(error_msg)
-
-        logger.success("All recipient references validated successfully")
-
-        # Step 4: Create/update shares (strategy-agnostic: create if missing, update if exists; rollback on failure)
-        current_step = "Step 4/8: Creating/updating shares"
-        await tracker.update(current_step)
-        share_rollback_list = await ensure_shares(
-            workspace_url=workspace_url,
-            shares_config=config["share"],
-            share_pack_id=share_pack_id,
-            share_repo=share_repo,
-            created_db_records=created_db_records,
-            created_resources=created_resources,
-        )
-
-        # Step 5/6: Ensure pipelines and schedules (create if missing, update if exists; rollback on failure)
-        current_step = "Step 5/8: Creating/updating DLT pipelines and schedules"
-        await tracker.update(current_step)
-        pipeline_rollback_list = await ensure_pipelines(
-            workspace_url=workspace_url,
-            shares_config=config["share"],
-            share_pack_id=share_pack_id,
-            share_repo=share_repo,
-            pipeline_repo=pipeline_repo,
-            created_db_records=created_db_records,
-            created_resources=created_resources,
-        )
+        configurator = config["metadata"]["configurator"]
+        if recipient_db_entries:
+            await persist_recipients_to_db(recipient_db_entries, share_pack_id, configurator, recipient_repo)
+        share_name_to_id = {}
+        if share_db_entries:
+            share_name_to_id = await persist_shares_to_db(share_db_entries, share_pack_id, share_repo)
+        if pipeline_db_entries:
+            await persist_pipelines_to_db(
+                pipeline_db_entries, share_pack_id, share_name_to_id, share_repo, pipeline_repo
+            )
 
         # Step 7: Mark as completed
-        current_step = "Step 6/8: Pipelines and schedules complete"
-        await tracker.update(current_step)
         await tracker.complete()
 
         logger.success(f"Share pack {share_pack_id} provisioned successfully")
@@ -500,7 +527,7 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
         logger.error(f"Provisioning failed for {share_pack_id}: {e}", exc_info=True)
         logger.warning(f"Resources created before failure: {created_resources}")
 
-        # Rollback: Undo pipeline changes first, then share changes, then DB records
+        # Rollback Databricks only — no DB cleanup needed (DB was never written)
         if pipeline_rollback_list:
             logger.info("Rolling back pipeline changes in Databricks")
             try:
@@ -515,50 +542,11 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
             except Exception as rb_err:
                 logger.error(f"Share rollback failed: {rb_err}", exc_info=True)
 
-        # Rollback: Mark created database records as deleted (reverse order of creation)
-        logger.info("Starting rollback of database records (pipelines → shares → recipients)")
-        try:
-            # Rollback pipelines first (created last)
-            for pipeline_id in created_db_records["pipelines"]:
-                try:
-                    await pipeline_repo.soft_delete(
-                        pipeline_id,
-                        deleted_by="orchestrator",
-                        deletion_reason=f"Rollback due to provisioning failure: {str(e)[:200]}",
-                        request_source="share_pack",
-                    )
-                    logger.info(f"Rolled back pipeline {pipeline_id}")
-                except Exception as rb_error:
-                    logger.error(f"Failed to rollback pipeline {pipeline_id}: {rb_error}")
-
-            # Rollback shares
-            for share_id in created_db_records["shares"]:
-                try:
-                    await share_repo.soft_delete(
-                        share_id,
-                        deleted_by="orchestrator",
-                        deletion_reason=f"Rollback due to provisioning failure: {str(e)[:200]}",
-                        request_source="share_pack",
-                    )
-                    logger.info(f"Rolled back share {share_id}")
-                except Exception as rb_error:
-                    logger.error(f"Failed to rollback share {share_id}: {rb_error}")
-
-            # Rollback recipients (created first)
-            for recipient_id in created_db_records["recipients"]:
-                try:
-                    await recipient_repo.soft_delete(
-                        recipient_id,
-                        deleted_by="orchestrator",
-                        deletion_reason=f"Rollback due to provisioning failure: {str(e)[:200]}",
-                        request_source="share_pack",
-                    )
-                    logger.info(f"Rolled back recipient {recipient_id}")
-                except Exception as rb_error:
-                    logger.error(f"Failed to rollback recipient {recipient_id}: {rb_error}")
-
-            logger.success("Database rollback completed")
-        except Exception as rollback_error:
-            logger.error(f"Rollback failed: {rollback_error}", exc_info=True)
+        if recipient_rollback_list:
+            logger.info("Rolling back recipient changes in Databricks")
+            try:
+                _rollback_recipients(recipient_rollback_list, workspace_url)
+            except Exception as rb_err:
+                logger.error(f"Recipient rollback failed: {rb_err}", exc_info=True)
 
         raise

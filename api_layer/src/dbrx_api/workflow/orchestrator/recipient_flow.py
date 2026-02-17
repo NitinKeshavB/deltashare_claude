@@ -11,7 +11,6 @@ from typing import Dict
 from typing import List
 from typing import Optional
 from typing import Tuple
-from uuid import UUID
 from uuid import uuid4
 
 from dbrx_api.dltshr.recipient import add_recipient_ip
@@ -214,238 +213,198 @@ def _apply_recipient_updates(
 async def ensure_recipients(
     workspace_url: str,
     recipients_config: List[Dict[str, Any]],
-    configurator: str,
-    share_pack_id: UUID,
-    recipient_repo: Any,
-    created_db_records: Dict[str, List],
+    rollback_list: List[tuple],
+    db_entries: List[Dict[str, Any]],
     created_resources: Optional[Dict[str, List]] = None,
 ) -> None:
     """
     Ensure all recipients exist with desired state (strategy-agnostic).
-
-    - If recipient exists: compare params; if matching log and skip; else update and record for rollback.
-    - If recipient does not exist: create and record for rollback.
-    - On any failure: roll back all recipient changes and raise with exact error message.
-
-    Args:
-        workspace_url: Databricks workspace URL
-        recipients_config: List of recipient config dicts from share pack (recipient section)
-        configurator: Contact email from metadata
-        share_pack_id: Share pack UUID
-        recipient_repo: RecipientRepository instance
-        created_db_records: Dict with "recipients" list to append DB IDs for created recipients
-        created_resources: Optional dict with "recipients" list for logging (e.g. created_resources["recipients"])
+    Databricks operations only — no DB writes. Populates mutable rollback_list and db_entries.
+    On failure, raises without rollback — the orchestrator handles all rollback.
 
     Raises:
-        Exception: On first recipient create/update failure, after rolling back recipient changes.
+        Exception: On first recipient create/update failure (orchestrator handles rollback).
     """
     if created_resources is None:
         created_resources = {"recipients": []}
-    rollback_list: List[tuple] = []
 
-    try:
-        for recip_config in recipients_config:
-            recipient_name = recip_config["name"]
-            recipient_type = recip_config["type"]
-            logger.info(f"Ensuring recipient: {recipient_name} ({recipient_type})")
+    for recip_config in recipients_config:
+        recipient_name = recip_config["name"]
+        recipient_type = recip_config["type"]
+        logger.info(f"Ensuring recipient: {recipient_name} ({recipient_type})")
 
-            existing = get_recipients(recipient_name, workspace_url)
+        existing = get_recipients(recipient_name, workspace_url)
 
-            if existing:
-                # Recipient exists: compare and update if needed
-                current_comment = (
-                    (existing.comment or "").strip() if hasattr(existing, "comment") and existing.comment else ""
-                )
-                new_description = (recip_config.get("description") or "").strip()
-                description_matches = current_comment == new_description
+        if existing:
+            # Recipient exists: compare and update if needed
+            current_comment = (
+                (existing.comment or "").strip() if hasattr(existing, "comment") and existing.comment else ""
+            )
+            new_description = (recip_config.get("description") or "").strip()
+            description_matches = current_comment == new_description
 
-                if recipient_type == "D2O":
-                    current_ips = set()
-                    if existing.ip_access_list and getattr(existing.ip_access_list, "allowed_ip_addresses", None):
-                        current_ips = set(existing.ip_access_list.allowed_ip_addresses)
-                    ips_to_add, ips_to_remove = _ips_add_and_remove_from_config(recip_config, current_ips)
-                    ips_match = len(ips_to_add) == 0 and len(ips_to_remove) == 0
-                    token_expiry = recip_config.get("token_expiry")
-                    token_rotation = recip_config.get("token_rotation")
-                    token_unchanged = not token_expiry and not token_rotation
-                    all_match = description_matches and ips_match and token_unchanged
-                else:
-                    all_match = description_matches
-
-                if all_match:
-                    logger.info(f"Recipient parameters for '{recipient_name}' are already matching; no update needed")
-                    # Ensure recipient is recorded in DB even if Databricks state matches
-                    current_ips_list = (
-                        list(existing.ip_access_list.allowed_ip_addresses)
-                        if existing.ip_access_list and getattr(existing.ip_access_list, "allowed_ip_addresses", None)
-                        else []
-                    )
-                    current_desc = (
-                        (existing.comment or "").strip() if hasattr(existing, "comment") and existing.comment else ""
-                    )
-                    try:
-                        await recipient_repo.upsert_from_config(
-                            share_pack_id=share_pack_id,
-                            recipient_name=recipient_name,
-                            databricks_recipient_id=recipient_name,
-                            recipient_contact_email=configurator,
-                            recipient_type=recipient_type,
-                            recipient_databricks_org=recip_config.get("recipient_databricks_org")
-                            if recipient_type == "D2D"
-                            else None,
-                            ip_access_list=current_ips_list if recipient_type == "D2O" else [],
-                            token_expiry_days=recip_config.get("token_expiry", 0),
-                            token_rotation_enabled=recip_config.get("token_rotation", False),
-                            description=current_desc,
-                            created_by="orchestrator",
-                            recipient_id=None,
-                        )
-                        logger.info(f"Ensured recipient '{recipient_name}' in DB (already matching)")
-                    except Exception as db_err:
-                        logger.warning(f"Failed to ensure matching recipient '{recipient_name}' in DB: {db_err}")
-                    created_resources["recipients"].append(f"{recipient_name} (already matching)")
-                    continue
-
-                # Capture previous state for rollback, then apply updates
-                if recipient_type == "D2D":
-                    previous_state = _previous_state_d2d(existing)
-                else:
-                    previous_state = _previous_state_d2o(existing)
-
-                _apply_recipient_updates(
-                    recipient_name=recipient_name,
-                    recipient_type=recipient_type,
-                    recip_config=recip_config,
-                    existing=existing,
-                    workspace_url=workspace_url,
-                )
-                rollback_list.append(("updated", recipient_name, recipient_type, previous_state))
-                created_resources["recipients"].append(f"{recipient_name} (updated)")
-                logger.success(f"Updated recipient: {recipient_name}")
-
-                # Log update in data model (SCD2 + audit trail)
+            if recipient_type == "D2O":
                 current_ips = set()
                 if existing.ip_access_list and getattr(existing.ip_access_list, "allowed_ip_addresses", None):
                     current_ips = set(existing.ip_access_list.allowed_ip_addresses)
-                effective_ips = (
-                    _effective_ips_after_changes(recip_config, current_ips) if recipient_type == "D2O" else []
+                ips_to_add, ips_to_remove = _ips_add_and_remove_from_config(recip_config, current_ips)
+                ips_match = len(ips_to_add) == 0 and len(ips_to_remove) == 0
+                token_expiry = recip_config.get("token_expiry")
+                token_rotation = recip_config.get("token_rotation")
+                token_unchanged = not token_expiry and not token_rotation
+                all_match = description_matches and ips_match and token_unchanged
+            else:
+                all_match = description_matches
+
+            if all_match:
+                logger.info(f"Recipient parameters for '{recipient_name}' are already matching; no update needed")
+                current_ips_list = (
+                    list(existing.ip_access_list.allowed_ip_addresses)
+                    if existing.ip_access_list and getattr(existing.ip_access_list, "allowed_ip_addresses", None)
+                    else []
                 )
-                try:
-                    await recipient_repo.upsert_from_config(
-                        share_pack_id=share_pack_id,
-                        recipient_name=recipient_name,
-                        databricks_recipient_id=recipient_name,
-                        recipient_contact_email=configurator,
-                        recipient_type=recipient_type,
-                        recipient_databricks_org=recip_config.get("recipient_databricks_org")
+                current_desc = (
+                    (existing.comment or "").strip() if hasattr(existing, "comment") and existing.comment else ""
+                )
+                db_entries.append(
+                    {
+                        "action": "matching",
+                        "recipient_name": recipient_name,
+                        "databricks_recipient_id": recipient_name,
+                        "recipient_type": recipient_type,
+                        "recipient_databricks_org": recip_config.get("recipient_databricks_org")
                         if recipient_type == "D2D"
                         else None,
-                        ip_access_list=list(effective_ips) if recipient_type == "D2O" else [],
-                        token_expiry_days=recip_config.get("token_expiry", 0),
-                        token_rotation_enabled=recip_config.get("token_rotation", False),
-                        description=(recip_config.get("description") or "").strip(),
-                        created_by="orchestrator",
-                        recipient_id=None,
-                    )
-                except Exception as db_error:
-                    logger.warning(f"Failed to log recipient update in database: {db_error}")
+                        "ip_access_list": current_ips_list if recipient_type == "D2O" else [],
+                        "token_expiry_days": recip_config.get("token_expiry", 0),
+                        "token_rotation_enabled": recip_config.get("token_rotation", False),
+                        "description": current_desc,
+                    }
+                )
+                created_resources["recipients"].append(f"{recipient_name} (already matching)")
                 continue
 
-            # Recipient does not exist: create
-            description_value = (recip_config.get("description") or "").strip()
-            token_expiry_days = recip_config.get("token_expiry", 0)
-            ip_list: List[str] = []
-
+            # Capture previous state for rollback, then apply updates
             if recipient_type == "D2D":
-                recipient_identifier = recip_config.get("recipient_databricks_org") or recip_config.get(
-                    "data_recipient_global_metastore_id"
-                )
-                if not recipient_identifier:
-                    raise ValueError(
-                        f"Recipient '{recipient_name}' (D2D) requires recipient_databricks_org or "
-                        "data_recipient_global_metastore_id"
-                    )
-                result = create_recipient_d2d(
-                    recipient_name=recipient_name,
-                    recipient_identifier=recipient_identifier,
-                    description=description_value,
-                    dltshr_workspace_url=workspace_url,
-                )
+                previous_state = _previous_state_d2d(existing)
             else:
-                ip_list = recip_config.get("recipient_ips_to_add") or recip_config.get("recipient_ips") or []
-                result = create_recipient_d2o(
-                    recipient_name=recipient_name,
-                    description=description_value,
-                    dltshr_workspace_url=workspace_url,
-                    ip_access_list=ip_list if ip_list else None,
-                )
+                previous_state = _previous_state_d2o(existing)
 
-            if isinstance(result, str):
-                raise RuntimeError(f"Failed to create recipient '{recipient_name}': {result}")
+            _apply_recipient_updates(
+                recipient_name=recipient_name,
+                recipient_type=recipient_type,
+                recip_config=recip_config,
+                existing=existing,
+                workspace_url=workspace_url,
+            )
+            rollback_list.append(("updated", recipient_name, recipient_type, previous_state))
+            created_resources["recipients"].append(f"{recipient_name} (updated)")
+            logger.success(f"Updated recipient: {recipient_name}")
 
-            rollback_list.append(("created", recipient_name, recipient_type, {}))
-
-            # D2O: token expiry after create
-            if recipient_type == "D2O" and token_expiry_days > 0:
-                expiry_result = update_recipient_expiration_time(
-                    recipient_name=recipient_name,
-                    expiration_time=token_expiry_days,
-                    dltshr_workspace_url=workspace_url,
-                )
-                if isinstance(expiry_result, str) and "error" in expiry_result.lower():
-                    raise RuntimeError(f"Failed to set token expiry for '{recipient_name}': {expiry_result}")
-
-            # D2O: ensure IPs applied (add any missing)
-            if recipient_type == "D2O" and ip_list:
-                actual_ips = (
-                    set(result.ip_access_list.allowed_ip_addresses)
-                    if hasattr(result, "ip_access_list")
-                    and result.ip_access_list
-                    and result.ip_access_list.allowed_ip_addresses
-                    else set()
-                )
-                expected_ips = set(ip_list)
-                missing_ips = expected_ips - actual_ips
-                if missing_ips:
-                    add_result = add_recipient_ip(
-                        recipient_name=recipient_name,
-                        ip_access_list=list(missing_ips),
-                        dltshr_workspace_url=workspace_url,
-                    )
-                    if isinstance(add_result, str):
-                        raise RuntimeError(f"Failed to add IP addresses to recipient '{recipient_name}': {add_result}")
-
-            created_resources["recipients"].append(recipient_name)
-            logger.success(f"Created recipient: {recipient_name}")
-
-            # Track in DB for rollback
-            recipient_id = uuid4()
-            created_ips = ip_list if (recipient_type == "D2O" and ip_list) else []
-            try:
-                await recipient_repo.create_from_config(
-                    recipient_id=recipient_id,
-                    share_pack_id=share_pack_id,
-                    recipient_name=recipient_name,
-                    databricks_recipient_id=result.name,
-                    recipient_contact_email=configurator,
-                    recipient_type=recipient_type,
-                    recipient_databricks_org=recip_config.get("recipient_databricks_org")
+            # Build db_entry with effective state after updates
+            current_ips = set()
+            if existing.ip_access_list and getattr(existing.ip_access_list, "allowed_ip_addresses", None):
+                current_ips = set(existing.ip_access_list.allowed_ip_addresses)
+            effective_ips = _effective_ips_after_changes(recip_config, current_ips) if recipient_type == "D2O" else []
+            db_entries.append(
+                {
+                    "action": "updated",
+                    "recipient_name": recipient_name,
+                    "databricks_recipient_id": recipient_name,
+                    "recipient_type": recipient_type,
+                    "recipient_databricks_org": recip_config.get("recipient_databricks_org")
                     if recipient_type == "D2D"
                     else None,
-                    ip_access_list=created_ips,
-                    token_expiry_days=token_expiry_days,
-                    token_rotation_enabled=recip_config.get("token_rotation", False),
-                    description=description_value,
-                    created_by="orchestrator",
-                )
-            except Exception as db_error:
-                logger.warning(f"Failed to track recipient {recipient_name} in database: {db_error}")
-            created_db_records["recipients"].append(recipient_id)
+                    "ip_access_list": list(effective_ips) if recipient_type == "D2O" else [],
+                    "token_expiry_days": recip_config.get("token_expiry", 0),
+                    "token_rotation_enabled": recip_config.get("token_rotation", False),
+                    "description": (recip_config.get("description") or "").strip(),
+                }
+            )
+            continue
 
-    except Exception as e:
-        error_msg = str(e)
-        logger.error(f"Recipient step failed: {error_msg}")
-        _rollback_recipients(rollback_list, workspace_url)
-        raise RuntimeError(
-            f"Recipient provisioning failed. All recipient changes have been rolled back. Error: {error_msg}"
-        ) from e
+        # Recipient does not exist: create
+        description_value = (recip_config.get("description") or "").strip()
+        token_expiry_days = recip_config.get("token_expiry", 0)
+        ip_list: List[str] = []
+
+        if recipient_type == "D2D":
+            recipient_identifier = recip_config.get("recipient_databricks_org") or recip_config.get(
+                "data_recipient_global_metastore_id"
+            )
+            if not recipient_identifier:
+                raise ValueError(
+                    f"Recipient '{recipient_name}' (D2D) requires recipient_databricks_org or "
+                    "data_recipient_global_metastore_id"
+                )
+            result = create_recipient_d2d(
+                recipient_name=recipient_name,
+                recipient_identifier=recipient_identifier,
+                description=description_value,
+                dltshr_workspace_url=workspace_url,
+            )
+        else:
+            ip_list = recip_config.get("recipient_ips_to_add") or recip_config.get("recipient_ips") or []
+            result = create_recipient_d2o(
+                recipient_name=recipient_name,
+                description=description_value,
+                dltshr_workspace_url=workspace_url,
+                ip_access_list=ip_list if ip_list else None,
+            )
+
+        if isinstance(result, str):
+            raise RuntimeError(f"Failed to create recipient '{recipient_name}': {result}")
+
+        rollback_list.append(("created", recipient_name, recipient_type, {}))
+
+        # D2O: token expiry after create
+        if recipient_type == "D2O" and token_expiry_days > 0:
+            expiry_result = update_recipient_expiration_time(
+                recipient_name=recipient_name,
+                expiration_time=token_expiry_days,
+                dltshr_workspace_url=workspace_url,
+            )
+            if isinstance(expiry_result, str) and "error" in expiry_result.lower():
+                raise RuntimeError(f"Failed to set token expiry for '{recipient_name}': {expiry_result}")
+
+        # D2O: ensure IPs applied (add any missing)
+        if recipient_type == "D2O" and ip_list:
+            actual_ips = (
+                set(result.ip_access_list.allowed_ip_addresses)
+                if hasattr(result, "ip_access_list")
+                and result.ip_access_list
+                and result.ip_access_list.allowed_ip_addresses
+                else set()
+            )
+            expected_ips = set(ip_list)
+            missing_ips = expected_ips - actual_ips
+            if missing_ips:
+                add_result = add_recipient_ip(
+                    recipient_name=recipient_name,
+                    ip_access_list=list(missing_ips),
+                    dltshr_workspace_url=workspace_url,
+                )
+                if isinstance(add_result, str):
+                    raise RuntimeError(f"Failed to add IP addresses to recipient '{recipient_name}': {add_result}")
+
+        created_resources["recipients"].append(recipient_name)
+        logger.success(f"Created recipient: {recipient_name}")
+
+        recipient_id = uuid4()
+        created_ips = ip_list if (recipient_type == "D2O" and ip_list) else []
+        db_entries.append(
+            {
+                "action": "created",
+                "recipient_id": recipient_id,
+                "recipient_name": recipient_name,
+                "databricks_recipient_id": result.name,
+                "recipient_type": recipient_type,
+                "recipient_databricks_org": recip_config.get("recipient_databricks_org")
+                if recipient_type == "D2D"
+                else None,
+                "ip_access_list": created_ips,
+                "token_expiry_days": token_expiry_days,
+                "token_rotation_enabled": recip_config.get("token_rotation", False),
+                "description": description_value,
+            }
+        )
