@@ -45,7 +45,7 @@ async def _sync_recipient_to_db(request: Request, recipient_name: str, workspace
                     "message": "enter",
                     "data": {"recipient_name": recipient_name},
                     "timestamp": int(_time.time() * 1000),
-                    "hypothesisId": "H1",
+                    "hypothesisId": "H2",
                 }
             )
             + "\n"
@@ -68,6 +68,29 @@ async def _sync_recipient_to_db(request: Request, recipient_name: str, workspace
         dbrx_org = None
         if rtype == "D2D" and hasattr(updated, "data_recipient_global_metastore_id"):
             dbrx_org = updated.data_recipient_global_metastore_id
+        # region agent log
+        open("/home/nitinkeshav/jllt-projects/JLLT-EDP-DeltaShare/.cursor/debug.log", "a").write(
+            _json.dumps(
+                {
+                    "location": "routes_recipient.py:_sync_recipient_to_db",
+                    "message": "before_upsert",
+                    "data": {
+                        "recipient_name": recipient_name,
+                        "desc": desc,
+                        "has_comment_attr": str(hasattr(updated, "comment")),
+                        "raw_comment": str(getattr(updated, "comment", "NO_ATTR")),
+                        "rtype": rtype,
+                        "databricks_id": databricks_id,
+                        "current_ips": str(current_ips),
+                        "ip_param_for_db": str(current_ips if rtype == "D2O" else None),
+                    },
+                    "timestamp": int(_time.time() * 1000),
+                    "hypothesisId": "H2",
+                }
+            )
+            + "\n"
+        )
+        # endregion
         await repo.create_or_upsert_from_api(
             recipient_name=recipient_name,
             databricks_recipient_id=databricks_id,
@@ -79,17 +102,14 @@ async def _sync_recipient_to_db(request: Request, recipient_name: str, workspace
         )
         logger.info("Synced recipient state to workflow DB after API update", recipient_name=recipient_name)
         # region agent log
-        import json as _json
-        import time as _time
-
         open("/home/nitinkeshav/jllt-projects/JLLT-EDP-DeltaShare/.cursor/debug.log", "a").write(
             _json.dumps(
                 {
                     "location": "routes_recipient.py:_sync_recipient_to_db",
                     "message": "success",
-                    "data": {"recipient_name": recipient_name},
+                    "data": {"recipient_name": recipient_name, "desc_written": desc},
                     "timestamp": int(_time.time() * 1000),
-                    "hypothesisId": "H1",
+                    "hypothesisId": "H2",
                 }
             )
             + "\n"

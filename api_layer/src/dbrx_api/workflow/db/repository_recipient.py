@@ -73,6 +73,27 @@ class RecipientRepository(BaseRepository):
             "request_source": "share_pack",
         }
 
+        # region agent log
+        import time as _t
+
+        open("/home/nitinkeshav/jllt-projects/JLLT-EDP-DeltaShare/.cursor/debug.log", "a").write(
+            json.dumps(
+                {
+                    "location": "repository_recipient.py:create_from_config",
+                    "message": "fields",
+                    "data": {
+                        "recipient_name": recipient_name,
+                        "description_param": str(description),
+                        "description_field": fields["description"],
+                    },
+                    "timestamp": int(_t.time() * 1000),
+                    "hypothesisId": "H1",
+                }
+            )
+            + "\n"
+        )
+        # endregion
+
         return await self.create_or_update(recipient_id, fields, created_by, "Provisioned from share pack")
 
     async def upsert_from_config(
@@ -141,6 +162,28 @@ class RecipientRepository(BaseRepository):
             "request_source": "share_pack",
         }
 
+        # region agent log
+        import time as _t
+
+        open("/home/nitinkeshav/jllt-projects/JLLT-EDP-DeltaShare/.cursor/debug.log", "a").write(
+            json.dumps(
+                {
+                    "location": "repository_recipient.py:upsert_from_config",
+                    "message": "fields",
+                    "data": {
+                        "recipient_name": recipient_name,
+                        "description_param": str(description),
+                        "description_field": fields["description"],
+                        "is_update": is_update,
+                    },
+                    "timestamp": int(_t.time() * 1000),
+                    "hypothesisId": "H1",
+                }
+            )
+            + "\n"
+        )
+        # endregion
+
         await self.create_or_update(recipient_id, fields, created_by, change_reason)
         return recipient_id
 
@@ -185,6 +228,28 @@ class RecipientRepository(BaseRepository):
         }
         if description is not None:
             fields["description"] = description
+
+        # region agent log
+        import time as _t
+
+        open("/home/nitinkeshav/jllt-projects/JLLT-EDP-DeltaShare/.cursor/debug.log", "a").write(
+            json.dumps(
+                {
+                    "location": "repository_recipient.py:create_or_upsert_from_api",
+                    "message": "fields",
+                    "data": {
+                        "recipient_name": recipient_name,
+                        "description_param": str(description),
+                        "has_desc_field": "description" in fields,
+                        "desc_field_val": fields.get("description", "MISSING"),
+                    },
+                    "timestamp": int(_t.time() * 1000),
+                    "hypothesisId": "H3",
+                }
+            )
+            + "\n"
+        )
+        # endregion
 
         await self.create_or_update(recipient_id, fields, created_by, change_reason)
         return recipient_id
