@@ -25,6 +25,31 @@ from dbrx_api.dltshr.recipient import update_recipient_description
 from dbrx_api.dltshr.recipient import update_recipient_expiration_time
 from loguru import logger
 
+_DBG_LOG = "/home/nitinkeshav/jllt-projects/JLLT-EDP-DeltaShare/.cursor/debug.log"
+
+
+def _dbg(location: str, message: str, data: dict, hypothesis: str = "H3") -> None:  # noqa: D103
+    import json  # noqa: E401
+    import time
+
+    try:
+        with open(_DBG_LOG, "a") as f:
+            f.write(
+                json.dumps(
+                    {
+                        "hypothesisId": hypothesis,
+                        "location": location,
+                        "message": message,
+                        "data": {k: str(v) for k, v in data.items()},
+                        "timestamp": int(time.time() * 1000),
+                    },
+                    default=str,
+                )
+                + "\n"
+            )
+    except Exception:
+        pass
+
 
 def _ips_add_and_remove_from_config(
     recip_config: Dict[str, Any],
@@ -281,6 +306,11 @@ async def ensure_recipients(
                         else []
                     )
                     try:
+                        _dbg(
+                            "recipient_flow.py:already_matching",
+                            f"DB write for already-matching recipient",
+                            {"recipient_name": recipient_name, "share_pack_id": share_pack_id},
+                        )
                         await recipient_repo.upsert_from_config(
                             share_pack_id=share_pack_id,
                             recipient_name=recipient_name,
@@ -296,8 +326,18 @@ async def ensure_recipients(
                             created_by="orchestrator",
                             recipient_id=None,
                         )
+                        _dbg(
+                            "recipient_flow.py:already_matching",
+                            f"DB write SUCCESS for already-matching recipient",
+                            {"recipient_name": recipient_name},
+                        )
                         logger.info(f"Ensured recipient '{recipient_name}' in DB (already matching)")
                     except Exception as db_err:
+                        _dbg(
+                            "recipient_flow.py:already_matching",
+                            f"DB write FAILED for already-matching recipient",
+                            {"recipient_name": recipient_name, "error": str(db_err)},
+                        )
                         logger.warning(f"Failed to ensure matching recipient '{recipient_name}' in DB: {db_err}")
                     created_resources["recipients"].append(f"{recipient_name} (already matching)")
                     continue
@@ -327,6 +367,11 @@ async def ensure_recipients(
                     _effective_ips_after_changes(recip_config, current_ips) if recipient_type == "D2O" else []
                 )
                 try:
+                    _dbg(
+                        "recipient_flow.py:updated",
+                        f"DB write for updated recipient",
+                        {"recipient_name": recipient_name, "share_pack_id": share_pack_id},
+                    )
                     await recipient_repo.upsert_from_config(
                         share_pack_id=share_pack_id,
                         recipient_name=recipient_name,
@@ -342,7 +387,17 @@ async def ensure_recipients(
                         created_by="orchestrator",
                         recipient_id=None,
                     )
+                    _dbg(
+                        "recipient_flow.py:updated",
+                        f"DB write SUCCESS for updated recipient",
+                        {"recipient_name": recipient_name},
+                    )
                 except Exception as db_error:
+                    _dbg(
+                        "recipient_flow.py:updated",
+                        f"DB write FAILED for updated recipient",
+                        {"recipient_name": recipient_name, "error": str(db_error)},
+                    )
                     logger.warning(f"Failed to log recipient update in database: {db_error}")
                 continue
 
@@ -415,6 +470,11 @@ async def ensure_recipients(
             # Track in DB for rollback
             recipient_id = uuid4()
             try:
+                _dbg(
+                    "recipient_flow.py:created",
+                    f"DB write for new recipient",
+                    {"recipient_name": recipient_name, "share_pack_id": share_pack_id},
+                )
                 await recipient_repo.create_from_config(
                     recipient_id=recipient_id,
                     share_pack_id=share_pack_id,
@@ -428,7 +488,17 @@ async def ensure_recipients(
                     ip_access_list=recip_config.get("recipient_ips") or recip_config.get("recipient_ips_to_add") or [],
                     created_by="orchestrator",
                 )
+                _dbg(
+                    "recipient_flow.py:created",
+                    f"DB write SUCCESS for new recipient",
+                    {"recipient_name": recipient_name},
+                )
             except Exception as db_error:
+                _dbg(
+                    "recipient_flow.py:created",
+                    f"DB write FAILED for new recipient",
+                    {"recipient_name": recipient_name, "error": str(db_error)},
+                )
                 logger.warning(f"Failed to track recipient {recipient_name} in database: {db_error}")
             created_db_records["recipients"].append(recipient_id)
 
