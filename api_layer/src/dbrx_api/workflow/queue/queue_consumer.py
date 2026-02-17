@@ -90,19 +90,12 @@ async def start_queue_consumer(queue_client, db_pool):
     """
     logger.info("Share pack queue consumer started")
 
-    poll_count = 0
+    # For MVP, we'll use a simple polling loop
+    # In production, this would be more sophisticated with proper error handling
     while True:
         try:
-            poll_count += 1
-            if poll_count == 1 or poll_count % 12 == 0:
-                logger.warning(f"[QC-HEARTBEAT] Consumer alive, poll_count={poll_count}")
-
             # Poll for messages
             messages = queue_client.receive_messages(max_messages=1, visibility_timeout=600)  # 10 minutes to process
-
-            msg_count = len(messages) if messages else 0
-            if msg_count > 0:
-                logger.warning(f"[QC-RECV] Received {msg_count} message(s) at poll {poll_count}")
 
             for msg in messages:
                 try:
@@ -209,14 +202,10 @@ async def start_queue_consumer(queue_client, db_pool):
                     # Don't delete - let it retry after visibility timeout
 
         except asyncio.CancelledError:
-            logger.warning("[QC-CANCEL] Consumer task was CANCELLED - exiting")
+            logger.info("Queue consumer task cancelled - shutting down")
             raise
         except Exception as e:
             logger.error(f"Queue consumer error: {e}", exc_info=True)
 
-        try:
-            # Sleep between polls
-            await asyncio.sleep(5)
-        except asyncio.CancelledError:
-            logger.warning("[QC-CANCEL] Consumer cancelled during sleep - exiting")
-            raise
+        # Sleep between polls
+        await asyncio.sleep(5)

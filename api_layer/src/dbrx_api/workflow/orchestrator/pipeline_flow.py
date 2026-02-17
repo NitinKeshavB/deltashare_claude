@@ -27,6 +27,31 @@ from dbrx_api.jobs.dbrx_schedule import update_schedule_for_pipeline
 from dbrx_api.jobs.dbrx_schedule import update_timezone_for_schedule
 from loguru import logger
 
+_DBG_LOG = "/home/nitinkeshav/jllt-projects/JLLT-EDP-DeltaShare/.cursor/debug.log"
+
+
+def _dbg(location: str, message: str, data: dict, hypothesis: str = "H1") -> None:  # noqa: D103
+    import json  # noqa: E401
+    import time
+
+    try:
+        with open(_DBG_LOG, "a") as f:
+            f.write(
+                json.dumps(
+                    {
+                        "hypothesisId": hypothesis,
+                        "location": location,
+                        "message": message,
+                        "data": {k: str(v) for k, v in data.items()},
+                        "timestamp": int(time.time() * 1000),
+                    },
+                    default=str,
+                )
+                + "\n"
+            )
+    except Exception:
+        pass
+
 
 def _resolve_source_asset(pipeline_config: Dict[str, Any], pipeline_name: str) -> str:
     """Extract source_asset from v2.0 (source_asset) or v1.0 (schedule key)."""
@@ -213,10 +238,78 @@ async def _create_pipeline_and_schedule(
                 dltshr_workspace_url=workspace_url,
                 filter_expr=pipeline_name,
             )
+            existing_pipeline_id = None
             for p in pipelines_list:
                 if p.name == pipeline_name:
-                    return p.pipeline_id
-            raise RuntimeError(f"Pipeline '{pipeline_name}' reported as existing but could not be found")
+                    existing_pipeline_id = p.pipeline_id
+                    break
+            if not existing_pipeline_id:
+                raise RuntimeError(f"Pipeline '{pipeline_name}' reported as existing but could not be found")
+
+            # Ensure pipeline is recorded in DB even for "already exists" case
+            share_records = await share_repo.list_by_share_pack(share_pack_id)
+            share_id = None
+            for rec in share_records:
+                if rec.get("share_name") == share_name:
+                    share_id = rec["share_id"]
+                    break
+            if share_id:
+                source_asset = _resolve_source_asset(pipeline_config, pipeline_name)
+                target_asset = pipeline_config.get("target_asset") or source_asset.split(".")[-1]
+                cron_expr, tz = _extract_cron_timezone(pipeline_config, pipeline_name)
+                try:
+                    _dbg(
+                        "pipeline_flow.py:already_exists",
+                        "DB write for already-exists pipeline",
+                        {"pipeline_name": pipeline_name, "share_id": share_id},
+                        "H1",
+                    )
+                    await pipeline_repo.upsert_from_config(
+                        share_id=share_id,
+                        share_pack_id=share_pack_id,
+                        pipeline_name=pipeline_name,
+                        databricks_pipeline_id=existing_pipeline_id,
+                        asset_name=target_asset,
+                        source_table=source_asset,
+                        target_table=target_asset,
+                        scd_type=pipeline_config.get("scd_type", "2"),
+                        key_columns=pipeline_config.get("key_columns", ""),
+                        schedule_type="CRON" if cron_expr else "CONTINUOUS",
+                        cron_expression=cron_expr,
+                        timezone=tz,
+                        serverless=pipeline_config.get("serverless", False),
+                        tags=pipeline_config.get("tags"),
+                        notification_emails=pipeline_config.get("notification", []),
+                        created_by="orchestrator",
+                    )
+                    _dbg(
+                        "pipeline_flow.py:already_exists",
+                        "DB write SUCCESS for already-exists pipeline",
+                        {"pipeline_name": pipeline_name},
+                        "H1",
+                    )
+                    logger.info(f"Ensured pipeline '{pipeline_name}' in DB (already exists)")
+                except Exception as db_err:
+                    _dbg(
+                        "pipeline_flow.py:already_exists",
+                        "DB write FAILED for already-exists pipeline",
+                        {"pipeline_name": pipeline_name, "error": str(db_err)},
+                        "H1",
+                    )
+                    logger.warning(f"Failed to ensure pipeline '{pipeline_name}' in DB (already exists): {db_err}")
+            else:
+                _dbg(
+                    "pipeline_flow.py:already_exists",
+                    "DB write SKIPPED - no share_id found",
+                    {"pipeline_name": pipeline_name, "share_name": share_name},
+                    "H1",
+                )
+                logger.warning(
+                    f"Pipeline DB write skipped for '{pipeline_name}' (already exists): "
+                    f"no share_id found for share_name={share_name}"
+                )
+
+            return existing_pipeline_id
         raise RuntimeError(f"Failed to create pipeline {pipeline_name}: {result}")
 
     pipeline_id = result.pipeline_id
@@ -278,6 +371,12 @@ async def _create_pipeline_and_schedule(
         schedule_type = "CRON" if cron_expr else "CONTINUOUS"
         pipeline_id_db = uuid4()
         try:
+            _dbg(
+                "pipeline_flow.py:created",
+                "DB write for new pipeline",
+                {"pipeline_name": pipeline_name, "share_id": share_id, "share_pack_id": share_pack_id},
+                "H1",
+            )
             await pipeline_repo.create_from_config(
                 pipeline_id=pipeline_id_db,
                 share_id=share_id,
@@ -297,10 +396,25 @@ async def _create_pipeline_and_schedule(
                 notification_emails=pipeline_config.get("notification", []),
                 created_by="orchestrator",
             )
+            _dbg(
+                "pipeline_flow.py:created", "DB write SUCCESS for new pipeline", {"pipeline_name": pipeline_name}, "H1"
+            )
         except Exception as db_err:
+            _dbg(
+                "pipeline_flow.py:created",
+                "DB write FAILED for new pipeline",
+                {"pipeline_name": pipeline_name, "error": str(db_err)},
+                "H1",
+            )
             logger.warning(f"Failed to log pipeline {pipeline_name} in database: {db_err}")
         created_db_records["pipelines"].append(pipeline_id_db)
     else:
+        _dbg(
+            "pipeline_flow.py:created",
+            "DB write SKIPPED - no share_id found",
+            {"pipeline_name": pipeline_name, "share_name": share_name},
+            "H2",
+        )
         logger.warning(f"Pipeline DB write skipped: no share_id found for share_name={share_name}")
 
     return pipeline_id
@@ -450,6 +564,12 @@ async def _update_pipeline_and_schedule(
         source_asset = _resolve_source_asset(pipeline_config, pipeline_name)
         target_asset = pipeline_config.get("target_asset") or source_asset.split(".")[-1]
         try:
+            _dbg(
+                "pipeline_flow.py:updated",
+                "DB write for updated pipeline",
+                {"pipeline_name": pipeline_name, "share_id": share_id, "share_pack_id": share_pack_id},
+                "H2",
+            )
             pipeline_uuid = await pipeline_repo.upsert_from_config(
                 share_id=share_id,
                 share_pack_id=share_pack_id,
@@ -468,9 +588,32 @@ async def _update_pipeline_and_schedule(
                 notification_emails=pipeline_config.get("notification", []),
                 created_by="orchestrator",
             )
+            _dbg(
+                "pipeline_flow.py:updated",
+                "DB write SUCCESS for updated pipeline",
+                {"pipeline_name": pipeline_name, "pipeline_uuid": pipeline_uuid},
+                "H2",
+            )
             created_db_records["pipelines"].append(pipeline_uuid)
         except Exception as db_err:
+            _dbg(
+                "pipeline_flow.py:updated",
+                "DB write FAILED for updated pipeline",
+                {"pipeline_name": pipeline_name, "error": str(db_err)},
+                "H2",
+            )
             logger.warning(f"Failed to log pipeline update {pipeline_name} in database: {db_err}")
+    else:
+        _dbg(
+            "pipeline_flow.py:updated",
+            "DB write SKIPPED - no share_id found",
+            {"pipeline_name": pipeline_name, "share_name": share_name},
+            "H2",
+        )
+        logger.warning(
+            f"Pipeline DB write skipped for '{pipeline_name}' (update): "
+            f"no share_id found for share_name={share_name} in share_pack={share_pack_id}"
+        )
 
 
 async def ensure_pipelines(

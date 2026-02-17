@@ -25,6 +25,31 @@ from dbrx_api.dltshr.share import remove_recipients_from_share
 from dbrx_api.dltshr.share import revoke_data_object_from_share
 from loguru import logger
 
+_DBG_LOG = "/home/nitinkeshav/jllt-projects/JLLT-EDP-DeltaShare/.cursor/debug.log"
+
+
+def _dbg(location: str, message: str, data: dict, hypothesis: str = "H4") -> None:  # noqa: D103
+    import json  # noqa: E401
+    import time
+
+    try:
+        with open(_DBG_LOG, "a") as f:
+            f.write(
+                json.dumps(
+                    {
+                        "hypothesisId": hypothesis,
+                        "location": location,
+                        "message": message,
+                        "data": {k: str(v) for k, v in data.items()},
+                        "timestamp": int(time.time() * 1000),
+                    },
+                    default=str,
+                )
+                + "\n"
+            )
+    except Exception:
+        pass
+
 
 def _assets_to_objects_dict(share_assets: List[str]) -> Dict[str, List[str]]:
     """Build objects_to_add/objects_to_revoke dict from share_assets (tables vs schemas)."""
@@ -181,6 +206,11 @@ async def ensure_shares(
 
                     share_id = uuid4()
                     try:
+                        _dbg(
+                            "share_flow.py:created",
+                            f"DB write for new share",
+                            {"share_name": share_name, "share_pack_id": share_pack_id},
+                        )
                         await share_repo.create_from_config(
                             share_id=share_id,
                             share_pack_id=share_pack_id,
@@ -192,7 +222,13 @@ async def ensure_shares(
                             recipients_attached=desired_recipients,
                             created_by="orchestrator",
                         )
+                        _dbg("share_flow.py:created", f"DB write SUCCESS for new share", {"share_name": share_name})
                     except Exception as db_err:
+                        _dbg(
+                            "share_flow.py:created",
+                            f"DB write FAILED for new share",
+                            {"share_name": share_name, "error": str(db_err)},
+                        )
                         logger.warning(f"Failed to log share in database: {db_err}")
                     created_db_records["shares"].append(share_id)
                     continue
@@ -242,6 +278,38 @@ async def ensure_shares(
                 or recipients_removed
             ):
                 logger.info(f"Share '{share_name}' objects and recipients already match config; no update needed")
+                try:
+                    _dbg(
+                        "share_flow.py:already_matching",
+                        f"DB write for already-matching share",
+                        {"share_name": share_name, "share_pack_id": share_pack_id},
+                    )
+                    await share_repo.upsert_from_config(
+                        share_pack_id=share_pack_id,
+                        share_name=share_name,
+                        databricks_share_id=share_name,
+                        share_assets=share_assets,
+                        recipients_attached=desired_recipients,
+                        created_by="orchestrator",
+                        share_id=None,
+                    )
+                    _dbg(
+                        "share_flow.py:already_matching",
+                        f"DB write SUCCESS for already-matching share",
+                        {"share_name": share_name},
+                    )
+                    logger.info(f"Ensured share '{share_name}' in DB (already matching)")
+                except Exception as db_err:
+                    _dbg(
+                        "share_flow.py:already_matching",
+                        f"DB write FAILED for already-matching share",
+                        {"share_name": share_name, "error": str(db_err)},
+                    )
+                    logger.warning(f"Failed to ensure matching share '{share_name}' in DB: {db_err}")
+                share_records = await share_repo.list_by_share_pack(share_pack_id)
+                share_row = next((r for r in share_records if r.get("share_name") == share_name), None)
+                if share_row:
+                    created_db_records["shares"].append(share_row["share_id"])
                 created_resources["shares"].append(f"{share_name} (already matching)")
                 continue
 
@@ -293,6 +361,11 @@ async def ensure_shares(
             logger.success(f"Updated share: {share_name}")
 
             try:
+                _dbg(
+                    "share_flow.py:updated",
+                    f"DB write for updated share",
+                    {"share_name": share_name, "share_pack_id": share_pack_id},
+                )
                 await share_repo.upsert_from_config(
                     share_pack_id=share_pack_id,
                     share_name=share_name,
@@ -302,7 +375,13 @@ async def ensure_shares(
                     created_by="orchestrator",
                     share_id=None,
                 )
+                _dbg("share_flow.py:updated", f"DB write SUCCESS for updated share", {"share_name": share_name})
             except Exception as db_err:
+                _dbg(
+                    "share_flow.py:updated",
+                    f"DB write FAILED for updated share",
+                    {"share_name": share_name, "error": str(db_err)},
+                )
                 logger.warning(f"Failed to log share update in database: {db_err}")
 
             share_records = await share_repo.list_by_share_pack(share_pack_id)
