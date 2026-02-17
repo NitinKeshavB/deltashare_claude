@@ -23,25 +23,27 @@ from dbrx_api.dltshr.share import get_share_recipients
 from dbrx_api.dltshr.share import get_shares
 from dbrx_api.dltshr.share import remove_recipients_from_share
 from dbrx_api.dltshr.share import revoke_data_object_from_share
+from dbrx_api.dltshr.share import update_share_description
 from loguru import logger
 
-_DBG_LOG = "/home/nitinkeshav/jllt-projects/JLLT-EDP-DeltaShare/.cursor/debug.log"
+_DLOG = "/home/nitinkeshav/jllt-projects/JLLT-EDP-DeltaShare/.cursor/debug.log"
 
 
-def _dbg(location: str, message: str, data: dict, hypothesis: str = "H4") -> None:  # noqa: D103
-    import json  # noqa: E401
-    import time
+def _dlog(loc: str, msg: str, data: dict, hyp: str = "H2") -> None:
+    """Append one NDJSON debug line."""
+    import json as _j
+    import time as _t
 
     try:
-        with open(_DBG_LOG, "a") as f:
-            f.write(
-                json.dumps(
+        with open(_DLOG, "a") as _f:
+            _f.write(
+                _j.dumps(
                     {
-                        "hypothesisId": hypothesis,
-                        "location": location,
-                        "message": message,
+                        "hypothesisId": hyp,
+                        "location": loc,
+                        "message": msg,
                         "data": {k: str(v) for k, v in data.items()},
-                        "timestamp": int(time.time() * 1000),
+                        "timestamp": int(_t.time() * 1000),
                     },
                     default=str,
                 )
@@ -157,6 +159,12 @@ async def ensure_shares(
             share_name = share_config["name"]
             share_assets = share_config.get("share_assets", [])
             desired_recipients = list(share_config.get("recipients", []))
+            delta_share_meta = share_config.get("delta_share") or {}
+            ext_catalog_name = delta_share_meta.get("ext_catalog_name") or ""
+            ext_schema_name = delta_share_meta.get("ext_schema_name") or ""
+            prefix_assetname = delta_share_meta.get("prefix_assetname") or ""
+            share_tags = delta_share_meta.get("tags") or share_config.get("tags") or []
+            desc = share_config.get("description") or share_config.get("comment", "")
 
             logger.info(f"Ensuring share: {share_name}")
 
@@ -164,7 +172,6 @@ async def ensure_shares(
 
             if existing is None:
                 # Share does not exist: create, add objects, add recipients (or treat "already exists" as update)
-                desc = share_config.get("description") or share_config.get("comment", "")
                 result = create_share(
                     dltshr_workspace_url=workspace_url,
                     share_name=share_name,
@@ -205,12 +212,20 @@ async def ensure_shares(
                             )
 
                     share_id = uuid4()
+                    _dlog(
+                        "share:new",
+                        "create",
+                        {
+                            "name": share_name,
+                            "desc": desc,
+                            "ext_cat": ext_catalog_name,
+                            "ext_sch": ext_schema_name,
+                            "prefix": prefix_assetname,
+                            "tags": str(share_tags),
+                        },
+                        "H2",
+                    )
                     try:
-                        _dbg(
-                            "share_flow.py:created",
-                            f"DB write for new share",
-                            {"share_name": share_name, "share_pack_id": share_pack_id},
-                        )
                         await share_repo.create_from_config(
                             share_id=share_id,
                             share_pack_id=share_pack_id,
@@ -220,15 +235,15 @@ async def ensure_shares(
                             storage_root="",
                             share_assets=share_assets,
                             recipients_attached=desired_recipients,
+                            ext_catalog_name=ext_catalog_name,
+                            ext_schema_name=ext_schema_name,
+                            prefix_assetname=prefix_assetname,
+                            share_tags=share_tags,
                             created_by="orchestrator",
                         )
-                        _dbg("share_flow.py:created", f"DB write SUCCESS for new share", {"share_name": share_name})
+                        _dlog("share:new", "OK", {"name": share_name}, "H2")
                     except Exception as db_err:
-                        _dbg(
-                            "share_flow.py:created",
-                            f"DB write FAILED for new share",
-                            {"share_name": share_name, "error": str(db_err)},
-                        )
+                        _dlog("share:new", "FAIL", {"name": share_name, "err": str(db_err)}, "H2")
                         logger.warning(f"Failed to log share in database: {db_err}")
                     created_db_records["shares"].append(share_id)
                     continue
@@ -278,33 +293,43 @@ async def ensure_shares(
                 or recipients_removed
             ):
                 logger.info(f"Share '{share_name}' objects and recipients already match config; no update needed")
-                try:
-                    _dbg(
-                        "share_flow.py:already_matching",
-                        f"DB write for already-matching share",
-                        {"share_name": share_name, "share_pack_id": share_pack_id},
+                # Update description in Databricks if changed
+                current_desc = (
+                    (existing.comment or "").strip() if hasattr(existing, "comment") and existing.comment else ""
+                )
+                if desc.strip() and desc.strip() != current_desc:
+                    desc_result = update_share_description(
+                        dltshr_workspace_url=workspace_url,
+                        share_name=share_name,
+                        description=desc.strip(),
                     )
+                    if desc_result is not None:
+                        logger.warning(f"Share description update for '{share_name}': {desc_result}")
+                _dlog(
+                    "share:match",
+                    "upsert",
+                    {"name": share_name, "desc": desc, "ext_cat": ext_catalog_name, "tags": str(share_tags)},
+                    "H2",
+                )
+                try:
                     await share_repo.upsert_from_config(
                         share_pack_id=share_pack_id,
                         share_name=share_name,
                         databricks_share_id=share_name,
                         share_assets=share_assets,
                         recipients_attached=desired_recipients,
+                        description=desc,
+                        ext_catalog_name=ext_catalog_name,
+                        ext_schema_name=ext_schema_name,
+                        prefix_assetname=prefix_assetname,
+                        share_tags=share_tags,
                         created_by="orchestrator",
                         share_id=None,
                     )
-                    _dbg(
-                        "share_flow.py:already_matching",
-                        f"DB write SUCCESS for already-matching share",
-                        {"share_name": share_name},
-                    )
+                    _dlog("share:match", "OK", {"name": share_name}, "H2")
                     logger.info(f"Ensured share '{share_name}' in DB (already matching)")
                 except Exception as db_err:
-                    _dbg(
-                        "share_flow.py:already_matching",
-                        f"DB write FAILED for already-matching share",
-                        {"share_name": share_name, "error": str(db_err)},
-                    )
+                    _dlog("share:match", "FAIL", {"name": share_name, "err": str(db_err)}, "H2")
                     logger.warning(f"Failed to ensure matching share '{share_name}' in DB: {db_err}")
                 share_records = await share_repo.list_by_share_pack(share_pack_id)
                 share_row = next((r for r in share_records if r.get("share_name") == share_name), None)
@@ -323,6 +348,19 @@ async def ensure_shares(
                     recipients_removed,
                 )
             )
+
+            # Update description in Databricks if changed
+            current_desc = (
+                (existing.comment or "").strip() if hasattr(existing, "comment") and existing.comment else ""
+            )
+            if desc.strip() and desc.strip() != current_desc:
+                desc_result = update_share_description(
+                    dltshr_workspace_url=workspace_url,
+                    share_name=share_name,
+                    description=desc.strip(),
+                )
+                if desc_result is not None:
+                    logger.warning(f"Share description update for '{share_name}': {desc_result}")
 
             if objects_added.get("tables") or objects_added.get("views") or objects_added.get("schemas"):
                 add_result = add_data_object_to_share(
@@ -360,28 +398,44 @@ async def ensure_shares(
             created_resources["shares"].append(f"{share_name} (updated)")
             logger.success(f"Updated share: {share_name}")
 
+            # Re-read actual objects from Databricks after modifications for accurate DB state
+            actual_objects = get_share_objects(share_name=share_name, dltshr_workspace_url=workspace_url)
+            actual_assets = (
+                actual_objects.get("tables", []) + actual_objects.get("views", []) + actual_objects.get("schemas", [])
+            )
+            actual_recipients = get_share_recipients(share_name=share_name, dltshr_workspace_url=workspace_url)
+
+            _dlog(
+                "share:upd",
+                "upsert",
+                {
+                    "name": share_name,
+                    "desc": desc,
+                    "assets": str(actual_assets[:3]),
+                    "recips": str(actual_recipients),
+                    "ext_cat": ext_catalog_name,
+                    "tags": str(share_tags),
+                },
+                "H5",
+            )
             try:
-                _dbg(
-                    "share_flow.py:updated",
-                    f"DB write for updated share",
-                    {"share_name": share_name, "share_pack_id": share_pack_id},
-                )
                 await share_repo.upsert_from_config(
                     share_pack_id=share_pack_id,
                     share_name=share_name,
                     databricks_share_id=share_name,
-                    share_assets=share_assets,
-                    recipients_attached=desired_recipients,
+                    share_assets=actual_assets,
+                    recipients_attached=actual_recipients,
+                    description=desc,
+                    ext_catalog_name=ext_catalog_name,
+                    ext_schema_name=ext_schema_name,
+                    prefix_assetname=prefix_assetname,
+                    share_tags=share_tags,
                     created_by="orchestrator",
                     share_id=None,
                 )
-                _dbg("share_flow.py:updated", f"DB write SUCCESS for updated share", {"share_name": share_name})
+                _dlog("share:upd", "OK", {"name": share_name}, "H5")
             except Exception as db_err:
-                _dbg(
-                    "share_flow.py:updated",
-                    f"DB write FAILED for updated share",
-                    {"share_name": share_name, "error": str(db_err)},
-                )
+                _dlog("share:upd", "FAIL", {"name": share_name, "err": str(db_err)}, "H5")
                 logger.warning(f"Failed to log share update in database: {db_err}")
 
             share_records = await share_repo.list_by_share_pack(share_pack_id)

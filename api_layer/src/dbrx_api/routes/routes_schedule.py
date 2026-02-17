@@ -879,6 +879,31 @@ async def delete_schedule_by_job_name(
                 detail=result,
             )
 
+    if hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None:
+        try:
+            from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
+
+            repo = PipelineRepository(request.app.state.domain_db_pool.pool)
+            await repo.update_schedule_from_api(
+                pipeline_name=pipeline_name,
+                databricks_job_id="",
+                cron_expression="",
+                timezone_str="UTC",
+                created_by="api",
+            )
+            logger.info(
+                "Cleared schedule in workflow DB after deletion",
+                pipeline_name=pipeline_name,
+                job_name=job_name,
+            )
+        except Exception as db_err:
+            logger.warning(
+                "Failed to clear schedule in workflow DB (Databricks delete succeeded)",
+                pipeline_name=pipeline_name,
+                job_name=job_name,
+                error=str(db_err),
+            )
+
     return {
         "message": f"Schedule '{job_name}' deleted successfully",
         "pipeline_name": pipeline_name,
@@ -942,6 +967,29 @@ async def delete_all_schedules_for_pipeline(
         pipeline_id=pipeline_id,
         job_name=None,
     )
+
+    if hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None:
+        try:
+            from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
+
+            repo = PipelineRepository(request.app.state.domain_db_pool.pool)
+            await repo.update_schedule_from_api(
+                pipeline_name=pipeline_name,
+                databricks_job_id="",
+                cron_expression="",
+                timezone_str="UTC",
+                created_by="api",
+            )
+            logger.info(
+                "Cleared all schedules in workflow DB after deletion",
+                pipeline_name=pipeline_name,
+            )
+        except Exception as db_err:
+            logger.warning(
+                "Failed to clear schedules in workflow DB (Databricks delete succeeded)",
+                pipeline_name=pipeline_name,
+                error=str(db_err),
+            )
 
     return {
         "message": result if isinstance(result, str) else "Schedules deleted successfully",

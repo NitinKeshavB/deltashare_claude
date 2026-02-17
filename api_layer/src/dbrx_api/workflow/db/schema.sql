@@ -310,6 +310,7 @@ CREATE TABLE IF NOT EXISTS deltashare.shares (
     share_pack_id           UUID,                            -- NULL for API-created shares
     share_name              VARCHAR(255) NOT NULL,
     databricks_share_id     VARCHAR(255),                     -- Set after provisioning (via regular UPDATE)
+    description             TEXT DEFAULT '',                      -- Share description/comment
     share_assets            JSONB NOT NULL DEFAULT '[]'::jsonb,  -- List of asset strings from YAML
     recipients              JSONB NOT NULL DEFAULT '[]'::jsonb,  -- List of recipient names
 

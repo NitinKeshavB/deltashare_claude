@@ -98,6 +98,18 @@ async def _run_incremental_migrations_impl(conn: asyncpg.Connection) -> None:
     except Exception as marker_err:
         logger.warning(f"deployment_marker on users (may already exist): {marker_err}")
 
+    # Add description column to shares table (existing DBs)
+    try:
+        await conn.execute(
+            """
+            ALTER TABLE deltashare.shares
+            ADD COLUMN IF NOT EXISTS description TEXT DEFAULT ''
+            """
+        )
+        logger.debug("Ensured description column on deltashare.shares")
+    except Exception as desc_err:
+        logger.warning(f"Column description on shares (may already exist): {desc_err}")
+
     # Allow NULL share_pack_id / share_id for API-created rows
     for table, col in (
         ("recipients", "share_pack_id"),

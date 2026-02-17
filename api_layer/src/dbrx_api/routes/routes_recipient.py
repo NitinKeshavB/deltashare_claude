@@ -29,6 +29,80 @@ from loguru import logger
 ROUTER_RECIPIENT = APIRouter(tags=["Recipients"])
 
 
+async def _sync_recipient_to_db(request: Request, recipient_name: str, workspace_url: str) -> None:
+    """Best-effort: re-read recipient from Databricks and sync current state to workflow DB."""
+    if not (hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None):
+        return
+    try:
+        # region agent log
+        import json as _json
+        import time as _time
+
+        open("/home/nitinkeshav/jllt-projects/JLLT-EDP-DeltaShare/.cursor/debug.log", "a").write(
+            _json.dumps(
+                {
+                    "location": "routes_recipient.py:_sync_recipient_to_db",
+                    "message": "enter",
+                    "data": {"recipient_name": recipient_name},
+                    "timestamp": int(_time.time() * 1000),
+                    "hypothesisId": "H1",
+                }
+            )
+            + "\n"
+        )
+        # endregion
+        from dbrx_api.workflow.db.repository_recipient import RecipientRepository
+
+        repo = RecipientRepository(request.app.state.domain_db_pool.pool)
+        updated = get_recipient_by_name(recipient_name, workspace_url)
+        if not updated:
+            return
+        current_ips: list = []
+        if updated.ip_access_list and getattr(updated.ip_access_list, "allowed_ip_addresses", None):
+            current_ips = list(updated.ip_access_list.allowed_ip_addresses)
+        rtype = "D2D" if updated.authentication_type == AuthenticationType.DATABRICKS else "D2O"
+        desc = ""
+        if hasattr(updated, "comment") and updated.comment:
+            desc = updated.comment.strip()
+        databricks_id = str(getattr(updated, "id", recipient_name) or recipient_name)
+        dbrx_org = None
+        if rtype == "D2D" and hasattr(updated, "data_recipient_global_metastore_id"):
+            dbrx_org = updated.data_recipient_global_metastore_id
+        await repo.create_or_upsert_from_api(
+            recipient_name=recipient_name,
+            databricks_recipient_id=databricks_id,
+            recipient_type=rtype,
+            ip_access_list=current_ips if rtype == "D2O" else None,
+            description=desc,
+            recipient_databricks_org=dbrx_org,
+            created_by="api",
+        )
+        logger.info("Synced recipient state to workflow DB after API update", recipient_name=recipient_name)
+        # region agent log
+        import json as _json
+        import time as _time
+
+        open("/home/nitinkeshav/jllt-projects/JLLT-EDP-DeltaShare/.cursor/debug.log", "a").write(
+            _json.dumps(
+                {
+                    "location": "routes_recipient.py:_sync_recipient_to_db",
+                    "message": "success",
+                    "data": {"recipient_name": recipient_name},
+                    "timestamp": int(_time.time() * 1000),
+                    "hypothesisId": "H1",
+                }
+            )
+            + "\n"
+        )
+        # endregion
+    except Exception as db_err:
+        logger.warning(
+            "Best-effort DB sync failed for recipient (Databricks op succeeded)",
+            recipient_name=recipient_name,
+            error=str(db_err),
+        )
+
+
 @ROUTER_RECIPIENT.get(
     "/recipients/{recipient_name}",
     responses={
@@ -518,6 +592,7 @@ async def rotate_recipient_tokens(
     else:
         response.status_code = status.HTTP_200_OK
         logger.info("Recipient token rotated successfully", recipient_name=recipient_name)
+        await _sync_recipient_to_db(request, recipient_name, workspace_url)
         return recipient
 
 
@@ -622,6 +697,7 @@ async def add_client_ip_to_databricks_opensharing(
     else:
         response.status_code = status.HTTP_200_OK
         logger.info("IP addresses added successfully to recipient", recipient_name=recipient_name)
+        await _sync_recipient_to_db(request, recipient_name, workspace_url)
     return recipient
 
 
@@ -744,6 +820,7 @@ async def revoke_client_ip_from_databricks_opensharing(
     else:
         response.status_code = status.HTTP_200_OK
         logger.info("IP addresses revoked successfully from recipient", recipient_name=recipient_name)
+        await _sync_recipient_to_db(request, recipient_name, workspace_url)
     return recipient
 
 
@@ -829,6 +906,7 @@ async def update_recipients_description(
     else:
         response.status_code = status.HTTP_200_OK
         logger.info("Recipient description updated successfully", recipient_name=recipient_name)
+        await _sync_recipient_to_db(request, recipient_name, workspace_url)
         return recipient
 
 
@@ -926,4 +1004,5 @@ async def update_recipients_expiration_time(
                 recipient_name=recipient_name,
                 expiration_time_in_days=expiration_time_in_days,
             )
+            await _sync_recipient_to_db(request, recipient_name, workspace_url)
         return recipient
