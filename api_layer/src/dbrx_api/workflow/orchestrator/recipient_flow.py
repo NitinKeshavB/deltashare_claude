@@ -284,6 +284,19 @@ async def ensure_recipients(
                 )
                 new_description = (recip_config.get("description") or "").strip()
                 description_matches = current_comment == new_description
+                _dlog(
+                    "recip:cmp",
+                    "desc_compare",
+                    {
+                        "name": recipient_name,
+                        "config_desc_raw": str(recip_config.get("description")),
+                        "config_desc_stripped": new_description,
+                        "dbrx_comment": current_comment,
+                        "desc_matches": str(description_matches),
+                        "config_keys": str(list(recip_config.keys())),
+                    },
+                    "H1",
+                )
 
                 if recipient_type == "D2O":
                     current_ips = set()
@@ -370,7 +383,10 @@ async def ensure_recipients(
                     {
                         "name": recipient_name,
                         "desc": (recip_config.get("description") or "").strip(),
-                        "ips": str(list(effective_ips) if recipient_type == "D2O" else []),
+                        "pre_update_ips": str(list(current_ips)),
+                        "effective_ips_for_db": str(list(effective_ips) if recipient_type == "D2O" else []),
+                        "config_ips_to_add": str(recip_config.get("recipient_ips_to_add")),
+                        "config_ips_to_remove": str(recip_config.get("recipient_ips_to_remove")),
                     },
                     "H1",
                 )
@@ -401,6 +417,17 @@ async def ensure_recipients(
             description_value = (recip_config.get("description") or "").strip()
             token_expiry_days = recip_config.get("token_expiry", 0)
             ip_list: List[str] = []
+            _dlog(
+                "recip:create_desc",
+                "new_recip_desc",
+                {
+                    "name": recipient_name,
+                    "config_desc_raw": str(recip_config.get("description")),
+                    "description_value": description_value,
+                    "config_keys": str(list(recip_config.keys())),
+                },
+                "H1",
+            )
 
             if recipient_type == "D2D":
                 recipient_identifier = recip_config.get("recipient_databricks_org") or recip_config.get(
