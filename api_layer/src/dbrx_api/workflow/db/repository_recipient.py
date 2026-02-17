@@ -58,6 +58,13 @@ class RecipientRepository(BaseRepository):
         """
         import json
 
+        # Check if recipient already exists (from previous share pack or API).
+        # Reuse its recipient_id so the SCD2 layer properly expires the old version
+        # instead of hitting a unique index violation on recipient_name.
+        existing = await self.list_by_recipient_name(recipient_name)
+        if existing:
+            recipient_id = existing[0]["recipient_id"]
+
         fields = {
             "share_pack_id": share_pack_id,
             "recipient_name": recipient_name,
@@ -72,27 +79,6 @@ class RecipientRepository(BaseRepository):
             "is_deleted": False,
             "request_source": "share_pack",
         }
-
-        # region agent log
-        import time as _t
-
-        open("/home/nitinkeshav/jllt-projects/JLLT-EDP-DeltaShare/.cursor/debug.log", "a").write(
-            json.dumps(
-                {
-                    "location": "repository_recipient.py:create_from_config",
-                    "message": "fields",
-                    "data": {
-                        "recipient_name": recipient_name,
-                        "description_param": str(description),
-                        "description_field": fields["description"],
-                    },
-                    "timestamp": int(_t.time() * 1000),
-                    "hypothesisId": "H1",
-                }
-            )
-            + "\n"
-        )
-        # endregion
 
         return await self.create_or_update(recipient_id, fields, created_by, "Provisioned from share pack")
 
@@ -115,7 +101,8 @@ class RecipientRepository(BaseRepository):
         Create or update a recipient in the data model (SCD2 + audit trail).
 
         If recipient_id is provided, use it. Otherwise look up by share_pack_id and
-        recipient_name; if found update that row, else create a new one.
+        recipient_name; if not found in current share pack, search across ALL share packs
+        by recipient_name to avoid unique index violations.
         Logs CREATED or UPDATED via BaseRepository.create_or_update (audit trail).
 
         Args:
@@ -138,8 +125,15 @@ class RecipientRepository(BaseRepository):
         import json
 
         if recipient_id is None:
+            # First: try current share pack
             existing_list = await self.list_by_share_pack(share_pack_id)
             match = next((r for r in existing_list if r.get("recipient_name") == recipient_name), None)
+            if not match:
+                # Fallback: search across ALL share packs by name.
+                # This handles cross-share-pack updates and avoids unique index violations
+                # on (recipient_name) WHERE is_current=true AND is_deleted=false.
+                all_records = await self.list_by_recipient_name(recipient_name)
+                match = all_records[0] if all_records else None
             recipient_id = match["recipient_id"] if match else uuid4()
             is_update = match is not None
         else:
@@ -162,28 +156,6 @@ class RecipientRepository(BaseRepository):
             "request_source": "share_pack",
         }
 
-        # region agent log
-        import time as _t
-
-        open("/home/nitinkeshav/jllt-projects/JLLT-EDP-DeltaShare/.cursor/debug.log", "a").write(
-            json.dumps(
-                {
-                    "location": "repository_recipient.py:upsert_from_config",
-                    "message": "fields",
-                    "data": {
-                        "recipient_name": recipient_name,
-                        "description_param": str(description),
-                        "description_field": fields["description"],
-                        "is_update": is_update,
-                    },
-                    "timestamp": int(_t.time() * 1000),
-                    "hypothesisId": "H1",
-                }
-            )
-            + "\n"
-        )
-        # endregion
-
         await self.create_or_update(recipient_id, fields, created_by, change_reason)
         return recipient_id
 
@@ -202,6 +174,7 @@ class RecipientRepository(BaseRepository):
         Create or update a recipient record from direct API/APIM (share_pack_id=NULL, request_source=api).
 
         If a current record exists with this recipient_name, upsert it; otherwise create new.
+        Preserves token_expiry_days and token_rotation from existing DB record when updating.
         """
         import json
 
@@ -209,9 +182,14 @@ class RecipientRepository(BaseRepository):
         if existing_list:
             recipient_id = existing_list[0]["recipient_id"]
             change_reason = "Updated via API"
+            # Preserve token fields from existing record (not available from Databricks API)
+            token_expiry = existing_list[0].get("token_expiry_days", 30) or 30
+            token_rotation_val = existing_list[0].get("token_rotation", False)
         else:
             recipient_id = uuid4()
             change_reason = "Created via API"
+            token_expiry = 30
+            token_rotation_val = False
 
         fields = {
             "share_pack_id": None,
@@ -221,35 +199,12 @@ class RecipientRepository(BaseRepository):
             "recipient_type": recipient_type,
             "recipient_databricks_org": recipient_databricks_org or "",
             "client_ip_addresses": json.dumps(ip_access_list or []),
-            "token_expiry_days": 30,
-            "token_rotation": False,
+            "token_expiry_days": token_expiry,
+            "token_rotation": token_rotation_val,
+            "description": description or "",
             "is_deleted": False,
             "request_source": "api",
         }
-        if description is not None:
-            fields["description"] = description
-
-        # region agent log
-        import time as _t
-
-        open("/home/nitinkeshav/jllt-projects/JLLT-EDP-DeltaShare/.cursor/debug.log", "a").write(
-            json.dumps(
-                {
-                    "location": "repository_recipient.py:create_or_upsert_from_api",
-                    "message": "fields",
-                    "data": {
-                        "recipient_name": recipient_name,
-                        "description_param": str(description),
-                        "has_desc_field": "description" in fields,
-                        "desc_field_val": fields.get("description", "MISSING"),
-                    },
-                    "timestamp": int(_t.time() * 1000),
-                    "hypothesisId": "H3",
-                }
-            )
-            + "\n"
-        )
-        # endregion
 
         await self.create_or_update(recipient_id, fields, created_by, change_reason)
         return recipient_id

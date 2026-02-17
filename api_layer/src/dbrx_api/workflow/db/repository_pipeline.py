@@ -43,6 +43,13 @@ class PipelineRepository(BaseRepository):
         created_by: str = "orchestrator",
     ) -> UUID:
         """Create a new pipeline from provisioning."""
+        # Check if pipeline already exists (from previous share pack or API).
+        # Reuse its pipeline_id so the SCD2 layer properly expires the old version
+        # instead of hitting a unique index violation on pipeline_name.
+        existing = await self.list_by_pipeline_name(pipeline_name)
+        if existing:
+            pipeline_id = existing[0]["pipeline_id"]
+
         fields = {
             "share_id": share_id,
             "share_pack_id": share_pack_id,
@@ -87,11 +94,18 @@ class PipelineRepository(BaseRepository):
     ) -> UUID:
         """Create or update a pipeline in the data model (SCD2 + audit trail)."""
         if pipeline_id is None:
+            # First: try current share pack
             existing_list = await self.list_by_share_pack(share_pack_id)
             match = next(
                 (r for r in existing_list if r.get("pipeline_name") == pipeline_name),
                 None,
             )
+            if not match:
+                # Fallback: search across ALL share packs by name.
+                # This handles cross-share-pack updates and avoids unique index violations
+                # on (pipeline_name) WHERE is_current=true AND is_deleted=false.
+                all_records = await self.list_by_pipeline_name(pipeline_name)
+                match = all_records[0] if all_records else None
             pipeline_id = match["pipeline_id"] if match else uuid4()
             is_update = match is not None
         else:
@@ -161,17 +175,29 @@ class PipelineRepository(BaseRepository):
         if existing_list:
             pipeline_id = existing_list[0]["pipeline_id"]
             change_reason = "Updated via API"
+            # Preserve share_pack_id and share_id from existing record (not available from Databricks API)
+            existing_share_pack_id = existing_list[0].get("share_pack_id")
+            existing_share_id = existing_list[0].get("share_id")
+            # Preserve schedule fields from existing record when not provided
+            existing_schedule_type = existing_list[0].get("schedule_type", "CRON") or "CRON"
+            existing_cron = existing_list[0].get("cron_expression", "") or ""
+            existing_tz = existing_list[0].get("cron_timezone", "UTC") or "UTC"
         else:
             pipeline_id = uuid4()
             change_reason = "Created via API"
+            existing_share_pack_id = None
+            existing_share_id = None
+            existing_schedule_type = "CRON"
+            existing_cron = ""
+            existing_tz = "UTC"
 
         asset = asset_name or pipeline_name
         source = source_table or pipeline_name
         target = target_table or pipeline_name
 
         fields: Dict[str, Any] = {
-            "share_pack_id": None,
-            "share_id": None,
+            "share_pack_id": existing_share_pack_id,
+            "share_id": existing_share_id,
             "pipeline_name": pipeline_name,
             "databricks_pipeline_id": databricks_pipeline_id,
             "asset_name": asset,
@@ -179,9 +205,9 @@ class PipelineRepository(BaseRepository):
             "target_table": target,
             "scd_type": scd_type,
             "key_columns": key_columns,
-            "schedule_type": schedule_type,
-            "cron_expression": cron_expression,
-            "cron_timezone": timezone,
+            "schedule_type": schedule_type or existing_schedule_type,
+            "cron_expression": cron_expression or existing_cron,
+            "cron_timezone": timezone or existing_tz,
             "serverless": serverless,
             "tags": json.dumps(tags or {}),
             "notification_list": json.dumps(notification_emails or []),

@@ -37,23 +37,6 @@ async def _sync_pipeline_to_db(request: Request, pipeline_name: str, workspace_u
     if not (hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None):
         return
     try:
-        # region agent log
-        import json as _json
-        import time as _time
-
-        open("/home/nitinkeshav/jllt-projects/JLLT-EDP-DeltaShare/.cursor/debug.log", "a").write(
-            _json.dumps(
-                {
-                    "location": "routes_pipelines.py:_sync_pipeline_to_db",
-                    "message": "enter",
-                    "data": {"pipeline_name": pipeline_name},
-                    "timestamp": int(_time.time() * 1000),
-                    "hypothesisId": "H3",
-                }
-            )
-            + "\n"
-        )
-        # endregion
         from databricks.sdk import WorkspaceClient
         from dbrx_api.dbrx_auth.token_gen import get_auth_token
         from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
@@ -93,23 +76,6 @@ async def _sync_pipeline_to_db(request: Request, pipeline_name: str, workspace_u
             created_by="api",
         )
         logger.info("Synced pipeline state to workflow DB after API update", pipeline_name=pipeline_name)
-        # region agent log
-        import json as _json
-        import time as _time
-
-        open("/home/nitinkeshav/jllt-projects/JLLT-EDP-DeltaShare/.cursor/debug.log", "a").write(
-            _json.dumps(
-                {
-                    "location": "routes_pipelines.py:_sync_pipeline_to_db",
-                    "message": "success",
-                    "data": {"pipeline_name": pipeline_name},
-                    "timestamp": int(_time.time() * 1000),
-                    "hypothesisId": "H3",
-                }
-            )
-            + "\n"
-        )
-        # endregion
     except Exception as db_err:
         logger.warning(
             "Best-effort DB sync failed for pipeline (Databricks op succeeded)",

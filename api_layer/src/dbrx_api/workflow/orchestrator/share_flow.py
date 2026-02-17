@@ -26,32 +26,6 @@ from dbrx_api.dltshr.share import revoke_data_object_from_share
 from dbrx_api.dltshr.share import update_share_description
 from loguru import logger
 
-_DLOG = "/home/nitinkeshav/jllt-projects/JLLT-EDP-DeltaShare/.cursor/debug.log"
-
-
-def _dlog(loc: str, msg: str, data: dict, hyp: str = "H2") -> None:
-    """Append one NDJSON debug line."""
-    import json as _j
-    import time as _t
-
-    try:
-        with open(_DLOG, "a") as _f:
-            _f.write(
-                _j.dumps(
-                    {
-                        "hypothesisId": hyp,
-                        "location": loc,
-                        "message": msg,
-                        "data": {k: str(v) for k, v in data.items()},
-                        "timestamp": int(_t.time() * 1000),
-                    },
-                    default=str,
-                )
-                + "\n"
-            )
-    except Exception:
-        pass
-
 
 def _assets_to_objects_dict(share_assets: List[str]) -> Dict[str, List[str]]:
     """Build objects_to_add/objects_to_revoke dict from share_assets (tables vs schemas)."""
@@ -212,19 +186,6 @@ async def ensure_shares(
                             )
 
                     share_id = uuid4()
-                    _dlog(
-                        "share:new",
-                        "create",
-                        {
-                            "name": share_name,
-                            "desc": desc,
-                            "ext_cat": ext_catalog_name,
-                            "ext_sch": ext_schema_name,
-                            "prefix": prefix_assetname,
-                            "tags": str(share_tags),
-                        },
-                        "H2",
-                    )
                     try:
                         await share_repo.create_from_config(
                             share_id=share_id,
@@ -241,9 +202,7 @@ async def ensure_shares(
                             share_tags=share_tags,
                             created_by="orchestrator",
                         )
-                        _dlog("share:new", "OK", {"name": share_name}, "H2")
                     except Exception as db_err:
-                        _dlog("share:new", "FAIL", {"name": share_name, "err": str(db_err)}, "H2")
                         logger.warning(f"Failed to log share in database: {db_err}")
                     created_db_records["shares"].append(share_id)
                     continue
@@ -305,12 +264,6 @@ async def ensure_shares(
                     )
                     if desc_result is not None:
                         logger.warning(f"Share description update for '{share_name}': {desc_result}")
-                _dlog(
-                    "share:match",
-                    "upsert",
-                    {"name": share_name, "desc": desc, "ext_cat": ext_catalog_name, "tags": str(share_tags)},
-                    "H2",
-                )
                 try:
                     await share_repo.upsert_from_config(
                         share_pack_id=share_pack_id,
@@ -326,13 +279,15 @@ async def ensure_shares(
                         created_by="orchestrator",
                         share_id=None,
                     )
-                    _dlog("share:match", "OK", {"name": share_name}, "H2")
                     logger.info(f"Ensured share '{share_name}' in DB (already matching)")
                 except Exception as db_err:
-                    _dlog("share:match", "FAIL", {"name": share_name, "err": str(db_err)}, "H2")
                     logger.warning(f"Failed to ensure matching share '{share_name}' in DB: {db_err}")
                 share_records = await share_repo.list_by_share_pack(share_pack_id)
                 share_row = next((r for r in share_records if r.get("share_name") == share_name), None)
+                if not share_row:
+                    # Fallback: search across all share packs by name
+                    all_share_records = await share_repo.list_by_share_name(share_name)
+                    share_row = all_share_records[0] if all_share_records else None
                 if share_row:
                     created_db_records["shares"].append(share_row["share_id"])
                 created_resources["shares"].append(f"{share_name} (already matching)")
@@ -405,19 +360,6 @@ async def ensure_shares(
             )
             actual_recipients = get_share_recipients(share_name=share_name, dltshr_workspace_url=workspace_url)
 
-            _dlog(
-                "share:upd",
-                "upsert",
-                {
-                    "name": share_name,
-                    "desc": desc,
-                    "assets": str(actual_assets[:3]),
-                    "recips": str(actual_recipients),
-                    "ext_cat": ext_catalog_name,
-                    "tags": str(share_tags),
-                },
-                "H5",
-            )
             try:
                 await share_repo.upsert_from_config(
                     share_pack_id=share_pack_id,
@@ -433,13 +375,15 @@ async def ensure_shares(
                     created_by="orchestrator",
                     share_id=None,
                 )
-                _dlog("share:upd", "OK", {"name": share_name}, "H5")
             except Exception as db_err:
-                _dlog("share:upd", "FAIL", {"name": share_name, "err": str(db_err)}, "H5")
                 logger.warning(f"Failed to log share update in database: {db_err}")
 
             share_records = await share_repo.list_by_share_pack(share_pack_id)
             share_row = next((r for r in share_records if r.get("share_name") == share_name), None)
+            if not share_row:
+                # Fallback: search across all share packs by name
+                all_share_records = await share_repo.list_by_share_name(share_name)
+                share_row = all_share_records[0] if all_share_records else None
             if share_row:
                 created_db_records["shares"].append(share_row["share_id"])
 

@@ -25,32 +25,6 @@ from dbrx_api.dltshr.recipient import update_recipient_description
 from dbrx_api.dltshr.recipient import update_recipient_expiration_time
 from loguru import logger
 
-_DLOG = "/home/nitinkeshav/jllt-projects/JLLT-EDP-DeltaShare/.cursor/debug.log"
-
-
-def _dlog(loc: str, msg: str, data: dict, hyp: str = "H1") -> None:
-    """Append one NDJSON debug line."""
-    import json as _j
-    import time as _t
-
-    try:
-        with open(_DLOG, "a") as _f:
-            _f.write(
-                _j.dumps(
-                    {
-                        "hypothesisId": hyp,
-                        "location": loc,
-                        "message": msg,
-                        "data": {k: str(v) for k, v in data.items()},
-                        "timestamp": int(_t.time() * 1000),
-                    },
-                    default=str,
-                )
-                + "\n"
-            )
-    except Exception:
-        pass
-
 
 def _ips_add_and_remove_from_config(
     recip_config: Dict[str, Any],
@@ -233,7 +207,7 @@ def _apply_recipient_updates(
             ip_access_list=list(ips_to_remove),
             dltshr_workspace_url=workspace_url,
         )
-        if result is None or (isinstance(result, str) and "error" in result.lower()):
+        if result is None or isinstance(result, str):
             raise RuntimeError(f"Failed to revoke IPs from {recipient_name}: {result}")
 
 
@@ -284,19 +258,6 @@ async def ensure_recipients(
                 )
                 new_description = (recip_config.get("description") or "").strip()
                 description_matches = current_comment == new_description
-                _dlog(
-                    "recip:cmp",
-                    "desc_compare",
-                    {
-                        "name": recipient_name,
-                        "config_desc_raw": str(recip_config.get("description")),
-                        "config_desc_stripped": new_description,
-                        "dbrx_comment": current_comment,
-                        "desc_matches": str(description_matches),
-                        "config_keys": str(list(recip_config.keys())),
-                    },
-                    "H1",
-                )
 
                 if recipient_type == "D2O":
                     current_ips = set()
@@ -322,12 +283,6 @@ async def ensure_recipients(
                     current_desc = (
                         (existing.comment or "").strip() if hasattr(existing, "comment") and existing.comment else ""
                     )
-                    _dlog(
-                        "recip:match",
-                        "upsert",
-                        {"name": recipient_name, "desc": current_desc, "ips": str(current_ips_list)},
-                        "H1",
-                    )
                     try:
                         await recipient_repo.upsert_from_config(
                             share_pack_id=share_pack_id,
@@ -345,10 +300,8 @@ async def ensure_recipients(
                             created_by="orchestrator",
                             recipient_id=None,
                         )
-                        _dlog("recip:match", "OK", {"name": recipient_name}, "H1")
                         logger.info(f"Ensured recipient '{recipient_name}' in DB (already matching)")
                     except Exception as db_err:
-                        _dlog("recip:match", "FAIL", {"name": recipient_name, "err": str(db_err)}, "H1")
                         logger.warning(f"Failed to ensure matching recipient '{recipient_name}' in DB: {db_err}")
                     created_resources["recipients"].append(f"{recipient_name} (already matching)")
                     continue
@@ -377,19 +330,6 @@ async def ensure_recipients(
                 effective_ips = (
                     _effective_ips_after_changes(recip_config, current_ips) if recipient_type == "D2O" else []
                 )
-                _dlog(
-                    "recip:upd",
-                    "upsert",
-                    {
-                        "name": recipient_name,
-                        "desc": (recip_config.get("description") or "").strip(),
-                        "pre_update_ips": str(list(current_ips)),
-                        "effective_ips_for_db": str(list(effective_ips) if recipient_type == "D2O" else []),
-                        "config_ips_to_add": str(recip_config.get("recipient_ips_to_add")),
-                        "config_ips_to_remove": str(recip_config.get("recipient_ips_to_remove")),
-                    },
-                    "H1",
-                )
                 try:
                     await recipient_repo.upsert_from_config(
                         share_pack_id=share_pack_id,
@@ -407,9 +347,7 @@ async def ensure_recipients(
                         created_by="orchestrator",
                         recipient_id=None,
                     )
-                    _dlog("recip:upd", "OK", {"name": recipient_name}, "H1")
                 except Exception as db_error:
-                    _dlog("recip:upd", "FAIL", {"name": recipient_name, "err": str(db_error)}, "H1")
                     logger.warning(f"Failed to log recipient update in database: {db_error}")
                 continue
 
@@ -417,17 +355,6 @@ async def ensure_recipients(
             description_value = (recip_config.get("description") or "").strip()
             token_expiry_days = recip_config.get("token_expiry", 0)
             ip_list: List[str] = []
-            _dlog(
-                "recip:create_desc",
-                "new_recip_desc",
-                {
-                    "name": recipient_name,
-                    "config_desc_raw": str(recip_config.get("description")),
-                    "description_value": description_value,
-                    "config_keys": str(list(recip_config.keys())),
-                },
-                "H1",
-            )
 
             if recipient_type == "D2D":
                 recipient_identifier = recip_config.get("recipient_databricks_org") or recip_config.get(
@@ -494,18 +421,6 @@ async def ensure_recipients(
             # Track in DB for rollback
             recipient_id = uuid4()
             created_ips = ip_list if (recipient_type == "D2O" and ip_list) else []
-            _dlog(
-                "recip:new",
-                "create",
-                {
-                    "name": recipient_name,
-                    "desc": description_value,
-                    "ips": str(created_ips),
-                    "token_exp": str(token_expiry_days),
-                    "token_rot": str(recip_config.get("token_rotation", False)),
-                },
-                "H1",
-            )
             try:
                 await recipient_repo.create_from_config(
                     recipient_id=recipient_id,
@@ -523,9 +438,7 @@ async def ensure_recipients(
                     description=description_value,
                     created_by="orchestrator",
                 )
-                _dlog("recip:new", "OK", {"name": recipient_name}, "H1")
             except Exception as db_error:
-                _dlog("recip:new", "FAIL", {"name": recipient_name, "err": str(db_error)}, "H1")
                 logger.warning(f"Failed to track recipient {recipient_name} in database: {db_error}")
             created_db_records["recipients"].append(recipient_id)
 

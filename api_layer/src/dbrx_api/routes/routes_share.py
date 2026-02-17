@@ -34,23 +34,6 @@ async def _sync_share_to_db(request: Request, share_name: str, workspace_url: st
     if not (hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None):
         return
     try:
-        # region agent log
-        import json as _json
-        import time as _time
-
-        open("/home/nitinkeshav/jllt-projects/JLLT-EDP-DeltaShare/.cursor/debug.log", "a").write(
-            _json.dumps(
-                {
-                    "location": "routes_share.py:_sync_share_to_db",
-                    "message": "enter",
-                    "data": {"share_name": share_name},
-                    "timestamp": int(_time.time() * 1000),
-                    "hypothesisId": "H2",
-                }
-            )
-            + "\n"
-        )
-        # endregion
         from dbrx_api.dltshr.share import get_share_objects
         from dbrx_api.dltshr.share import get_share_recipients
         from dbrx_api.workflow.db.repository_share import ShareRepository
@@ -75,23 +58,6 @@ async def _sync_share_to_db(request: Request, share_name: str, workspace_url: st
             created_by="api",
         )
         logger.info("Synced share state to workflow DB after API update", share_name=share_name)
-        # region agent log
-        import json as _json
-        import time as _time
-
-        open("/home/nitinkeshav/jllt-projects/JLLT-EDP-DeltaShare/.cursor/debug.log", "a").write(
-            _json.dumps(
-                {
-                    "location": "routes_share.py:_sync_share_to_db",
-                    "message": "success",
-                    "data": {"share_name": share_name},
-                    "timestamp": int(_time.time() * 1000),
-                    "hypothesisId": "H2",
-                }
-            )
-            + "\n"
-        )
-        # endregion
     except Exception as db_err:
         logger.warning(
             "Best-effort DB sync failed for share (Databricks op succeeded)",

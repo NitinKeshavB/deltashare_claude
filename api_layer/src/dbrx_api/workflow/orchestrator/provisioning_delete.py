@@ -19,6 +19,7 @@ from typing import Tuple
 from uuid import UUID
 
 from dbrx_api.dltshr.recipient import delete_recipient
+from dbrx_api.dltshr.recipient import get_recipients
 from dbrx_api.dltshr.share import delete_share
 from dbrx_api.dltshr.share import get_shares
 from dbrx_api.jobs.dbrx_pipelines import delete_pipeline
@@ -254,6 +255,21 @@ async def provision_sharepack_delete(pool, share_pack: Dict[str, Any]) -> None:
         await tracker.update(current_step)
         for recipient_name in recipient_names:
             try:
+                # Check if recipient exists in Databricks before deleting
+                existing_recipient = get_recipients(recipient_name, workspace_url)
+                if existing_recipient is None:
+                    logger.info(f"Recipient '{recipient_name}' does not exist in Databricks, skipping deletion")
+                    # Still soft-delete DB record if it exists
+                    recipients_list = await recipient_repo.list_by_recipient_name(recipient_name)
+                    for rec in recipients_list:
+                        await recipient_repo.soft_delete(
+                            rec["recipient_id"],
+                            deleted_by="orchestrator",
+                            deletion_reason=f"DELETE strategy: share pack {share_pack_id} (not found in Databricks)",
+                            request_source="share_pack",
+                        )
+                    continue
+
                 result = delete_recipient(
                     recipient_name=recipient_name,
                     dltshr_workspace_url=workspace_url,
@@ -261,16 +277,16 @@ async def provision_sharepack_delete(pool, share_pack: Dict[str, Any]) -> None:
                 if isinstance(result, str):
                     raise RuntimeError(f"Failed to delete recipient {recipient_name}: {result}")
                 logger.info(f"Deleted recipient: {recipient_name}")
-                recipients_list = await recipient_repo.list_by_share_pack(share_pack_uuid)
+
+                # Soft-delete all DB records for this recipient (across all share packs)
+                recipients_list = await recipient_repo.list_by_recipient_name(recipient_name)
                 for rec in recipients_list:
-                    if rec.get("recipient_name") == recipient_name:
-                        await recipient_repo.soft_delete(
-                            rec["recipient_id"],
-                            deleted_by="orchestrator",
-                            deletion_reason=f"DELETE strategy: share pack {share_pack_id}",
-                            request_source="share_pack",
-                        )
-                        break
+                    await recipient_repo.soft_delete(
+                        rec["recipient_id"],
+                        deleted_by="orchestrator",
+                        deletion_reason=f"DELETE strategy: share pack {share_pack_id}",
+                        request_source="share_pack",
+                    )
             except Exception as e:
                 logger.error(f"Failed to delete recipient {recipient_name}: {e}")
                 raise
