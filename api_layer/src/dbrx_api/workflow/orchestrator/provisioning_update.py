@@ -25,10 +25,14 @@ from dbrx_api.jobs.dbrx_schedule import update_timezone_for_schedule
 from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
 from dbrx_api.workflow.db.repository_recipient import RecipientRepository
 from dbrx_api.workflow.db.repository_share import ShareRepository
+from dbrx_api.workflow.orchestrator.db_persist import persist_pipelines_to_db
+from dbrx_api.workflow.orchestrator.db_persist import persist_recipients_to_db
+from dbrx_api.workflow.orchestrator.db_persist import persist_shares_to_db
 from dbrx_api.workflow.orchestrator.pipeline_flow import _rollback_pipelines
 from dbrx_api.workflow.orchestrator.pipeline_flow import ensure_pipelines
 from dbrx_api.workflow.orchestrator.provisioning import validate_metadata
 from dbrx_api.workflow.orchestrator.provisioning import validate_sharepack_config
+from dbrx_api.workflow.orchestrator.recipient_flow import _rollback_recipients
 from dbrx_api.workflow.orchestrator.recipient_flow import ensure_recipients
 from dbrx_api.workflow.orchestrator.share_flow import _rollback_shares
 from dbrx_api.workflow.orchestrator.share_flow import ensure_shares
@@ -74,15 +78,13 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
         "schedules": [],
     }
 
-    # Track database IDs for rollback
-    created_db_records = {
-        "recipients": [],  # List of (recipient_id, databricks_recipient_id)
-        "shares": [],  # List of (share_id, databricks_share_id)
-        "pipelines": [],  # List of (pipeline_id, databricks_pipeline_id)
-    }
     current_step = ""
+    recipient_rollback_list = []
+    recipient_db_entries = []
     share_rollback_list = []
+    share_db_entries = []
     pipeline_rollback_list = []
+    pipeline_db_entries = []
 
     try:
         import json
@@ -113,50 +115,45 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
         current_step = "Step 1/7: Initializing update"
         await tracker.update(current_step)
 
-        # Step 2: Ensure recipients (create if missing, update if exists; strategy-agnostic, with rollback)
+        # Step 2: Ensure recipients (Databricks only — no DB writes)
         if has_recipients:
             current_step = "Step 2/7: Creating/updating recipients"
             await tracker.update(current_step)
             await ensure_recipients(
                 workspace_url=workspace_url,
                 recipients_config=config["recipient"],
-                configurator=config["metadata"]["configurator"],
-                share_pack_id=share_pack_id,
-                recipient_repo=recipient_repo,
-                created_db_records=created_db_records,
+                rollback_list=recipient_rollback_list,
+                db_entries=recipient_db_entries,
                 created_resources=updated_resources,
             )
         else:
             logger.info("No recipients section - skipping recipient updates")
             await tracker.update("Step 2/7: Skipping recipients (not in config)")
 
-        # Step 3: Ensure shares (create if missing, update if exists; rollback on failure)
+        # Step 3: Ensure shares (Databricks only — no DB writes)
         if has_shares:
             current_step = "Step 3/7: Creating/updating shares"
             await tracker.update(current_step)
-            share_rollback_list = await ensure_shares(
+            await ensure_shares(
                 workspace_url=workspace_url,
                 shares_config=config["share"],
-                share_pack_id=share_pack_id,
-                share_repo=share_repo,
-                created_db_records=created_db_records,
+                rollback_list=share_rollback_list,
+                db_entries=share_db_entries,
                 created_resources=updated_resources,
             )
         else:
             logger.info("No shares section - skipping share updates")
             await tracker.update("Step 3/7: Skipping shares (not in config)")
 
-        # Step 4: Ensure pipelines (create if missing, update if exists; rollback on failure)
+        # Step 4: Ensure pipelines (Databricks only — no DB writes)
         if has_shares:
             current_step = "Step 4/7: Updating pipelines"
             await tracker.update(current_step)
-            pipeline_rollback_list = await ensure_pipelines(
+            await ensure_pipelines(
                 workspace_url=workspace_url,
                 shares_config=config["share"],
-                share_pack_id=share_pack_id,
-                share_repo=share_repo,
-                pipeline_repo=pipeline_repo,
-                created_db_records=created_db_records,
+                rollback_list=pipeline_rollback_list,
+                db_entries=pipeline_db_entries,
                 created_resources=updated_resources,
             )
 
@@ -166,6 +163,21 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
         else:
             await tracker.update("Step 4/7: Skipping pipelines (not in config)")
             await tracker.update("Step 5/7: Skipping schedules (no pipelines)")
+
+        # ALL Databricks ops succeeded → persist to DB
+        current_step = "Step 6/7: Persisting to database"
+        await tracker.update(current_step)
+
+        configurator = config["metadata"]["configurator"]
+        if recipient_db_entries:
+            await persist_recipients_to_db(recipient_db_entries, share_pack_id, configurator, recipient_repo)
+        share_name_to_id = {}
+        if share_db_entries:
+            share_name_to_id = await persist_shares_to_db(share_db_entries, share_pack_id, share_repo)
+        if pipeline_db_entries:
+            await persist_pipelines_to_db(
+                pipeline_db_entries, share_pack_id, share_name_to_id, share_repo, pipeline_repo
+            )
 
         # Mark as completed
         await tracker.complete()
@@ -183,7 +195,7 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
         logger.error(f"Update failed for {share_pack_id}: {e}", exc_info=True)
         logger.warning(f"Resources updated before failure: {updated_resources}")
 
-        # Rollback: Undo pipeline changes first, then share changes, then DB records
+        # Rollback Databricks only — no DB cleanup needed (DB was never written)
         if pipeline_rollback_list:
             logger.info("Rolling back pipeline changes in Databricks")
             try:
@@ -198,51 +210,12 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
             except Exception as rb_err:
                 logger.error(f"Share rollback failed: {rb_err}", exc_info=True)
 
-        # Rollback: Mark created database records as deleted (reverse order of creation)
-        logger.info("Starting rollback of database records (pipelines → shares → recipients)")
-        try:
-            # Rollback pipelines first (created last)
-            for pipeline_id in created_db_records["pipelines"]:
-                try:
-                    await pipeline_repo.soft_delete(
-                        pipeline_id,
-                        deleted_by="orchestrator",
-                        deletion_reason=f"Rollback due to provisioning failure: {str(e)[:200]}",
-                        request_source="share_pack",
-                    )
-                    logger.info(f"Rolled back pipeline {pipeline_id}")
-                except Exception as rb_error:
-                    logger.error(f"Failed to rollback pipeline {pipeline_id}: {rb_error}")
-
-            # Rollback shares
-            for share_id in created_db_records["shares"]:
-                try:
-                    await share_repo.soft_delete(
-                        share_id,
-                        deleted_by="orchestrator",
-                        deletion_reason=f"Rollback due to provisioning failure: {str(e)[:200]}",
-                        request_source="share_pack",
-                    )
-                    logger.info(f"Rolled back share {share_id}")
-                except Exception as rb_error:
-                    logger.error(f"Failed to rollback share {share_id}: {rb_error}")
-
-            # Rollback recipients (created first)
-            for recipient_id in created_db_records["recipients"]:
-                try:
-                    await recipient_repo.soft_delete(
-                        recipient_id,
-                        deleted_by="orchestrator",
-                        deletion_reason=f"Rollback due to provisioning failure: {str(e)[:200]}",
-                        request_source="share_pack",
-                    )
-                    logger.info(f"Rolled back recipient {recipient_id}")
-                except Exception as rb_error:
-                    logger.error(f"Failed to rollback recipient {recipient_id}: {rb_error}")
-
-            logger.success("Database rollback completed")
-        except Exception as rollback_error:
-            logger.error(f"Rollback failed: {rollback_error}", exc_info=True)
+        if recipient_rollback_list:
+            logger.info("Rolling back recipient changes in Databricks")
+            try:
+                _rollback_recipients(recipient_rollback_list, workspace_url)
+            except Exception as rb_err:
+                logger.error(f"Recipient rollback failed: {rb_err}", exc_info=True)
 
         raise
 

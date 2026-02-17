@@ -12,7 +12,6 @@ from typing import Dict
 from typing import List
 from typing import Optional
 from typing import Tuple
-from uuid import UUID
 from uuid import uuid4
 
 from dbrx_api.jobs.dbrx_pipelines import create_pipeline
@@ -162,20 +161,16 @@ def _rollback_pipelines(
                     logger.error(f"Rollback: failed to restore schedule for {_pipeline_name}: {e}")
 
 
-async def _create_pipeline_and_schedule(
+def _create_pipeline_and_schedule(
     workspace_url: str,
     share_name: str,
     share_config: Dict[str, Any],
     pipeline_config: Dict[str, Any],
     pipeline_name: str,
-    pipeline_repo: Any,
-    share_repo: Any,
-    share_pack_id: UUID,
-    created_db_records: Dict[str, List],
     created_resources: Dict[str, List],
-) -> Optional[str]:
+) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
     """
-    Create pipeline and optional schedule. Returns databricks pipeline_id or None on skip.
+    Create pipeline and optional schedule. Returns (databricks_pipeline_id, db_entry) or (None, None) on skip.
     Raises on failure. Does not append to rollback list (caller does).
     """
     delta_share_config = share_config.get("delta_share") or {}
@@ -221,51 +216,26 @@ async def _create_pipeline_and_schedule(
             if not existing_pipeline_id:
                 raise RuntimeError(f"Pipeline '{pipeline_name}' reported as existing but could not be found")
 
-            # Ensure pipeline is recorded in DB even for "already exists" case
-            share_records = await share_repo.list_by_share_pack(share_pack_id)
-            share_id = None
-            for rec in share_records:
-                if rec.get("share_name") == share_name:
-                    share_id = rec["share_id"]
-                    break
-            if not share_id:
-                # Fallback: search across all share packs by name
-                all_share_records = await share_repo.list_by_share_name(share_name)
-                if all_share_records:
-                    share_id = all_share_records[0]["share_id"]
-            if share_id:
-                source_asset = _resolve_source_asset(pipeline_config, pipeline_name)
-                target_asset = pipeline_config.get("target_asset") or source_asset.split(".")[-1]
-                cron_expr, tz = _extract_cron_timezone(pipeline_config, pipeline_name)
-                try:
-                    await pipeline_repo.upsert_from_config(
-                        share_id=share_id,
-                        share_pack_id=share_pack_id,
-                        pipeline_name=pipeline_name,
-                        databricks_pipeline_id=existing_pipeline_id,
-                        asset_name=target_asset,
-                        source_table=source_asset,
-                        target_table=target_asset,
-                        scd_type=pipeline_config.get("scd_type", "2"),
-                        key_columns=pipeline_config.get("key_columns", ""),
-                        schedule_type="CRON" if cron_expr else "CONTINUOUS",
-                        cron_expression=cron_expr,
-                        timezone=tz,
-                        serverless=pipeline_config.get("serverless", False),
-                        tags=pipeline_config.get("tags"),
-                        notification_emails=pipeline_config.get("notification", []),
-                        created_by="orchestrator",
-                    )
-                    logger.info(f"Ensured pipeline '{pipeline_name}' in DB (already exists)")
-                except Exception as db_err:
-                    logger.warning(f"Failed to ensure pipeline '{pipeline_name}' in DB (already exists): {db_err}")
-            else:
-                logger.warning(
-                    f"Pipeline DB write skipped for '{pipeline_name}' (already exists): "
-                    f"no share_id found for share_name={share_name}"
-                )
+            cron_expr, tz = _extract_cron_timezone(pipeline_config, pipeline_name)
+            db_entry = {
+                "action": "already_exists",
+                "share_name": share_name,
+                "pipeline_name": pipeline_name,
+                "databricks_pipeline_id": existing_pipeline_id,
+                "asset_name": target_asset,
+                "source_table": source_asset,
+                "target_table": target_asset,
+                "scd_type": pipeline_config.get("scd_type", "2"),
+                "key_columns": pipeline_config.get("key_columns", ""),
+                "schedule_type": "CRON" if cron_expr else "CONTINUOUS",
+                "cron_expression": cron_expr,
+                "timezone": tz,
+                "serverless": pipeline_config.get("serverless", False),
+                "tags": pipeline_config.get("tags"),
+                "notification_emails": pipeline_config.get("notification", []),
+            }
 
-            return existing_pipeline_id
+            return existing_pipeline_id, db_entry
         raise RuntimeError(f"Failed to create pipeline {pipeline_name}: {result}")
 
     pipeline_id = result.pipeline_id
@@ -317,63 +287,39 @@ async def _create_pipeline_and_schedule(
         else:
             created_resources.setdefault("schedules", []).append(f"{pipeline_name} (created)")
 
-    share_records = await share_repo.list_by_share_pack(share_pack_id)
-    share_id = None
-    for rec in share_records:
-        if rec.get("share_name") == share_name:
-            share_id = rec["share_id"]
-            break
-    if not share_id:
-        # Fallback: search across all share packs by name
-        all_share_records = await share_repo.list_by_share_name(share_name)
-        if all_share_records:
-            share_id = all_share_records[0]["share_id"]
-    if share_id:
-        schedule_type = "CRON" if cron_expr else "CONTINUOUS"
-        pipeline_id_db = uuid4()
-        try:
-            await pipeline_repo.create_from_config(
-                pipeline_id=pipeline_id_db,
-                share_id=share_id,
-                share_pack_id=share_pack_id,
-                pipeline_name=pipeline_name,
-                databricks_pipeline_id=pipeline_id,
-                asset_name=target_asset,
-                source_table=source_asset,
-                target_table=target_asset,
-                scd_type=pipeline_config.get("scd_type", "2"),
-                key_columns=pipeline_config.get("key_columns", ""),
-                schedule_type=schedule_type,
-                cron_expression=cron_expr,
-                timezone=timezone,
-                serverless=pipeline_config.get("serverless", False),
-                tags=pipeline_config.get("tags", {}),
-                notification_emails=pipeline_config.get("notification", []),
-                created_by="orchestrator",
-            )
-        except Exception as db_err:
-            logger.warning(f"Failed to log pipeline {pipeline_name} in database: {db_err}")
-        created_db_records["pipelines"].append(pipeline_id_db)
-    else:
-        logger.warning(f"Pipeline DB write skipped: no share_id found for share_name={share_name}")
+    pipeline_id_db = uuid4()
+    db_entry = {
+        "action": "created",
+        "pipeline_id": pipeline_id_db,
+        "share_name": share_name,
+        "pipeline_name": pipeline_name,
+        "databricks_pipeline_id": pipeline_id,
+        "asset_name": target_asset,
+        "source_table": source_asset,
+        "target_table": target_asset,
+        "scd_type": pipeline_config.get("scd_type", "2"),
+        "key_columns": pipeline_config.get("key_columns", ""),
+        "schedule_type": "CRON" if cron_expr else "CONTINUOUS",
+        "cron_expression": cron_expr,
+        "timezone": timezone,
+        "serverless": pipeline_config.get("serverless", False),
+        "tags": pipeline_config.get("tags", {}),
+        "notification_emails": pipeline_config.get("notification", []),
+    }
 
-    return pipeline_id
+    return pipeline_id, db_entry
 
 
-async def _update_pipeline_and_schedule(
+def _update_pipeline_and_schedule(
     workspace_url: str,
     pipeline_name: str,
     pipeline_id: str,
     pipeline_config: Dict[str, Any],
     share_config: Dict[str, Any],
-    pipeline_repo: Any,
-    share_repo: Any,
-    share_pack_id: UUID,
     share_name: str,
-    created_db_records: Dict[str, List],
     created_resources: Dict[str, List],
-) -> None:
-    """Update existing pipeline configuration and schedule; log to DB."""
+) -> Dict[str, Any]:
+    """Update existing pipeline configuration and schedule; return db_entry for deferred DB write."""
     existing = get_pipeline_by_name(
         dltshr_workspace_url=workspace_url,
         pipeline_name=pipeline_name,
@@ -494,181 +440,133 @@ async def _update_pipeline_and_schedule(
             )
             created_resources.setdefault("schedules", []).append(f"{pipeline_name} (schedule updated)")
 
-    share_records = await share_repo.list_by_share_pack(share_pack_id)
-    share_id = None
-    for rec in share_records:
-        if rec.get("share_name") == share_name:
-            share_id = rec["share_id"]
-            break
-    if not share_id:
-        # Fallback: search across all share packs by name
-        all_share_records = await share_repo.list_by_share_name(share_name)
-        if all_share_records:
-            share_id = all_share_records[0]["share_id"]
-    if share_id:
-        source_asset = _resolve_source_asset(pipeline_config, pipeline_name)
-        target_asset = pipeline_config.get("target_asset") or source_asset.split(".")[-1]
-        try:
-            pipeline_uuid = await pipeline_repo.upsert_from_config(
-                share_id=share_id,
-                share_pack_id=share_pack_id,
-                pipeline_name=pipeline_name,
-                databricks_pipeline_id=pipeline_id,
-                asset_name=target_asset,
-                source_table=source_asset,
-                target_table=target_asset,
-                scd_type=pipeline_config.get("scd_type", "2"),
-                key_columns=pipeline_config.get("key_columns", ""),
-                schedule_type="CRON" if cron_expr else "CONTINUOUS",
-                cron_expression=cron_expr,
-                timezone=timezone,
-                serverless=pipeline_config.get("serverless", False),
-                tags=pipeline_config.get("tags"),
-                notification_emails=pipeline_config.get("notification", []),
-                created_by="orchestrator",
-            )
-            created_db_records["pipelines"].append(pipeline_uuid)
-        except Exception as db_err:
-            logger.warning(f"Failed to log pipeline update {pipeline_name} in database: {db_err}")
-    else:
-        logger.warning(
-            f"Pipeline DB write skipped for '{pipeline_name}' (update): "
-            f"no share_id found for share_name={share_name} in share_pack={share_pack_id}"
-        )
+    source_asset = _resolve_source_asset(pipeline_config, pipeline_name)
+    target_asset = pipeline_config.get("target_asset") or source_asset.split(".")[-1]
+    db_entry = {
+        "action": "updated",
+        "share_name": share_name,
+        "pipeline_name": pipeline_name,
+        "databricks_pipeline_id": pipeline_id,
+        "asset_name": target_asset,
+        "source_table": source_asset,
+        "target_table": target_asset,
+        "scd_type": pipeline_config.get("scd_type", "2"),
+        "key_columns": pipeline_config.get("key_columns", ""),
+        "schedule_type": "CRON" if cron_expr else "CONTINUOUS",
+        "cron_expression": cron_expr,
+        "timezone": timezone,
+        "serverless": pipeline_config.get("serverless", False),
+        "tags": pipeline_config.get("tags"),
+        "notification_emails": pipeline_config.get("notification", []),
+    }
+
+    return db_entry
 
 
 async def ensure_pipelines(
     workspace_url: str,
     shares_config: List[Dict[str, Any]],
-    share_pack_id: UUID,
-    share_repo: Any,
-    pipeline_repo: Any,
-    created_db_records: Dict[str, List],
+    rollback_list: List[Tuple[str, ...]],
+    db_entries: List[Dict[str, Any]],
     created_resources: Optional[Dict[str, List]] = None,
-) -> List[Tuple[str, ...]]:
+) -> None:
     """
     Ensure all pipelines exist with desired config and schedules (strategy-agnostic).
-
-    - If pipeline does not exist: create pipeline and schedule; record for rollback.
-    - If pipeline exists: update configuration and schedule; no rollback (updates not reverted).
-    - On any failure: roll back created pipelines/schedules and raise with exact error.
-
-    Args:
-        workspace_url: Databricks workspace URL
-        shares_config: List of share config dicts (each may have pipelines)
-        share_pack_id: Share pack UUID
-        share_repo: ShareRepository instance
-        pipeline_repo: PipelineRepository instance
-        created_db_records: Dict with "pipelines" list (append share_id or pipeline_id for tracking)
-        created_resources: Optional dict with "pipelines" and "schedules" lists
-
-    Returns:
-        rollback_list: Tuples ("created", workspace_url, pipeline_id, pipeline_name) for rollback
+    Databricks operations only — no DB writes. Populates mutable rollback_list and db_entries.
+    On failure, raises without rollback — the orchestrator handles all rollback.
 
     Raises:
-        Exception: On first pipeline create/update failure, after rolling back created pipelines.
+        Exception: On first pipeline create/update failure (orchestrator handles rollback).
     """
     if created_resources is None:
         created_resources = {"pipelines": [], "schedules": []}
-    rollback_list: List[Tuple[str, ...]] = []
 
-    try:
-        for share_config in shares_config:
-            share_name = share_config.get("name", "")
-            pipelines = share_config.get("pipelines", [])
-            if not pipelines:
+    for share_config in shares_config:
+        share_name = share_config.get("name", "")
+        pipelines = share_config.get("pipelines", [])
+        if not pipelines:
+            continue
+
+        for pipeline_config in pipelines:
+            if not isinstance(pipeline_config, dict):
                 continue
+            pipeline_name = pipeline_config.get("name_prefix") or pipeline_config.get("name")
+            if not pipeline_name:
+                continue
+            pipeline_name = str(pipeline_name).strip()
 
-            for pipeline_config in pipelines:
-                if not isinstance(pipeline_config, dict):
-                    continue
-                pipeline_name = pipeline_config.get("name_prefix") or pipeline_config.get("name")
-                if not pipeline_name:
-                    continue
-                pipeline_name = str(pipeline_name).strip()
+            logger.info(f"Ensuring pipeline: {pipeline_name}")
 
-                logger.info(f"Ensuring pipeline: {pipeline_name}")
+            existing = get_pipeline_by_name(
+                dltshr_workspace_url=workspace_url,
+                pipeline_name=pipeline_name,
+            )
 
-                existing = get_pipeline_by_name(
-                    dltshr_workspace_url=workspace_url,
+            if existing is None:
+                pipeline_id, db_entry = _create_pipeline_and_schedule(
+                    workspace_url=workspace_url,
+                    share_name=share_name,
+                    share_config=share_config,
+                    pipeline_config=pipeline_config,
                     pipeline_name=pipeline_name,
+                    created_resources=created_resources,
                 )
-
-                if existing is None:
-                    pipeline_id = await _create_pipeline_and_schedule(
-                        workspace_url=workspace_url,
-                        share_name=share_name,
-                        share_config=share_config,
-                        pipeline_config=pipeline_config,
-                        pipeline_name=pipeline_name,
-                        pipeline_repo=pipeline_repo,
-                        share_repo=share_repo,
-                        share_pack_id=share_pack_id,
-                        created_db_records=created_db_records,
-                        created_resources=created_resources,
+                if pipeline_id:
+                    rollback_list.append(("created", workspace_url, pipeline_id, pipeline_name))
+                if db_entry:
+                    db_entries.append(db_entry)
+            else:
+                pipeline_id = existing.pipeline_id
+                # Capture previous state for rollback if a later step fails
+                spec = existing.spec
+                prev_config = copy.deepcopy(dict(spec.configuration)) if spec and spec.configuration else {}
+                prev_catalog = spec.catalog if spec else None
+                prev_target = spec.target if spec else None
+                prev_libraries = copy.deepcopy(spec.libraries) if spec and spec.libraries else None
+                prev_notifications = (
+                    copy.deepcopy(spec.notifications) if spec and getattr(spec, "notifications", None) else None
+                )
+                prev_tags = None
+                if spec and getattr(spec, "clusters", None) and len(spec.clusters) > 0:
+                    ct = getattr(spec.clusters[0], "custom_tags", None)
+                    prev_tags = dict(ct) if ct else None
+                prev_serverless = getattr(spec, "serverless", None) if spec else None
+                schedules, _ = list_schedules(
+                    dltshr_workspace_url=workspace_url,
+                    pipeline_id=pipeline_id,
+                )
+                prev_job_id = schedules[0]["job_id"] if schedules else None
+                prev_cron = ""
+                prev_timezone = "UTC"
+                if schedules and schedules[0].get("cron_schedule"):
+                    cs = schedules[0]["cron_schedule"]
+                    prev_cron = cs.get("cron_expression") or ""
+                    prev_timezone = cs.get("timezone") or "UTC"
+                rollback_list.append(
+                    (
+                        "updated",
+                        workspace_url,
+                        pipeline_id,
+                        pipeline_name,
+                        prev_config,
+                        prev_catalog,
+                        prev_target,
+                        prev_libraries,
+                        prev_notifications,
+                        prev_tags,
+                        prev_serverless,
+                        prev_job_id,
+                        prev_cron,
+                        prev_timezone,
                     )
-                    if pipeline_id:
-                        rollback_list.append(("created", workspace_url, pipeline_id, pipeline_name))
-                else:
-                    pipeline_id = existing.pipeline_id
-                    # Capture previous state for rollback if a later step fails
-                    spec = existing.spec
-                    prev_config = copy.deepcopy(dict(spec.configuration)) if spec and spec.configuration else {}
-                    prev_catalog = spec.catalog if spec else None
-                    prev_target = spec.target if spec else None
-                    prev_libraries = copy.deepcopy(spec.libraries) if spec and spec.libraries else None
-                    prev_notifications = (
-                        copy.deepcopy(spec.notifications) if spec and getattr(spec, "notifications", None) else None
-                    )
-                    prev_tags = None
-                    if spec and getattr(spec, "clusters", None) and len(spec.clusters) > 0:
-                        ct = getattr(spec.clusters[0], "custom_tags", None)
-                        prev_tags = dict(ct) if ct else None
-                    prev_serverless = getattr(spec, "serverless", None) if spec else None
-                    schedules, _ = list_schedules(
-                        dltshr_workspace_url=workspace_url,
-                        pipeline_id=pipeline_id,
-                    )
-                    prev_job_id = schedules[0]["job_id"] if schedules else None
-                    prev_cron = ""
-                    prev_timezone = "UTC"
-                    if schedules and schedules[0].get("cron_schedule"):
-                        cs = schedules[0]["cron_schedule"]
-                        prev_cron = cs.get("cron_expression") or ""
-                        prev_timezone = cs.get("timezone") or "UTC"
-                    rollback_list.append(
-                        (
-                            "updated",
-                            workspace_url,
-                            pipeline_id,
-                            pipeline_name,
-                            prev_config,
-                            prev_catalog,
-                            prev_target,
-                            prev_libraries,
-                            prev_notifications,
-                            prev_tags,
-                            prev_serverless,
-                            prev_job_id,
-                            prev_cron,
-                            prev_timezone,
-                        )
-                    )
-                    await _update_pipeline_and_schedule(
-                        workspace_url=workspace_url,
-                        pipeline_name=pipeline_name,
-                        pipeline_id=pipeline_id,
-                        pipeline_config=pipeline_config,
-                        share_config=share_config,
-                        pipeline_repo=pipeline_repo,
-                        share_repo=share_repo,
-                        share_pack_id=share_pack_id,
-                        share_name=share_name,
-                        created_db_records=created_db_records,
-                        created_resources=created_resources,
-                    )
-
-        return rollback_list
-    except Exception:
-        _rollback_pipelines(rollback_list, workspace_url)
-        raise
+                )
+                db_entry = _update_pipeline_and_schedule(
+                    workspace_url=workspace_url,
+                    pipeline_name=pipeline_name,
+                    pipeline_id=pipeline_id,
+                    pipeline_config=pipeline_config,
+                    share_config=share_config,
+                    share_name=share_name,
+                    created_resources=created_resources,
+                )
+                db_entries.append(db_entry)
