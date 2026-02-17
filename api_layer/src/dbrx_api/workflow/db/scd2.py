@@ -94,42 +94,6 @@ async def expire_and_insert_scd2(
     RETURNING record_id
     """
 
-    # region agent log
-    if table == "recipients":
-        import json as _j
-        import time as _t
-
-        try:
-            desc_val = "NOT_IN_COLUMNS"
-            ips_val = "NOT_IN_COLUMNS"
-            if "description" in columns:
-                desc_val = str(values[columns.index("description")])
-            if "client_ip_addresses" in columns:
-                ips_val = str(values[columns.index("client_ip_addresses")])
-            open("/home/nitinkeshav/jllt-projects/JLLT-EDP-DeltaShare/.cursor/debug.log", "a").write(
-                _j.dumps(
-                    {
-                        "location": "scd2.py:expire_and_insert_scd2",
-                        "message": "recipient_insert",
-                        "data": {
-                            "table": table,
-                            "entity_id": str(entity_id),
-                            "version": new_version,
-                            "columns": columns,
-                            "desc_value": desc_val,
-                            "ips_value": ips_val,
-                            "sql_preview": insert_sql[:200],
-                        },
-                        "timestamp": int(_t.time() * 1000),
-                        "hypothesisId": "H4",
-                    }
-                )
-                + "\n"
-            )
-        except Exception:
-            pass
-    # endregion
-
     record_id = await conn.fetchval(insert_sql, *values)
 
     logger.debug(f"SCD2 insert: {table}.{entity_id_column}={entity_id}, version={new_version}, record_id={record_id}")

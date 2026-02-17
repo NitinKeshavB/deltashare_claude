@@ -228,6 +228,11 @@ async def _create_pipeline_and_schedule(
                 if rec.get("share_name") == share_name:
                     share_id = rec["share_id"]
                     break
+            if not share_id:
+                # Fallback: search across all share packs by name
+                all_share_records = await share_repo.list_by_share_name(share_name)
+                if all_share_records:
+                    share_id = all_share_records[0]["share_id"]
             if share_id:
                 source_asset = _resolve_source_asset(pipeline_config, pipeline_name)
                 target_asset = pipeline_config.get("target_asset") or source_asset.split(".")[-1]
@@ -318,6 +323,11 @@ async def _create_pipeline_and_schedule(
         if rec.get("share_name") == share_name:
             share_id = rec["share_id"]
             break
+    if not share_id:
+        # Fallback: search across all share packs by name
+        all_share_records = await share_repo.list_by_share_name(share_name)
+        if all_share_records:
+            share_id = all_share_records[0]["share_id"]
     if share_id:
         schedule_type = "CRON" if cron_expr else "CONTINUOUS"
         pipeline_id_db = uuid4()
@@ -490,6 +500,11 @@ async def _update_pipeline_and_schedule(
         if rec.get("share_name") == share_name:
             share_id = rec["share_id"]
             break
+    if not share_id:
+        # Fallback: search across all share packs by name
+        all_share_records = await share_repo.list_by_share_name(share_name)
+        if all_share_records:
+            share_id = all_share_records[0]["share_id"]
     if share_id:
         source_asset = _resolve_source_asset(pipeline_config, pipeline_name)
         target_asset = pipeline_config.get("target_asset") or source_asset.split(".")[-1]

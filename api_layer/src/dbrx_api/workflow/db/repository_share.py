@@ -39,6 +39,13 @@ class ShareRepository(BaseRepository):
         created_by: str = "orchestrator",
     ) -> UUID:
         """Create a new share from provisioning."""
+        # Check if share already exists (from previous share pack or API).
+        # Reuse its share_id so the SCD2 layer properly expires the old version
+        # instead of hitting a unique index violation on share_name.
+        existing = await self.list_by_share_name(share_name)
+        if existing:
+            share_id = existing[0]["share_id"]
+
         fields = {
             "share_pack_id": share_pack_id,
             "share_name": share_name,
@@ -78,8 +85,15 @@ class ShareRepository(BaseRepository):
         Logs CREATED or UPDATED via BaseRepository.create_or_update (audit trail).
         """
         if share_id is None:
+            # First: try current share pack
             existing_list = await self.list_by_share_pack(share_pack_id)
             match = next((r for r in existing_list if r.get("share_name") == share_name), None)
+            if not match:
+                # Fallback: search across ALL share packs by name.
+                # This handles cross-share-pack updates and avoids unique index violations
+                # on (share_name) WHERE is_current=true AND is_deleted=false.
+                all_records = await self.list_by_share_name(share_name)
+                match = all_records[0] if all_records else None
             share_id = match["share_id"] if match else uuid4()
             is_update = match is not None
         else:
@@ -136,17 +150,35 @@ class ShareRepository(BaseRepository):
         if existing_list:
             share_id = existing_list[0]["share_id"]
             change_reason = "Updated via API"
+            # Preserve fields from existing record (not available from Databricks API)
+            existing_share_pack_id = existing_list[0].get("share_pack_id")
+            existing_ext_catalog = existing_list[0].get("ext_catalog_name", "") or ""
+            existing_ext_schema = existing_list[0].get("ext_schema_name", "") or ""
+            existing_prefix = existing_list[0].get("prefix_assetname", "") or ""
+            existing_tags = existing_list[0].get("share_tags", "[]") or "[]"
+            existing_storage_root = existing_list[0].get("storage_root", "") or ""
         else:
             share_id = uuid4()
             change_reason = "Created via API"
+            existing_share_pack_id = None
+            existing_ext_catalog = ""
+            existing_ext_schema = ""
+            existing_prefix = ""
+            existing_tags = "[]"
+            existing_storage_root = ""
 
         fields: Dict[str, Any] = {
-            "share_pack_id": None,
+            "share_pack_id": existing_share_pack_id,
             "share_name": share_name,
             "databricks_share_id": databricks_share_id,
             "share_assets": json.dumps(share_assets or []),
             "recipients": json.dumps(recipients_attached or []),
             "description": description or "",
+            "ext_catalog_name": existing_ext_catalog,
+            "ext_schema_name": existing_ext_schema,
+            "prefix_assetname": existing_prefix,
+            "share_tags": existing_tags,
+            "storage_root": existing_storage_root,
             "is_deleted": False,
             "request_source": "api",
         }
