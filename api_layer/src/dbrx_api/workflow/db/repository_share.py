@@ -32,6 +32,10 @@ class ShareRepository(BaseRepository):
         storage_root: str = "",
         share_assets: List[str] = None,
         recipients_attached: List[str] = None,
+        ext_catalog_name: Optional[str] = None,
+        ext_schema_name: Optional[str] = None,
+        prefix_assetname: Optional[str] = None,
+        share_tags: Optional[List[str]] = None,
         created_by: str = "orchestrator",
     ) -> UUID:
         """Create a new share from provisioning."""
@@ -39,8 +43,13 @@ class ShareRepository(BaseRepository):
             "share_pack_id": share_pack_id,
             "share_name": share_name,
             "databricks_share_id": databricks_share_id,
+            "description": description or "",
             "share_assets": json.dumps(share_assets or []),
             "recipients": json.dumps(recipients_attached or []),
+            "ext_catalog_name": ext_catalog_name or "",
+            "ext_schema_name": ext_schema_name or "",
+            "prefix_assetname": prefix_assetname or "",
+            "share_tags": json.dumps(share_tags or []),
             "is_deleted": False,
             "request_source": "share_pack",
         }
@@ -53,6 +62,11 @@ class ShareRepository(BaseRepository):
         databricks_share_id: str,
         share_assets: List[str],
         recipients_attached: List[str],
+        description: str = "",
+        ext_catalog_name: Optional[str] = None,
+        ext_schema_name: Optional[str] = None,
+        prefix_assetname: Optional[str] = None,
+        share_tags: Optional[List[str]] = None,
         created_by: str = "orchestrator",
         share_id: Optional[UUID] = None,
     ) -> UUID:
@@ -75,8 +89,13 @@ class ShareRepository(BaseRepository):
             "share_pack_id": share_pack_id,
             "share_name": share_name,
             "databricks_share_id": databricks_share_id,
+            "description": description or "",
             "share_assets": json.dumps(share_assets or []),
             "recipients": json.dumps(recipients_attached or []),
+            "ext_catalog_name": ext_catalog_name or "",
+            "ext_schema_name": ext_schema_name or "",
+            "prefix_assetname": prefix_assetname or "",
+            "share_tags": json.dumps(share_tags or []),
             "is_deleted": False,
             "request_source": "share_pack",
         }
@@ -102,10 +121,16 @@ class ShareRepository(BaseRepository):
         self,
         share_name: str,
         databricks_share_id: str,
+        share_assets: Optional[List[str]] = None,
+        recipients_attached: Optional[List[str]] = None,
+        description: str = "",
         created_by: str = "api",
     ) -> UUID:
         """
         Create or update a share record from direct API/APIM (share_pack_id=NULL, request_source=api).
+
+        When share_assets or recipients_attached are provided, they replace the stored values.
+        This is used after any Databricks share mutation to keep the DB in sync.
         """
         existing_list = await self.list_by_share_name(share_name)
         if existing_list:
@@ -115,12 +140,13 @@ class ShareRepository(BaseRepository):
             share_id = uuid4()
             change_reason = "Created via API"
 
-        fields = {
+        fields: Dict[str, Any] = {
             "share_pack_id": None,
             "share_name": share_name,
             "databricks_share_id": databricks_share_id,
-            "share_assets": json.dumps([]),
-            "recipients": json.dumps([]),
+            "share_assets": json.dumps(share_assets or []),
+            "recipients": json.dumps(recipients_attached or []),
+            "description": description or "",
             "is_deleted": False,
             "request_source": "api",
         }

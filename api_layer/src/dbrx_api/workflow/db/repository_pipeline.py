@@ -145,10 +145,17 @@ class PipelineRepository(BaseRepository):
         cron_expression: str = "",
         timezone: str = "UTC",
         serverless: bool = False,
+        key_columns: str = "",
+        scd_type: str = "2",
+        tags: Optional[Dict[str, str]] = None,
+        notification_emails: Optional[List[str]] = None,
         created_by: str = "api",
     ) -> UUID:
         """
-        Create or update a pipeline record from direct API/APIM (share_pack_id=NULL, share_id=NULL, request_source=api).
+        Create or update a pipeline record from direct API/APIM.
+
+        When tags or notification_emails are provided, they replace the stored values.
+        This is used after any Databricks pipeline mutation to keep the DB in sync.
         """
         existing_list = await self.list_by_pipeline_name(pipeline_name)
         if existing_list:
@@ -162,7 +169,7 @@ class PipelineRepository(BaseRepository):
         source = source_table or pipeline_name
         target = target_table or pipeline_name
 
-        fields = {
+        fields: Dict[str, Any] = {
             "share_pack_id": None,
             "share_id": None,
             "pipeline_name": pipeline_name,
@@ -170,14 +177,14 @@ class PipelineRepository(BaseRepository):
             "asset_name": asset,
             "source_table": source,
             "target_table": target,
-            "scd_type": "2",
-            "key_columns": "",
+            "scd_type": scd_type,
+            "key_columns": key_columns,
             "schedule_type": schedule_type,
             "cron_expression": cron_expression,
             "cron_timezone": timezone,
             "serverless": serverless,
-            "tags": json.dumps({}),
-            "notification_list": json.dumps([]),
+            "tags": json.dumps(tags or {}),
+            "notification_list": json.dumps(notification_emails or []),
             "is_deleted": False,
             "request_source": "api",
         }

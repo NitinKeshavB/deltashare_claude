@@ -33,8 +33,7 @@ class RecipientRepository(BaseRepository):
         ip_access_list: Optional[List[str]] = None,
         token_expiry_days: int = 30,
         token_rotation_enabled: bool = False,
-        activation_url: Optional[str] = None,
-        bearer_token: Optional[str] = None,
+        description: Optional[str] = None,
         created_by: str = "orchestrator",
     ) -> UUID:
         """
@@ -51,8 +50,7 @@ class RecipientRepository(BaseRepository):
             ip_access_list: IP allowlist (D2O only)
             token_expiry_days: Token expiry in days
             token_rotation_enabled: Enable token rotation
-            activation_url: Activation URL (D2O only)
-            bearer_token: Bearer token (D2O only, encrypted)
+            description: Recipient description/comment
             created_by: Who is creating
 
         Returns:
@@ -70,6 +68,7 @@ class RecipientRepository(BaseRepository):
             "client_ip_addresses": json.dumps(ip_access_list or []),
             "token_expiry_days": token_expiry_days,
             "token_rotation": token_rotation_enabled,
+            "description": description or "",
             "is_deleted": False,
             "request_source": "share_pack",
         }
@@ -87,8 +86,7 @@ class RecipientRepository(BaseRepository):
         ip_access_list: Optional[List[str]] = None,
         token_expiry_days: int = 30,
         token_rotation_enabled: bool = False,
-        activation_url: Optional[str] = None,
-        bearer_token: Optional[str] = None,
+        description: Optional[str] = None,
         created_by: str = "orchestrator",
         recipient_id: Optional[UUID] = None,
     ) -> UUID:
@@ -109,8 +107,7 @@ class RecipientRepository(BaseRepository):
             ip_access_list: IP allowlist (D2O only)
             token_expiry_days: Token expiry in days
             token_rotation_enabled: Enable token rotation
-            activation_url: Activation URL (D2O only)
-            bearer_token: Bearer token (D2O only)
+            description: Recipient description/comment
             created_by: Who is creating/updating
             recipient_id: If provided, use this business key; else resolve by share_pack_id + recipient_name
 
@@ -139,6 +136,7 @@ class RecipientRepository(BaseRepository):
             "client_ip_addresses": json.dumps(ip_access_list or []),
             "token_expiry_days": token_expiry_days,
             "token_rotation": token_rotation_enabled,
+            "description": description or "",
             "is_deleted": False,
             "request_source": "share_pack",
         }

@@ -210,6 +210,33 @@ def create_share(
     return response
 
 
+def update_share_description(
+    dltshr_workspace_url: str,
+    share_name: str,
+    description: str,
+) -> None:
+    """Update the description/comment on an existing share in Databricks.
+
+    Args:
+        dltshr_workspace_url: Databricks workspace URL
+        share_name: Share name
+        description: New description/comment for the share
+
+    Returns:
+        None on success, error message string on failure
+    """
+    try:
+        session_token = get_auth_token(datetime.now(timezone.utc))[0]
+        w_client = WorkspaceClient(host=dltshr_workspace_url, token=session_token)
+        w_client.shares.update(name=share_name, comment=description)
+        logger.info(f"Updated share description for '{share_name}'")
+        return None
+    except Exception as e:
+        err_msg = str(e)
+        logger.warning(f"Failed to update share description for '{share_name}': {err_msg}")
+        return f"Failed to update share description: {err_msg}"
+
+
 def add_data_object_to_share(
     dltshr_workspace_url: str,
     share_name: str,

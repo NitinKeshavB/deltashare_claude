@@ -25,23 +25,24 @@ from dbrx_api.dltshr.recipient import update_recipient_description
 from dbrx_api.dltshr.recipient import update_recipient_expiration_time
 from loguru import logger
 
-_DBG_LOG = "/home/nitinkeshav/jllt-projects/JLLT-EDP-DeltaShare/.cursor/debug.log"
+_DLOG = "/home/nitinkeshav/jllt-projects/JLLT-EDP-DeltaShare/.cursor/debug.log"
 
 
-def _dbg(location: str, message: str, data: dict, hypothesis: str = "H3") -> None:  # noqa: D103
-    import json  # noqa: E401
-    import time
+def _dlog(loc: str, msg: str, data: dict, hyp: str = "H1") -> None:
+    """Append one NDJSON debug line."""
+    import json as _j
+    import time as _t
 
     try:
-        with open(_DBG_LOG, "a") as f:
-            f.write(
-                json.dumps(
+        with open(_DLOG, "a") as _f:
+            _f.write(
+                _j.dumps(
                     {
-                        "hypothesisId": hypothesis,
-                        "location": location,
-                        "message": message,
+                        "hypothesisId": hyp,
+                        "location": loc,
+                        "message": msg,
                         "data": {k: str(v) for k, v in data.items()},
-                        "timestamp": int(time.time() * 1000),
+                        "timestamp": int(_t.time() * 1000),
                     },
                     default=str,
                 )
@@ -305,12 +306,16 @@ async def ensure_recipients(
                         if existing.ip_access_list and getattr(existing.ip_access_list, "allowed_ip_addresses", None)
                         else []
                     )
+                    current_desc = (
+                        (existing.comment or "").strip() if hasattr(existing, "comment") and existing.comment else ""
+                    )
+                    _dlog(
+                        "recip:match",
+                        "upsert",
+                        {"name": recipient_name, "desc": current_desc, "ips": str(current_ips_list)},
+                        "H1",
+                    )
                     try:
-                        _dbg(
-                            "recipient_flow.py:already_matching",
-                            f"DB write for already-matching recipient",
-                            {"recipient_name": recipient_name, "share_pack_id": share_pack_id},
-                        )
                         await recipient_repo.upsert_from_config(
                             share_pack_id=share_pack_id,
                             recipient_name=recipient_name,
@@ -323,21 +328,14 @@ async def ensure_recipients(
                             ip_access_list=current_ips_list if recipient_type == "D2O" else [],
                             token_expiry_days=recip_config.get("token_expiry", 0),
                             token_rotation_enabled=recip_config.get("token_rotation", False),
+                            description=current_desc,
                             created_by="orchestrator",
                             recipient_id=None,
                         )
-                        _dbg(
-                            "recipient_flow.py:already_matching",
-                            f"DB write SUCCESS for already-matching recipient",
-                            {"recipient_name": recipient_name},
-                        )
+                        _dlog("recip:match", "OK", {"name": recipient_name}, "H1")
                         logger.info(f"Ensured recipient '{recipient_name}' in DB (already matching)")
                     except Exception as db_err:
-                        _dbg(
-                            "recipient_flow.py:already_matching",
-                            f"DB write FAILED for already-matching recipient",
-                            {"recipient_name": recipient_name, "error": str(db_err)},
-                        )
+                        _dlog("recip:match", "FAIL", {"name": recipient_name, "err": str(db_err)}, "H1")
                         logger.warning(f"Failed to ensure matching recipient '{recipient_name}' in DB: {db_err}")
                     created_resources["recipients"].append(f"{recipient_name} (already matching)")
                     continue
@@ -366,12 +364,17 @@ async def ensure_recipients(
                 effective_ips = (
                     _effective_ips_after_changes(recip_config, current_ips) if recipient_type == "D2O" else []
                 )
+                _dlog(
+                    "recip:upd",
+                    "upsert",
+                    {
+                        "name": recipient_name,
+                        "desc": (recip_config.get("description") or "").strip(),
+                        "ips": str(list(effective_ips) if recipient_type == "D2O" else []),
+                    },
+                    "H1",
+                )
                 try:
-                    _dbg(
-                        "recipient_flow.py:updated",
-                        f"DB write for updated recipient",
-                        {"recipient_name": recipient_name, "share_pack_id": share_pack_id},
-                    )
                     await recipient_repo.upsert_from_config(
                         share_pack_id=share_pack_id,
                         recipient_name=recipient_name,
@@ -384,26 +387,20 @@ async def ensure_recipients(
                         ip_access_list=list(effective_ips) if recipient_type == "D2O" else [],
                         token_expiry_days=recip_config.get("token_expiry", 0),
                         token_rotation_enabled=recip_config.get("token_rotation", False),
+                        description=(recip_config.get("description") or "").strip(),
                         created_by="orchestrator",
                         recipient_id=None,
                     )
-                    _dbg(
-                        "recipient_flow.py:updated",
-                        f"DB write SUCCESS for updated recipient",
-                        {"recipient_name": recipient_name},
-                    )
+                    _dlog("recip:upd", "OK", {"name": recipient_name}, "H1")
                 except Exception as db_error:
-                    _dbg(
-                        "recipient_flow.py:updated",
-                        f"DB write FAILED for updated recipient",
-                        {"recipient_name": recipient_name, "error": str(db_error)},
-                    )
+                    _dlog("recip:upd", "FAIL", {"name": recipient_name, "err": str(db_error)}, "H1")
                     logger.warning(f"Failed to log recipient update in database: {db_error}")
                 continue
 
             # Recipient does not exist: create
             description_value = (recip_config.get("description") or "").strip()
             token_expiry_days = recip_config.get("token_expiry", 0)
+            ip_list: List[str] = []
 
             if recipient_type == "D2D":
                 recipient_identifier = recip_config.get("recipient_databricks_org") or recip_config.get(
@@ -469,12 +466,20 @@ async def ensure_recipients(
 
             # Track in DB for rollback
             recipient_id = uuid4()
+            created_ips = ip_list if (recipient_type == "D2O" and ip_list) else []
+            _dlog(
+                "recip:new",
+                "create",
+                {
+                    "name": recipient_name,
+                    "desc": description_value,
+                    "ips": str(created_ips),
+                    "token_exp": str(token_expiry_days),
+                    "token_rot": str(recip_config.get("token_rotation", False)),
+                },
+                "H1",
+            )
             try:
-                _dbg(
-                    "recipient_flow.py:created",
-                    f"DB write for new recipient",
-                    {"recipient_name": recipient_name, "share_pack_id": share_pack_id},
-                )
                 await recipient_repo.create_from_config(
                     recipient_id=recipient_id,
                     share_pack_id=share_pack_id,
@@ -485,20 +490,15 @@ async def ensure_recipients(
                     recipient_databricks_org=recip_config.get("recipient_databricks_org")
                     if recipient_type == "D2D"
                     else None,
-                    ip_access_list=recip_config.get("recipient_ips") or recip_config.get("recipient_ips_to_add") or [],
+                    ip_access_list=created_ips,
+                    token_expiry_days=token_expiry_days,
+                    token_rotation_enabled=recip_config.get("token_rotation", False),
+                    description=description_value,
                     created_by="orchestrator",
                 )
-                _dbg(
-                    "recipient_flow.py:created",
-                    f"DB write SUCCESS for new recipient",
-                    {"recipient_name": recipient_name},
-                )
+                _dlog("recip:new", "OK", {"name": recipient_name}, "H1")
             except Exception as db_error:
-                _dbg(
-                    "recipient_flow.py:created",
-                    f"DB write FAILED for new recipient",
-                    {"recipient_name": recipient_name, "error": str(db_error)},
-                )
+                _dlog("recip:new", "FAIL", {"name": recipient_name, "err": str(db_error)}, "H1")
                 logger.warning(f"Failed to track recipient {recipient_name} in database: {db_error}")
             created_db_records["recipients"].append(recipient_id)
 
