@@ -114,6 +114,9 @@ async def provision_sharepack_delete(pool, share_pack: Dict[str, Any]) -> None:
     share_repo = ShareRepository(pool)
     pipeline_repo = PipelineRepository(pool)
 
+    # Deferred soft-deletes: collect during Databricks ops, persist only after ALL succeed
+    pending_soft_deletes: List[Tuple[Any, UUID, str]] = []  # (repo, entity_id, deletion_reason)
+
     # share_specs: [(share_name, explicit_pipeline_names), ...]
 
     current_step = ""
@@ -177,21 +180,33 @@ async def provision_sharepack_delete(pool, share_pack: Dict[str, Any]) -> None:
                             if result is not None:
                                 raise RuntimeError(f"Failed to delete pipeline {name_prefix}: {result}")
                             logger.info(f"Deleted pipeline (explicit): {name_prefix}")
-                            if share_pack_uuid:
-                                for rec in pipelines_list:
-                                    if rec.get("pipeline_name") == name_prefix:
-                                        await pipeline_repo.soft_delete(
+                            # Collect DB soft-delete for later
+                            for rec in pipelines_list:
+                                if rec.get("pipeline_name") == name_prefix:
+                                    pending_soft_deletes.append(
+                                        (
+                                            pipeline_repo,
                                             rec["pipeline_id"],
-                                            deleted_by="orchestrator",
-                                            deletion_reason=f"DELETE strategy: share pack {share_pack_id}",
-                                            request_source="share_pack",
+                                            f"DELETE strategy: share pack {share_pack_id}",
                                         )
-                                        break
+                                    )
+                                    break
                         else:
                             logger.info(
                                 "Pipeline '%s' does not exist in Databricks, skipping deletion",
                                 name_prefix,
                             )
+                            # Collect DB soft-delete for later (not found in Databricks)
+                            for rec in pipelines_list:
+                                if rec.get("pipeline_name") == name_prefix:
+                                    pending_soft_deletes.append(
+                                        (
+                                            pipeline_repo,
+                                            rec["pipeline_id"],
+                                            f"DELETE strategy: share pack {share_pack_id} (not found in Databricks)",
+                                        )
+                                    )
+                                    break
                     except Exception as e:
                         logger.error(f"Failed to delete pipeline {name_prefix}: {e}")
                         raise
@@ -229,28 +244,41 @@ async def provision_sharepack_delete(pool, share_pack: Dict[str, Any]) -> None:
                     except Exception as e:
                         logger.warning(f"Failed to unschedule {pipeline_name}: {e}")
 
-            # Delete share in Databricks and soft-delete in DB (skip if share does not exist)
+            # Delete share in Databricks (collect soft-delete for later)
             existing_share = get_shares(share_name=share_name, dltshr_workspace_url=workspace_url)
             if existing_share is None:
                 logger.info(f"Share '{share_name}' does not exist in Databricks, skipping deletion")
+                # Collect DB soft-delete for later (not found in Databricks)
+                share_records = await share_repo.list_by_share_name(share_name)
+                for rec in share_records:
+                    pending_soft_deletes.append(
+                        (
+                            share_repo,
+                            rec["share_id"],
+                            f"DELETE strategy: share pack {share_pack_id} (not found in Databricks)",
+                        )
+                    )
                 continue
             try:
                 result = delete_share(share_name=share_name, dltshr_workspace_url=workspace_url)
                 if result is not None:
                     raise RuntimeError(f"Failed to delete share {share_name}: {result}")
                 logger.info(f"Deleted share: {share_name}")
-                if share_rec:
-                    await share_repo.soft_delete(
-                        share_rec["share_id"],
-                        deleted_by="orchestrator",
-                        deletion_reason=f"DELETE strategy: share pack {share_pack_id}",
-                        request_source="share_pack",
+                # Collect DB soft-delete for later (across all share packs)
+                share_records = [share_rec] if share_rec else await share_repo.list_by_share_name(share_name)
+                for rec in share_records:
+                    pending_soft_deletes.append(
+                        (
+                            share_repo,
+                            rec["share_id"],
+                            f"DELETE strategy: share pack {share_pack_id}",
+                        )
                     )
             except Exception as e:
                 logger.error(f"Failed to delete share {share_name}: {e}")
                 raise
 
-        # Step 3: Delete recipients
+        # Step 3: Delete recipients in Databricks (collect soft-deletes for later)
         current_step = "Step 3/4: Deleting recipients"
         await tracker.update(current_step)
         for recipient_name in recipient_names:
@@ -259,14 +287,15 @@ async def provision_sharepack_delete(pool, share_pack: Dict[str, Any]) -> None:
                 existing_recipient = get_recipients(recipient_name, workspace_url)
                 if existing_recipient is None:
                     logger.info(f"Recipient '{recipient_name}' does not exist in Databricks, skipping deletion")
-                    # Still soft-delete DB record if it exists
+                    # Collect DB soft-delete for later (not found in Databricks)
                     recipients_list = await recipient_repo.list_by_recipient_name(recipient_name)
                     for rec in recipients_list:
-                        await recipient_repo.soft_delete(
-                            rec["recipient_id"],
-                            deleted_by="orchestrator",
-                            deletion_reason=f"DELETE strategy: share pack {share_pack_id} (not found in Databricks)",
-                            request_source="share_pack",
+                        pending_soft_deletes.append(
+                            (
+                                recipient_repo,
+                                rec["recipient_id"],
+                                f"DELETE strategy: share pack {share_pack_id} (not found in Databricks)",
+                            )
                         )
                     continue
 
@@ -278,21 +307,33 @@ async def provision_sharepack_delete(pool, share_pack: Dict[str, Any]) -> None:
                     raise RuntimeError(f"Failed to delete recipient {recipient_name}: {result}")
                 logger.info(f"Deleted recipient: {recipient_name}")
 
-                # Soft-delete all DB records for this recipient (across all share packs)
+                # Collect DB soft-delete for later (across all share packs)
                 recipients_list = await recipient_repo.list_by_recipient_name(recipient_name)
                 for rec in recipients_list:
-                    await recipient_repo.soft_delete(
-                        rec["recipient_id"],
-                        deleted_by="orchestrator",
-                        deletion_reason=f"DELETE strategy: share pack {share_pack_id}",
-                        request_source="share_pack",
+                    pending_soft_deletes.append(
+                        (
+                            recipient_repo,
+                            rec["recipient_id"],
+                            f"DELETE strategy: share pack {share_pack_id}",
+                        )
                     )
             except Exception as e:
                 logger.error(f"Failed to delete recipient {recipient_name}: {e}")
                 raise
 
-        current_step = "Step 4/4: DELETE completed"
+        # Step 4: All Databricks operations succeeded — now persist DB soft-deletes
+        current_step = "Step 4/4: Persisting DB soft-deletes"
         await tracker.update(current_step)
+        if pending_soft_deletes:
+            for repo, entity_id, reason in pending_soft_deletes:
+                await repo.soft_delete(
+                    entity_id,
+                    deleted_by="orchestrator",
+                    deletion_reason=reason,
+                    request_source="share_pack",
+                )
+            logger.info(f"Soft-deleted {len(pending_soft_deletes)} DB record(s) for share pack {share_pack_id}")
+
         await tracker.complete()
         logger.success(f"Share pack {share_pack_id} DELETE strategy completed")
 
