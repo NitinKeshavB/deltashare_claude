@@ -156,7 +156,6 @@ class ShareRepository(BaseRepository):
             existing_ext_schema = existing_list[0].get("ext_schema_name", "") or ""
             existing_prefix = existing_list[0].get("prefix_assetname", "") or ""
             existing_tags = existing_list[0].get("share_tags", "[]") or "[]"
-            existing_storage_root = existing_list[0].get("storage_root", "") or ""
         else:
             share_id = uuid4()
             change_reason = "Created via API"
@@ -165,7 +164,6 @@ class ShareRepository(BaseRepository):
             existing_ext_schema = ""
             existing_prefix = ""
             existing_tags = "[]"
-            existing_storage_root = ""
 
         fields: Dict[str, Any] = {
             "share_pack_id": existing_share_pack_id,
@@ -178,7 +176,6 @@ class ShareRepository(BaseRepository):
             "ext_schema_name": existing_ext_schema,
             "prefix_assetname": existing_prefix,
             "share_tags": existing_tags,
-            "storage_root": existing_storage_root,
             "is_deleted": False,
             "request_source": "api",
         }

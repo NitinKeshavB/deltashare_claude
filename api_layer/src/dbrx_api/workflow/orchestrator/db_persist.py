@@ -114,9 +114,7 @@ async def persist_shares_to_db(
                 share_name_to_id[share_name] = returned_id
             logger.info(f"Persisted share '{share_name}' to DB ({action})")
         except Exception as db_err:
-            logger.opt(exception=True).warning(
-                f"Failed to persist share '{share_name}' ({action}) to DB: {db_err}"
-            )
+            logger.opt(exception=True).warning(f"Failed to persist share '{share_name}' ({action}) to DB: {db_err}")
 
     return share_name_to_id
 
@@ -146,8 +144,7 @@ async def persist_pipelines_to_db(
 
         if not share_id:
             logger.warning(
-                f"Pipeline DB write skipped for '{pipeline_name}': "
-                f"no share_id found for share_name={share_name}"
+                f"Pipeline DB write skipped for '{pipeline_name}': " f"no share_id found for share_name={share_name}"
             )
             continue
 
