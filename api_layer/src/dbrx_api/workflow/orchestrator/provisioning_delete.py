@@ -126,12 +126,17 @@ async def _sync_pipeline_db_soft_delete(
     share_pack_id: str,
     pending_soft_deletes: List[_SoftDelete],
     suffix: str = "",
+    share_id: Optional[UUID] = None,
 ) -> None:
     """
     Look up the pipeline by name in DB and queue a soft-delete for any record not already queued.
 
     Handles pipelines not in the pre-loaded pipelines_list — e.g. API-created pipelines
     with share_id=NULL, or records belonging to a different share_pack.
+
+    When share_id is provided, only records belonging to that share are soft-deleted.
+    This prevents cross-share damage when the same pipeline_name exists under multiple shares.
+
     include_deleted=True is intentional here: this function is specifically for queuing
     soft-deletes, so we want to find all records (active or already soft-deleted) to
     ensure stale entries are also cleaned up. Calling soft_delete on an already-deleted
@@ -144,11 +149,21 @@ async def _sync_pipeline_db_soft_delete(
             records = await pipeline_repo.list_by_pipeline_name(pipeline_name, include_deleted=True)
         for rec in records:
             pid = rec["pipeline_id"]
-            if pid not in already_queued_ids:
-                pending_soft_deletes.append(
-                    (pipeline_repo, pid, f"DELETE strategy: share pack {share_pack_id}{suffix}")
+            if pid in already_queued_ids:
+                continue
+            # When share_id is provided, only soft-delete records belonging to THIS share.
+            # Records for other shares must be left intact (cross-share protection).
+            if share_id and rec.get("share_id") and rec["share_id"] != share_id:
+                logger.debug(
+                    "Pipeline '{}' record {} belongs to share_id {}, not {} — skipping soft-delete",
+                    pipeline_name,
+                    pid,
+                    rec["share_id"],
+                    share_id,
                 )
-                already_queued_ids.add(pid)
+                continue
+            pending_soft_deletes.append((pipeline_repo, pid, f"DELETE strategy: share pack {share_pack_id}{suffix}"))
+            already_queued_ids.add(pid)
     except Exception as e:  # pylint: disable=broad-except
         logger.debug("Could not look up pipeline '{}' for DB soft-delete: {}", pipeline_name, e)
 
@@ -164,6 +179,11 @@ async def _delete_explicit_pipeline(
 ) -> None:
     """
     Delete a single pipeline from Databricks and queue its DB soft-delete.
+
+    Cross-share protection: if another active share also references this same
+    Databricks pipeline (by databricks_pipeline_id), the Databricks pipeline
+    and schedule are kept alive. Only the DB record for the current share is
+    soft-deleted.
 
     Queues a DB soft-delete even when the pipeline is not found in Databricks.
     Always syncs the DB record regardless of how the pipeline was originally discovered
@@ -189,26 +209,74 @@ async def _delete_explicit_pipeline(
             pending_soft_deletes,
             suffix=" (not found in Databricks)",
         )
-        # Also look up fresh — catches records not in the pre-loaded list (e.g. share_id=NULL)
         await _sync_pipeline_db_soft_delete(
             name_prefix,
             pipeline_repo,
             share_pack_id,
             pending_soft_deletes,
             suffix=" (not found in Databricks)",
+            share_id=share_id,
         )
         return
 
-    sch_result = delete_schedule_for_pipeline(dltshr_workspace_url=workspace_url, pipeline_id=databricks_pipeline_id)
-    _handle_schedule_result(sch_result, name_prefix)
+    # ── Cross-share protection ──────────────────────────────────────────────
+    # Check if OTHER active DB records also reference this same Databricks
+    # pipeline. If so, the pipeline is shared between multiple shares and must
+    # NOT be deleted from Databricks — only the DB record for THIS share is
+    # soft-deleted.
+    should_delete_from_databricks = True
+    try:
+        all_records = await pipeline_repo.list_by_databricks_pipeline_id(
+            databricks_pipeline_id,
+            include_deleted=False,
+        )
+        # Exclude records belonging to the current share being deleted.
+        other_active = [r for r in all_records if r.get("share_id") != share_id] if share_id else []
+        if other_active:
+            other_share_ids = {str(r.get("share_id", "?")) for r in other_active}
+            logger.info(
+                "Pipeline '{}' (databricks_id={}) is shared with {} other DB record(s) "
+                "(share_ids: {}). Keeping in Databricks, only soft-deleting this share's DB record.",
+                name_prefix,
+                databricks_pipeline_id,
+                len(other_active),
+                ", ".join(other_share_ids),
+            )
+            should_delete_from_databricks = False
+    except Exception as check_err:  # pylint: disable=broad-except
+        logger.warning(
+            "Cross-share check failed for pipeline '{}': {}. " "Skipping Databricks deletion for safety.",
+            name_prefix,
+            check_err,
+        )
+        should_delete_from_databricks = False
 
-    result = delete_pipeline(dltshr_workspace_url=workspace_url, pipeline_id=databricks_pipeline_id)
-    if result is not None:
-        raise RuntimeError(f"Failed to delete pipeline {name_prefix}: {result}")
-    logger.info("Deleted pipeline: {}", name_prefix)
+    if should_delete_from_databricks:
+        sch_result = delete_schedule_for_pipeline(
+            dltshr_workspace_url=workspace_url,
+            pipeline_id=databricks_pipeline_id,
+        )
+        _handle_schedule_result(sch_result, name_prefix)
+
+        result = delete_pipeline(dltshr_workspace_url=workspace_url, pipeline_id=databricks_pipeline_id)
+        if result is not None:
+            raise RuntimeError(f"Failed to delete pipeline {name_prefix}: {result}")
+        logger.info("Deleted pipeline: {}", name_prefix)
+    else:
+        logger.info(
+            "Pipeline '{}' kept in Databricks (cross-share protection). "
+            "Soft-deleting DB record for this share only.",
+            name_prefix,
+        )
+
     _queue_pipeline_soft_delete(name_prefix, pipelines_list, pipeline_repo, share_pack_id, pending_soft_deletes)
-    # Also look up fresh — catches records not in the pre-loaded list (e.g. share_id=NULL)
-    await _sync_pipeline_db_soft_delete(name_prefix, pipeline_repo, share_pack_id, pending_soft_deletes)
+    await _sync_pipeline_db_soft_delete(
+        name_prefix,
+        pipeline_repo,
+        share_pack_id,
+        pending_soft_deletes,
+        share_id=share_id,
+    )
 
 
 async def _delete_explicit_pipelines_for_share(
@@ -300,9 +368,10 @@ async def _filter_candidates_to_share(
     candidates: List[tuple],
     share_id: UUID,
     pipeline_repo: PipelineRepository,
+    share_repo: Optional[ShareRepository] = None,
 ) -> List[tuple]:
     """
-    Filter Databricks-discovered pipeline candidates to only those linked to share_id in the DB.
+    Filter Databricks-discovered pipeline candidates to only those linked to this share.
 
     Searching Databricks by share name can return pipeline hits from OTHER shares whose names
     also contain the share name as a substring. This step removes those cross-share hits before
@@ -312,7 +381,9 @@ async def _filter_candidates_to_share(
 
     Rules:
     - Active DB record with share_id == current share → keep.
-    - Active DB record with share_id == different share → skip (cross-share hit).
+    - Active DB record with share_id that belongs to a DIFFERENT share name → skip (cross-share hit).
+    - Active DB record with orphaned share_id (not found in shares table) → keep (stale FK from
+      provisioning before share_id resolution fix; pipeline likely belongs to this share).
     - No active DB record at all → keep (un-tracked pipeline; downstream guards will decide).
     """
     filtered: List[tuple] = []
@@ -326,11 +397,40 @@ async def _filter_candidates_to_share(
 
         if any(rec.get("share_id") == share_id for rec in records):
             filtered.append((pipeline_name, source_asset))
-        else:
-            logger.debug(
-                "Pipeline '{}' found via Databricks search but belongs to a different share, skipping",
+            continue
+
+        # Pipeline's share_id doesn't match the current share. Check if the pipeline's
+        # share_id belongs to a genuinely DIFFERENT share (cross-share hit) or is just
+        # a stale/orphaned FK from a provisioning run before the share_id resolution fix.
+        pipeline_share_id = records[0].get("share_id")
+        if pipeline_share_id and share_repo:
+            try:
+                other_share = await share_repo.get_current(pipeline_share_id, include_deleted=True)
+                if other_share:
+                    # share_id points to a known share — genuine cross-share hit
+                    logger.debug(
+                        "Pipeline '{}' belongs to share '{}' (share_id={}), skipping",
+                        pipeline_name,
+                        other_share.get("share_name", "?"),
+                        pipeline_share_id,
+                    )
+                    continue
+            except Exception:  # pylint: disable=broad-except
+                pass
+
+            # share_id not found in shares table — orphaned/stale FK.
+            # Include this pipeline; it was likely provisioned with a stale uuid4()
+            # that never matched the actual share entity key.
+            logger.info(
+                "Pipeline '{}' has orphaned share_id {} (not in shares table), "
+                "including for deletion (likely stale FK)",
                 pipeline_name,
+                pipeline_share_id,
             )
+            filtered.append((pipeline_name, source_asset))
+        else:
+            # No share_repo available or no share_id on pipeline — include for best-effort
+            filtered.append((pipeline_name, source_asset))
     return filtered
 
 
@@ -343,6 +443,7 @@ async def _delete_implicit_pipelines(
     share_pack_id: str,
     pending_soft_deletes: List[_SoftDelete],
     share_rec: Optional[Dict[str, Any]] = None,
+    share_repo: Optional[ShareRepository] = None,
 ) -> None:
     """
     Delete schedule + pipeline for all pipelines associated with a share when none are explicitly listed.
@@ -352,7 +453,8 @@ async def _delete_implicit_pipelines(
     2. Databricks search by share name if no active DB records found.
        Pipeline names virtually never contain full table paths, so the share name is used
        as the search term. Databricks hits are filtered to only pipelines linked to this
-       share in the DB (cross-share false-positives are removed).
+       share in the DB (cross-share false-positives are removed, but pipelines with
+       orphaned/stale share_ids are included).
 
     After finding a pipeline name, reuses _delete_explicit_pipeline which searches Databricks
     by exact name (authoritative source of truth), deletes schedule + pipeline, and queues
@@ -366,8 +468,9 @@ async def _delete_implicit_pipelines(
         candidates = _candidates_from_databricks(share_name, share_id, share_rec, workspace_url)
         # Filter cross-share hits: Databricks search by share name can return pipelines
         # from OTHER shares. Only keep candidates that are actually linked to this share.
+        # Pipelines with orphaned/stale share_ids (not in shares table) are included.
         if candidates and share_id:
-            candidates = await _filter_candidates_to_share(candidates, share_id, pipeline_repo)
+            candidates = await _filter_candidates_to_share(candidates, share_id, pipeline_repo, share_repo=share_repo)
 
     if not candidates:
         logger.info("No pipelines found for share '{}', nothing to delete", share_name)
@@ -489,6 +592,7 @@ async def _process_share(
         share_pack_id=share_pack_id,
         pending_soft_deletes=pending_soft_deletes,
         share_rec=share_rec,
+        share_repo=share_repo,
     )
 
     await _delete_share_record(
@@ -586,6 +690,25 @@ async def _load_db_records(
         # (e.g. from a provisioning run before share UUID reuse was enforced) are still found.
         # Only active records (is_deleted=false) — soft-deleted pipeline = pipeline is gone.
         pips = await pipeline_repo.list_by_share_name(share_name_key)
+
+        # Fallback: if no pipelines found via share_id subquery, search by share_pack_id.
+        # This handles pipelines with stale share_id FKs (a uuid4() that was never stored
+        # in the shares table). The share and its pipelines share the same share_pack_id
+        # from the provisioning run that created them.
+        if not pips:
+            sp_id = share_rec_entry.get("share_pack_id")
+            if sp_id:
+                pack_pips = await pipeline_repo.list_by_share_pack(sp_id)
+                if pack_pips:
+                    logger.info(
+                        "No pipelines found via share_id subquery for share '{}', "
+                        "found {} via share_pack_id {} fallback",
+                        share_name_key,
+                        len(pack_pips),
+                        sp_id,
+                    )
+                    pips = pack_pips
+
         pipelines_list.extend(pips)
         share_id_to_pipelines[sid] = pips
 
