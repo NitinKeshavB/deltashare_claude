@@ -244,16 +244,36 @@ async def persist_shares_to_db(
                     share_id=None,
                 )
 
-            # CRITICAL: If we don't have share_id yet, look it up NOW before setting mapping
-            # This ensures we ALWAYS use the permanent share_id, never the record_id
-            if not share_id:
-                try:
-                    existing = await share_repo.list_by_share_name(share_name)
-                    if existing:
-                        share_id = existing[0]["share_id"]
-                        logger.debug(f"Looked up permanent share_id for '{share_name}': {share_id}")
-                except Exception:
-                    pass
+            # CRITICAL: ALWAYS look up the permanent share_id from the DB after the write.
+            # create_from_config may override the passed share_id when an existing or
+            # soft-deleted record with the same share_name already exists (to reuse the
+            # existing entity key and avoid unique constraint violations). The entry's
+            # share_id (a fresh uuid4() from ensure_shares) may therefore differ from the
+            # actual share_id stored in the DB. Using the stale uuid4() for pipeline
+            # references causes share_id mismatches that break DELETE provisioning lookups.
+            try:
+                existing = await share_repo.list_by_share_name(share_name)
+                if existing:
+                    actual_share_id = existing[0]["share_id"]
+                    if share_id and actual_share_id != share_id:
+                        logger.info(
+                            f"Share '{share_name}': create_from_config used existing share_id "
+                            f"{actual_share_id} (entry had {share_id})"
+                        )
+                    share_id = actual_share_id
+                else:
+                    # Check soft-deleted too — create_from_config reuses soft-deleted share_ids
+                    deleted = await share_repo.list_by_share_name(share_name, include_deleted=True)
+                    if deleted:
+                        actual_share_id = deleted[0]["share_id"]
+                        if share_id and actual_share_id != share_id:
+                            logger.info(
+                                f"Share '{share_name}': create_from_config used soft-deleted share_id "
+                                f"{actual_share_id} (entry had {share_id})"
+                            )
+                        share_id = actual_share_id
+            except Exception:
+                pass
 
             # NOW set the mapping with the permanent share_id (or returned_id as last resort)
             # CRITICAL: Use permanent share_id for foreign key references, NOT record_id

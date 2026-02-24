@@ -659,7 +659,15 @@ async def delete_pipelines_for_removed_assets(
                     continue
 
                 logger.info(f"Found pipeline '{pipeline_name}' via DB for removed asset '{asset}'")
-                _delete_single_pipeline(workspace_url, dbrx_pipeline_id, pipeline_name, asset, deleted)
+                await _delete_single_pipeline(
+                    workspace_url,
+                    dbrx_pipeline_id,
+                    pipeline_name,
+                    asset,
+                    deleted,
+                    pipeline_repo=pipeline_repo,
+                    current_pipeline_db_id=row.get("pipeline_id"),
+                )
 
     # ── Phase 2: Databricks API fallback (for assets not found in DB) ───────────
     if assets_not_in_db:
@@ -688,19 +696,62 @@ async def delete_pipelines_for_removed_assets(
                     if pipeline.spec
                     else "unknown"
                 )
-                _delete_single_pipeline(workspace_url, dbrx_pipeline_id, pipeline_name, source_table, deleted)
+                await _delete_single_pipeline(
+                    workspace_url,
+                    dbrx_pipeline_id,
+                    pipeline_name,
+                    source_table,
+                    deleted,
+                    pipeline_repo=pipeline_repo,
+                )
 
     return deleted
 
 
-def _delete_single_pipeline(
+async def _delete_single_pipeline(
     workspace_url: str,
     pipeline_id: str,
     pipeline_name: str,
     source_table: str,
     deleted: List[str],
+    pipeline_repo: Optional[PipelineRepository] = None,
+    current_pipeline_db_id: Optional[Any] = None,
 ) -> None:
-    """Delete schedule + pipeline for one pipeline; appends name to deleted on success."""
+    """Delete schedule + pipeline for one pipeline; appends name to deleted on success.
+
+    Cross-share protection: before deleting from Databricks, checks if OTHER active
+    DB records also reference this same Databricks pipeline_id. If so, the Databricks
+    pipeline is kept alive (only the DB record for the current share will be cleaned up
+    by the caller or cleanup_orphaned_pipelines).
+    """
+    # ── Cross-share protection ──────────────────────────────────────────────
+    if pipeline_repo is not None:
+        try:
+            all_records = await pipeline_repo.list_by_databricks_pipeline_id(
+                pipeline_id,
+                include_deleted=False,
+            )
+            # Exclude the current record we're processing
+            other_active = [
+                r for r in all_records if current_pipeline_db_id is None or r["pipeline_id"] != current_pipeline_db_id
+            ]
+            if len(other_active) > 1 or (len(other_active) == 1 and current_pipeline_db_id is None):
+                # Multiple DB records reference this Databricks pipeline — another share needs it
+                other_share_ids = {str(r.get("share_id", "?")) for r in other_active}
+                logger.info(
+                    f"Pipeline '{pipeline_name}' (databricks_id={pipeline_id}) is shared with "
+                    f"{len(other_active)} other DB record(s) (share_ids: {', '.join(other_share_ids)}). "
+                    "Keeping in Databricks (cross-share protection). "
+                    "DB record cleanup is handled by cleanup_orphaned_pipelines."
+                )
+                return
+        except Exception as check_err:
+            logger.warning(
+                f"Cross-share check failed for pipeline '{pipeline_name}': {check_err}. "
+                "Skipping Databricks deletion for safety."
+            )
+            return
+
     try:
         delete_schedule_for_pipeline(dltshr_workspace_url=workspace_url, pipeline_id=pipeline_id)
         logger.info(f"Deleted schedule(s) for pipeline '{pipeline_name}'")
