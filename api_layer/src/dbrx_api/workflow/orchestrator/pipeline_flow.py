@@ -601,6 +601,7 @@ async def delete_pipelines_for_removed_assets(
     pipeline_repo: Optional[PipelineRepository] = None,
     ext_catalog_name: Optional[str] = None,
     ext_schema_name: Optional[str] = None,
+    share_repo: Optional[Any] = None,
 ) -> List[str]:
     """Delete DLT pipelines (and their schedules) for assets removed from a share.
 
@@ -667,6 +668,8 @@ async def delete_pipelines_for_removed_assets(
                     deleted,
                     pipeline_repo=pipeline_repo,
                     current_pipeline_db_id=row.get("pipeline_id"),
+                    share_repo=share_repo,
+                    current_share_name=share_name,
                 )
 
     # ── Phase 2: Databricks API fallback (for assets not found in DB) ───────────
@@ -703,6 +706,8 @@ async def delete_pipelines_for_removed_assets(
                     source_table,
                     deleted,
                     pipeline_repo=pipeline_repo,
+                    share_repo=share_repo,
+                    current_share_name=share_name,
                 )
 
     return deleted
@@ -716,35 +721,36 @@ async def _delete_single_pipeline(
     deleted: List[str],
     pipeline_repo: Optional[PipelineRepository] = None,
     current_pipeline_db_id: Optional[Any] = None,
+    share_repo: Optional[Any] = None,
+    current_share_name: Optional[str] = None,
 ) -> None:
     """Delete schedule + pipeline for one pipeline; appends name to deleted on success.
 
-    Cross-share protection: before deleting from Databricks, checks if OTHER active
-    DB records also reference this same Databricks pipeline_id. If so, the Databricks
-    pipeline is kept alive (only the DB record for the current share will be cleaned up
-    by the caller or cleanup_orphaned_pipelines).
+    Cross-share protection: checks if any OTHER active share has the same
+    source_table in its share_assets.  The pipeline DB uses SCD2 with a single
+    active row per pipeline_name, so list_by_databricks_pipeline_id alone cannot
+    detect cross-share usage.  share_assets is the authoritative source.
     """
-    # ── Cross-share protection ──────────────────────────────────────────────
-    if pipeline_repo is not None:
+    # ── Cross-share protection via share_assets ─────────────────────────────
+    if share_repo is not None and source_table:
         try:
-            all_records = await pipeline_repo.list_by_databricks_pipeline_id(
-                pipeline_id,
-                include_deleted=False,
-            )
-            # Exclude the current record we're processing
-            other_active = [
-                r for r in all_records if current_pipeline_db_id is None or r["pipeline_id"] != current_pipeline_db_id
-            ]
-            if len(other_active) > 1 or (len(other_active) == 1 and current_pipeline_db_id is None):
-                # Multiple DB records reference this Databricks pipeline — another share needs it
-                other_share_ids = {str(r.get("share_id", "?")) for r in other_active}
-                logger.info(
-                    f"Pipeline '{pipeline_name}' (databricks_id={pipeline_id}) is shared with "
-                    f"{len(other_active)} other DB record(s) (share_ids: {', '.join(other_share_ids)}). "
-                    "Keeping in Databricks (cross-share protection). "
-                    "DB record cleanup is handled by cleanup_orphaned_pipelines."
-                )
-                return
+            all_shares = await share_repo.list_all(include_deleted=False)
+            for s in all_shares:
+                if current_share_name and s.get("share_name") == current_share_name:
+                    continue  # skip the share being updated
+                assets = s.get("share_assets") or []
+                if isinstance(assets, str):
+                    import json as _json
+
+                    assets = _json.loads(assets) if assets else []
+                if source_table in assets:
+                    logger.info(
+                        f"Pipeline '{pipeline_name}': source_asset '{source_table}' is still referenced "
+                        f"by share '{s.get('share_name')}'. "
+                        "Keeping in Databricks (cross-share protection). "
+                        "DB record cleanup is handled by cleanup_orphaned_pipelines."
+                    )
+                    return
         except Exception as check_err:
             logger.warning(
                 f"Cross-share check failed for pipeline '{pipeline_name}': {check_err}. "

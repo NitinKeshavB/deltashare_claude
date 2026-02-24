@@ -73,20 +73,30 @@ class PipelineRepository(BaseRepository):
         notification_emails: List[str] = None,
         created_by: str = "orchestrator",
     ) -> UUID:
-        """Create a new pipeline from provisioning."""
-        # Check if pipeline already exists (from previous share pack or API).
-        # Reuse its pipeline_id so the SCD2 layer properly expires the old version
-        # instead of hitting a unique index violation on pipeline_name.
+        """Create a new pipeline from provisioning.
+
+        When multiple shares reference the same Databricks pipeline, each share
+        gets its own independent DB row (distinct pipeline_id).  This ensures
+        SCD2 versioning is scoped per-share and deleting one share's record
+        does not expire the other share's active row.
+        """
+        # Look for an existing active record with the SAME share_id.
+        # Only reuse pipeline_id when the share matches — a different share
+        # referencing the same pipeline_name gets its own independent row.
         existing = await self.list_by_pipeline_name(pipeline_name)
         if existing:
-            pipeline_id = existing[0]["pipeline_id"]
+            same_share = [r for r in existing if r.get("share_id") == share_id]
+            if same_share:
+                pipeline_id = same_share[0]["pipeline_id"]
+            # else: different share → keep caller's pipeline_id (new independent entry)
         else:
-            # Also check soft-deleted records: reusing their pipeline_id lets SCD2
-            # expire the deleted version and insert a fresh active one, rather than
-            # failing with a unique constraint violation on (pipeline_name, is_current=true).
+            # Also check soft-deleted records for the same share_id.
             deleted = await self.list_by_pipeline_name(pipeline_name, include_deleted=True)
             if deleted:
-                pipeline_id = deleted[0]["pipeline_id"]
+                same_share_deleted = [r for r in deleted if r.get("share_id") == share_id]
+                if same_share_deleted:
+                    pipeline_id = same_share_deleted[0]["pipeline_id"]
+            # else: no matching record → keep caller's pipeline_id
 
         fields = {
             "share_id": share_id,
@@ -130,25 +140,33 @@ class PipelineRepository(BaseRepository):
         created_by: str = "orchestrator",
         pipeline_id: Optional[UUID] = None,
     ) -> UUID:
-        """Create or update a pipeline in the data model (SCD2 + audit trail)."""
+        """Create or update a pipeline in the data model (SCD2 + audit trail).
+
+        When resolving pipeline_id, we always match by share_id so that
+        different shares referencing the same pipeline_name get independent
+        DB rows (distinct pipeline_id values).
+        """
         if pipeline_id is None:
-            # First: try current share pack
+            # First: try current share pack, matching BOTH pipeline_name and share_id.
             existing_list = await self.list_by_share_pack(share_pack_id)
             match = next(
-                (r for r in existing_list if r.get("pipeline_name") == pipeline_name),
+                (
+                    r
+                    for r in existing_list
+                    if r.get("pipeline_name") == pipeline_name and r.get("share_id") == share_id
+                ),
                 None,
             )
             if not match:
-                # Fallback: search across ALL share packs by name.
-                # This handles cross-share-pack updates and avoids unique index violations
-                # on (pipeline_name) WHERE is_current=true AND is_deleted=false.
+                # Fallback: search across ALL share packs by name, still scoped to same share_id.
                 all_records = await self.list_by_pipeline_name(pipeline_name)
-                match = all_records[0] if all_records else None
+                same_share = [r for r in all_records if r.get("share_id") == share_id]
+                match = same_share[0] if same_share else None
             if not match:
-                # Final fallback: also check soft-deleted records to reuse their pipeline_id.
-                # This prevents unique constraint violations when re-provisioning a deleted pipeline.
+                # Final fallback: check soft-deleted records for the same share_id.
                 deleted_records = await self.list_by_pipeline_name(pipeline_name, include_deleted=True)
-                match = deleted_records[0] if deleted_records else None
+                same_share_deleted = [r for r in deleted_records if r.get("share_id") == share_id]
+                match = same_share_deleted[0] if same_share_deleted else None
             pipeline_id = match["pipeline_id"] if match else uuid4()
             is_update = match is not None
         else:
@@ -395,5 +413,29 @@ class PipelineRepository(BaseRepository):
                 ORDER BY pipeline_name
                 """,
                 databricks_pipeline_id,
+            )
+            return [_normalize_row(dict(row)) for row in rows]
+
+    async def list_by_source_table(
+        self,
+        source_table: str,
+        include_deleted: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """Get all current pipeline records for a source table.
+
+        Used for pre-flight validation to detect if a pipeline already exists
+        for a given source asset (across all shares).
+        """
+        async with self.pool.acquire() as conn:
+            deleted_filter = "" if include_deleted else "AND is_deleted = false"
+            rows = await conn.fetch(
+                f"""
+                SELECT * FROM deltashare.{self.table}
+                WHERE source_table = $1
+                  AND is_current = true
+                  {deleted_filter}
+                ORDER BY pipeline_name
+                """,
+                source_table,
             )
             return [_normalize_row(dict(row)) for row in rows]

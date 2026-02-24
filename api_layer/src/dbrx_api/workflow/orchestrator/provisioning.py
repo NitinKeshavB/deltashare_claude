@@ -243,6 +243,84 @@ def validate_sharepack_config(config: Dict[str, Any]) -> None:
     logger.info("=" * 80)
 
 
+async def validate_pipeline_source_uniqueness(
+    config: Dict[str, Any],
+    pipeline_repo: PipelineRepository,
+) -> None:
+    """Pre-flight check: reject new pipelines whose source_asset already has an active pipeline with a different name.
+
+    In Databricks, a source asset should be served by exactly one DLT pipeline.
+    When multiple shares reference the same source asset, they must reuse the
+    same pipeline name so that cross-share protection works correctly.
+
+    This runs BEFORE any Databricks operations so there is nothing to roll back.
+
+    Raises:
+        ValueError: listing every conflict found (not fail-on-first).
+    """
+    shares: list[Dict[str, Any]] = config.get("share") or []
+    if not shares:
+        return
+
+    violations: list[str] = []
+
+    for share_config in shares:
+        share_name = str(share_config.get("name", "")).strip()
+        pipelines = share_config.get("pipelines") or []
+
+        for pipe in pipelines:
+            if not isinstance(pipe, dict):
+                continue
+            pipeline_name = str(pipe.get("name_prefix") or pipe.get("name") or "").strip()
+            if not pipeline_name:
+                continue
+
+            # Resolve source_asset (v2.0: explicit field; v1.0: schedule key)
+            source_asset = pipe.get("source_asset")
+            if not source_asset or not str(source_asset).strip():
+                schedule = pipe.get("schedule", {})
+                if isinstance(schedule, dict):
+                    keys = [k for k in schedule.keys() if k not in ("cron", "timezone", "action")]
+                    if len(keys) == 1:
+                        source_asset = keys[0]
+            if not source_asset or not str(source_asset).strip():
+                continue
+            source_asset = str(source_asset).strip()
+
+            try:
+                existing = await pipeline_repo.list_by_source_table(source_asset, include_deleted=False)
+            except Exception as db_err:
+                logger.warning(
+                    "DB lookup for source_asset '{}' failed during pre-flight check: {}",
+                    source_asset,
+                    db_err,
+                )
+                continue
+
+            for rec in existing:
+                existing_name = str(rec.get("pipeline_name") or "").strip()
+                if existing_name and existing_name != pipeline_name:
+                    violations.append(
+                        f"  - Share '{share_name}', pipeline '{pipeline_name}': "
+                        f"source_asset '{source_asset}' already has an active pipeline "
+                        f"named '{existing_name}'. Use '{existing_name}' as the pipeline name "
+                        f"instead of '{pipeline_name}'."
+                    )
+                    break  # one conflict per pipeline is enough
+
+    if violations:
+        raise ValueError(
+            "Pipeline name conflict: the following pipelines use a source_asset that already "
+            "has an active pipeline with a different name in the database.\n"
+            "A source asset must always be served by the same pipeline name across all shares.\n\n"
+            + "\n".join(violations)
+            + "\n\nPlease update the pipeline name_prefix in your YAML to match the existing "
+            "pipeline name, or delete the existing pipeline first."
+        )
+
+    logger.info("Pipeline source_asset uniqueness check passed")
+
+
 def validate_metadata(metadata: Dict[str, Any]) -> None:
     """
     Validate metadata section before provisioning starts.
@@ -451,6 +529,7 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
         await tracker.update(current_step)
         validate_metadata(config["metadata"])
         validate_sharepack_config(config)
+        await validate_pipeline_source_uniqueness(config, pipeline_repo)
 
         # Step 1: Initialize and detect scope
         current_step = "Step 1/9: Initializing provisioning"

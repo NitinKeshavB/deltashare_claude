@@ -110,14 +110,23 @@ def _queue_pipeline_soft_delete(
     share_pack_id: str,
     pending_soft_deletes: List[_SoftDelete],
     suffix: str = "",
+    share_id: Optional[UUID] = None,
 ) -> None:
-    """Append a pipeline soft-delete entry if the pipeline exists in the pre-loaded list."""
+    """Append a pipeline soft-delete entry if the pipeline exists in the pre-loaded list.
+
+    When share_id is provided, only the record belonging to this share is queued.
+    This prevents accidentally soft-deleting another share's record when two shares
+    reference the same pipeline_name (each with its own pipeline_id).
+    """
     for rec in pipelines_list:
-        if rec.get("pipeline_name") == pipeline_name:
-            pending_soft_deletes.append(
-                (pipeline_repo, rec["pipeline_id"], f"DELETE strategy: share pack {share_pack_id}{suffix}")
-            )
-            break
+        if rec.get("pipeline_name") != pipeline_name:
+            continue
+        if share_id and rec.get("share_id") and rec["share_id"] != share_id:
+            continue
+        pending_soft_deletes.append(
+            (pipeline_repo, rec["pipeline_id"], f"DELETE strategy: share pack {share_pack_id}{suffix}")
+        )
+        break
 
 
 async def _sync_pipeline_db_soft_delete(
@@ -176,13 +185,15 @@ async def _delete_explicit_pipeline(
     pipeline_repo: PipelineRepository,
     share_pack_id: str,
     pending_soft_deletes: List[_SoftDelete],
+    protected_source_assets: Optional[set] = None,
 ) -> None:
     """
     Delete a single pipeline from Databricks and queue its DB soft-delete.
 
-    Cross-share protection: if another active share also references this same
-    Databricks pipeline (by databricks_pipeline_id), the Databricks pipeline
-    and schedule are kept alive. Only the DB record for the current share is
+    Cross-share protection: if another active share references the same
+    source_asset (checked via protected_source_assets set built from
+    share_assets across all active shares), the Databricks pipeline and
+    schedule are kept alive. Only the DB record for the current share is
     soft-deleted.
 
     Queues a DB soft-delete even when the pipeline is not found in Databricks.
@@ -208,6 +219,7 @@ async def _delete_explicit_pipeline(
             share_pack_id,
             pending_soft_deletes,
             suffix=" (not found in Databricks)",
+            share_id=share_id,
         )
         await _sync_pipeline_db_soft_delete(
             name_prefix,
@@ -220,36 +232,33 @@ async def _delete_explicit_pipeline(
         return
 
     # ── Cross-share protection ──────────────────────────────────────────────
-    # Check if OTHER active DB records also reference this same Databricks
-    # pipeline. If so, the pipeline is shared between multiple shares and must
-    # NOT be deleted from Databricks — only the DB record for THIS share is
-    # soft-deleted.
+    # Check if the pipeline's source_table appears in share_assets of OTHER
+    # active shares.  If so, the pipeline is needed by another share and
+    # must NOT be deleted from Databricks.
     should_delete_from_databricks = True
-    try:
-        all_records = await pipeline_repo.list_by_databricks_pipeline_id(
-            databricks_pipeline_id,
-            include_deleted=False,
-        )
-        # Exclude records belonging to the current share being deleted.
-        other_active = [r for r in all_records if r.get("share_id") != share_id] if share_id else []
-        if other_active:
-            other_share_ids = {str(r.get("share_id", "?")) for r in other_active}
+    if protected_source_assets:
+        # Get source_table from the pre-loaded pipelines_list or DB
+        source_table = None
+        for rec in pipelines_list:
+            if rec.get("pipeline_name") == name_prefix:
+                source_table = rec.get("source_table")
+                break
+        if not source_table:
+            # Fallback: look up in DB by pipeline_name
+            try:
+                db_recs = await pipeline_repo.list_by_pipeline_name(name_prefix, include_deleted=False)
+                if db_recs:
+                    source_table = db_recs[0].get("source_table")
+            except Exception:  # pylint: disable=broad-except
+                pass
+        if source_table and source_table in protected_source_assets:
             logger.info(
-                "Pipeline '{}' (databricks_id={}) is shared with {} other DB record(s) "
-                "(share_ids: {}). Keeping in Databricks, only soft-deleting this share's DB record.",
+                "Pipeline '{}': source_asset '{}' is still referenced by another active share. "
+                "Keeping in Databricks (cross-share protection), only soft-deleting DB record.",
                 name_prefix,
-                databricks_pipeline_id,
-                len(other_active),
-                ", ".join(other_share_ids),
+                source_table,
             )
             should_delete_from_databricks = False
-    except Exception as check_err:  # pylint: disable=broad-except
-        logger.warning(
-            "Cross-share check failed for pipeline '{}': {}. " "Skipping Databricks deletion for safety.",
-            name_prefix,
-            check_err,
-        )
-        should_delete_from_databricks = False
 
     if should_delete_from_databricks:
         sch_result = delete_schedule_for_pipeline(
@@ -269,7 +278,9 @@ async def _delete_explicit_pipeline(
             name_prefix,
         )
 
-    _queue_pipeline_soft_delete(name_prefix, pipelines_list, pipeline_repo, share_pack_id, pending_soft_deletes)
+    _queue_pipeline_soft_delete(
+        name_prefix, pipelines_list, pipeline_repo, share_pack_id, pending_soft_deletes, share_id=share_id
+    )
     await _sync_pipeline_db_soft_delete(
         name_prefix,
         pipeline_repo,
@@ -287,6 +298,7 @@ async def _delete_explicit_pipelines_for_share(
     pipeline_repo: PipelineRepository,
     share_pack_id: str,
     pending_soft_deletes: List[_SoftDelete],
+    protected_source_assets: Optional[set] = None,
 ) -> None:
     """Delete all explicitly-listed pipelines for a share."""
     for name_prefix in explicit_pipeline_names:
@@ -298,6 +310,7 @@ async def _delete_explicit_pipelines_for_share(
             pipeline_repo,
             share_pack_id,
             pending_soft_deletes,
+            protected_source_assets=protected_source_assets,
         )
 
 
@@ -444,6 +457,7 @@ async def _delete_implicit_pipelines(
     pending_soft_deletes: List[_SoftDelete],
     share_rec: Optional[Dict[str, Any]] = None,
     share_repo: Optional[ShareRepository] = None,
+    protected_source_assets: Optional[set] = None,
 ) -> None:
     """
     Delete schedule + pipeline for all pipelines associated with a share when none are explicitly listed.
@@ -491,6 +505,7 @@ async def _delete_implicit_pipelines(
                 pipeline_repo=pipeline_repo,
                 share_pack_id=share_pack_id,
                 pending_soft_deletes=pending_soft_deletes,
+                protected_source_assets=protected_source_assets,
             )
         except Exception as e:  # pylint: disable=broad-except
             logger.warning("Failed to delete implicit pipeline '{}': {}", pipeline_name, e)
@@ -551,6 +566,37 @@ async def _process_share(
     confusion, either list ALL pipeline names explicitly or omit the 'pipelines'
     section so all are deleted automatically without ambiguity.
     """
+    # ── Build protected_source_assets: source_tables referenced by OTHER active shares ──
+    # The pipeline DB has one SCD2 row per pipeline_name, so we can't rely on
+    # list_by_databricks_pipeline_id to detect cross-share usage.  Instead,
+    # check share_assets across all active shares (the authoritative source).
+    protected_source_assets: set = set()
+    try:
+        all_shares = await share_repo.list_all(include_deleted=False)
+        for s in all_shares:
+            if s.get("share_name") == share_name:
+                continue  # skip the share being deleted
+            assets = s.get("share_assets") or []
+            if isinstance(assets, str):
+                import json as _json
+
+                assets = _json.loads(assets) if assets else []
+            for a in assets:
+                protected_source_assets.add(str(a).strip())
+    except Exception as e:  # pylint: disable=broad-except
+        logger.warning(
+            "Could not build protected_source_assets for share '{}': {}. "
+            "Cross-share protection may not work — pipeline deletion will proceed cautiously.",
+            share_name,
+            e,
+        )
+
+    if protected_source_assets:
+        logger.info(
+            "Cross-share protection: {} source_asset(s) are in other active shares",
+            len(protected_source_assets),
+        )
+
     if explicit_pipeline_names:
         # Warn when the explicit list does not cover all DB-tracked pipelines.
         # All pipelines belonging to a share are always fully deleted — unlisted ones
@@ -578,6 +624,7 @@ async def _process_share(
             pipeline_repo,
             share_pack_id,
             pending_soft_deletes,
+            protected_source_assets=protected_source_assets,
         )
 
     # Always run implicit deletion to ensure every remaining pipeline for this share
@@ -593,6 +640,7 @@ async def _process_share(
         pending_soft_deletes=pending_soft_deletes,
         share_rec=share_rec,
         share_repo=share_repo,
+        protected_source_assets=protected_source_assets,
     )
 
     await _delete_share_record(
