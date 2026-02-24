@@ -36,6 +36,7 @@ from dbrx_api.workflow.orchestrator.pipeline_flow import check_and_sync_pipeline
 from dbrx_api.workflow.orchestrator.pipeline_flow import delete_pipelines_for_removed_assets
 from dbrx_api.workflow.orchestrator.pipeline_flow import ensure_pipelines
 from dbrx_api.workflow.orchestrator.provisioning import validate_metadata
+from dbrx_api.workflow.orchestrator.provisioning import validate_pipeline_source_uniqueness
 from dbrx_api.workflow.orchestrator.provisioning import validate_sharepack_config
 from dbrx_api.workflow.orchestrator.recipient_flow import _rollback_recipients
 from dbrx_api.workflow.orchestrator.recipient_flow import ensure_recipients
@@ -111,6 +112,7 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
         await tracker.update(current_step)
         validate_metadata(config["metadata"])
         validate_sharepack_config(config)
+        await validate_pipeline_source_uniqueness(config, pipeline_repo)
 
         # Detect which sections are present
         has_recipients = "recipient" in config and config["recipient"]
@@ -160,6 +162,7 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                     pipeline_repo=pipeline_repo,
                     ext_catalog_name=item.get("ext_catalog_name"),
                     ext_schema_name=item.get("ext_schema_name"),
+                    share_repo=share_repo,
                 )
                 if deleted_pipelines:
                     updated_resources.setdefault("deleted_pipelines", []).extend(deleted_pipelines)

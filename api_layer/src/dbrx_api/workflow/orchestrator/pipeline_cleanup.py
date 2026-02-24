@@ -10,6 +10,7 @@ from typing import Any
 from typing import Dict
 from typing import List
 from typing import Set
+from typing import Tuple
 from uuid import UUID
 
 from dbrx_api.jobs.dbrx_pipelines import delete_pipeline
@@ -88,17 +89,18 @@ async def cleanup_orphaned_pipelines(
             logger.opt(exception=True).error(f"ERROR: Failed to get assets for share {share_id}: {e}")
             # Do NOT add to share_id_to_assets on error - skip for safety
 
-    # Get ALL shares (across all share packs) to check if asset exists elsewhere
+    # Get ALL shares (across all share packs) to check if asset exists elsewhere.
+    # We include shares in the SAME share pack because two shares in the same pack
+    # can reference the same Databricks pipeline.  Per-pipeline filtering (by
+    # share_id) happens below, so no share is incorrectly skipped.
     all_current_shares = await share_repo.list_all(include_deleted=False)
-    asset_to_other_shares: Dict[str, List[str]] = {}
+    asset_to_shares: Dict[str, List[Tuple[str, UUID]]] = {}
     for share_rec in all_current_shares:
-        # Skip shares in the current share pack (we only care about OTHER shares)
-        if share_rec.get("share_pack_id") == share_pack_id:
-            continue
         share_name = share_rec.get("share_name")
+        sid = share_rec.get("share_id")
         share_assets = share_rec.get("share_assets") or []
         for asset in share_assets:
-            asset_to_other_shares.setdefault(asset, []).append(share_name)
+            asset_to_shares.setdefault(asset, []).append((share_name, sid))
 
     # Check each pipeline for orphaned status
     orphaned_pipelines: List[Dict[str, Any]] = []
@@ -130,27 +132,33 @@ async def cleanup_orphaned_pipelines(
             continue
 
         # Asset removed from share - pipeline is orphaned
-        # Check if asset exists in other shares
-        other_shares_with_asset = asset_to_other_shares.get(source_asset, [])
+        # Check if asset exists in other shares (excluding the pipeline's own share)
+        all_shares_with_asset = asset_to_shares.get(source_asset, [])
+        other_shares_with_asset = [sn for sn, sid in all_shares_with_asset if sid != share_id]
 
-        # CRITICAL: Check if OTHER database records reference same Databricks pipeline
-        # (Shared pipeline scenario - multiple shares using same Databricks pipeline)
+        # CRITICAL: Check if the source_asset is referenced by OTHER active shares.
+        # share_assets is the authoritative source for cross-share detection.
         should_delete_from_databricks = False
-        if databricks_pipeline_id:
+        if other_shares_with_asset:
+            logger.info(
+                f"Pipeline '{pipeline_name}': source_asset '{source_asset}' is still referenced "
+                f"by {len(other_shares_with_asset)} other share(s): "
+                f"{', '.join(other_shares_with_asset)}. Keeping in Databricks."
+            )
+        elif databricks_pipeline_id:
+            # No other share references this asset — safe to delete from Databricks.
+            # Also check DB records as a secondary guard (handles edge cases where
+            # share_assets may be out of sync).
             try:
-                # Get all DB records pointing to this Databricks pipeline
                 all_pipeline_records = await pipeline_repo.list_by_databricks_pipeline_id(
                     databricks_pipeline_id, include_deleted=False
                 )
-                # Exclude the current record we're processing
                 other_active_records = [r for r in all_pipeline_records if r["pipeline_id"] != pipeline_id]
-                # Only delete from Databricks if NO other active records exist
                 if len(other_active_records) == 0:
-                    # No other DB records - safe to delete from Databricks
                     should_delete_from_databricks = True
                     logger.debug(
-                        f"Pipeline '{pipeline_name}': No other DB records "
-                        f"for databricks_pipeline_id={databricks_pipeline_id}"
+                        f"Pipeline '{pipeline_name}': No other DB records and no other shares "
+                        f"reference source_asset '{source_asset}' — safe to delete from Databricks"
                     )
                 else:
                     logger.info(
