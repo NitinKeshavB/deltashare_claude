@@ -13,6 +13,7 @@ from uuid import uuid4
 
 import asyncpg
 from dbrx_api.workflow.db.repository_base import BaseRepository
+from dbrx_api.workflow.db.scd2 import _normalize_row
 
 
 def _normalize_json_data(data: Any) -> Any:
@@ -273,7 +274,7 @@ class RecipientRepository(BaseRepository):
                 """,
                 share_pack_id,
             )
-            return [dict(row) for row in rows]
+            return [_normalize_row(dict(row)) for row in rows]
 
     async def list_by_recipient_name(
         self,
@@ -302,4 +303,4 @@ class RecipientRepository(BaseRepository):
                 """,
                 recipient_name,
             )
-            return [dict(row) for row in rows]
+            return [_normalize_row(dict(row)) for row in rows]

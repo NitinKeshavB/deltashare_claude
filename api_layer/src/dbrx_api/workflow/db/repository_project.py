@@ -13,6 +13,7 @@ from uuid import uuid4
 
 import asyncpg
 from dbrx_api.workflow.db.repository_base import BaseRepository
+from dbrx_api.workflow.db.scd2 import _normalize_row
 
 
 class ProjectRepository(BaseRepository):
@@ -80,7 +81,7 @@ class ProjectRepository(BaseRepository):
                 tenant_id,
                 project_name,
             )
-            return dict(row) if row else None
+            return _normalize_row(dict(row)) if row else None
 
     async def list_by_tenant(
         self,
@@ -104,7 +105,7 @@ class ProjectRepository(BaseRepository):
                 """,
                 tenant_id,
             )
-            return [dict(row) for row in rows]
+            return [_normalize_row(dict(row)) for row in rows]
 
     async def get_or_create_by_tenant_and_name(
         self,

@@ -12,6 +12,7 @@ from uuid import UUID
 
 import asyncpg
 from dbrx_api.workflow.db.repository_base import BaseRepository
+from dbrx_api.workflow.db.scd2 import _normalize_row
 from dbrx_api.workflow.enums import SharePackStatus
 
 
@@ -201,7 +202,7 @@ class SharePackRepository(BaseRepository):
                 """,
                 status,
             )
-            return [dict(row) for row in rows]
+            return [_normalize_row(dict(row)) for row in rows]
 
     async def list_by_tenant(
         self,
@@ -230,7 +231,7 @@ class SharePackRepository(BaseRepository):
                 """,
                 tenant_id,
             )
-            return [dict(row) for row in rows]
+            return [_normalize_row(dict(row)) for row in rows]
 
     async def list_by_requested_by(
         self,
@@ -259,7 +260,7 @@ class SharePackRepository(BaseRepository):
                 """,
                 requested_by,
             )
-            return [dict(row) for row in rows]
+            return [_normalize_row(dict(row)) for row in rows]
 
     async def get_by_name(
         self,
@@ -284,4 +285,4 @@ class SharePackRepository(BaseRepository):
                 """,
                 share_pack_name,
             )
-            return dict(row) if row else None
+            return _normalize_row(dict(row)) if row else None
