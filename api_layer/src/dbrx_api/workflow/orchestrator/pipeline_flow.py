@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from dbrx_api.jobs.dbrx_pipelines import create_pipeline
 from dbrx_api.jobs.dbrx_pipelines import delete_pipeline
+from dbrx_api.jobs.dbrx_pipelines import find_pipelines_by_source_and_target
 from dbrx_api.jobs.dbrx_pipelines import get_pipeline_by_name
 from dbrx_api.jobs.dbrx_pipelines import list_pipelines_with_search_criteria
 from dbrx_api.jobs.dbrx_pipelines import update_pipeline_target_configuration
@@ -24,6 +25,7 @@ from dbrx_api.jobs.dbrx_schedule import delete_schedule_for_pipeline
 from dbrx_api.jobs.dbrx_schedule import list_schedules
 from dbrx_api.jobs.dbrx_schedule import update_schedule_for_pipeline
 from dbrx_api.jobs.dbrx_schedule import update_timezone_for_schedule
+from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
 from loguru import logger
 
 
@@ -354,8 +356,10 @@ def _update_pipeline_and_schedule(
         or (existing.spec.target if existing.spec else None)
     )
     libraries = existing.spec.libraries if existing.spec else None
+
+    # Notifications: only apply when explicitly provided in YAML (non-empty list).
+    # When absent/empty, preserve existing Databricks notifications to avoid clearing them.
     notifications_list = pipeline_config.get("notification", [])
-    notifications = None
     if notifications_list:
         from databricks.sdk.service.pipelines import Notifications
 
@@ -370,6 +374,24 @@ def _update_pipeline_and_schedule(
                 ],
             )
         ]
+    else:
+        # Preserve existing notifications — treat absent/empty list as "no change"
+        notifications = (
+            existing.spec.notifications if existing.spec and getattr(existing.spec, "notifications", None) else None
+        )
+
+    # Tags: only apply when explicitly provided in YAML (non-None).
+    # When absent, preserve existing Databricks tags to avoid clearing them.
+    tags_from_yaml = pipeline_config.get("tags")
+    if tags_from_yaml is not None:
+        effective_tags = tags_from_yaml
+    else:
+        # Preserve existing tags from Databricks clusters — treat absent as "no change"
+        effective_tags = None
+        _spec = existing.spec
+        if _spec and getattr(_spec, "clusters", None) and len(_spec.clusters) > 0:
+            _ct = getattr(_spec.clusters[0], "custom_tags", None)
+            effective_tags = dict(_ct) if _ct else None
 
     result = update_pipeline_target_configuration(
         dltshr_workspace_url=workspace_url,
@@ -380,7 +402,7 @@ def _update_pipeline_and_schedule(
         target=ext_schema,
         libraries=libraries,
         notifications=notifications,
-        tags=pipeline_config.get("tags"),
+        tags=effective_tags,
         serverless=pipeline_config.get("serverless"),
     )
     if isinstance(result, str):
@@ -570,3 +592,296 @@ async def ensure_pipelines(
                     created_resources=created_resources,
                 )
                 db_entries.append(db_entry)
+
+
+async def delete_pipelines_for_removed_assets(
+    workspace_url: str,
+    share_name: str,
+    removed_assets: List[str],
+    pipeline_repo: Optional[PipelineRepository] = None,
+    ext_catalog_name: Optional[str] = None,
+    ext_schema_name: Optional[str] = None,
+) -> List[str]:
+    """Delete DLT pipelines (and their schedules) for assets removed from a share.
+
+    Strategy: DB-first, Databricks API fallback.
+    1. Query the DB pipeline table via pipeline_repo to find pipeline records for this
+       share + source_table combination — uses the stored databricks_pipeline_id directly.
+    2. For any removed assets not found in the DB, fall back to scanning Databricks pipelines
+       filtered by source_table AND (if available) ext_catalog_name + ext_schema_name.
+
+    The DB-first approach is preferred: it is fast (indexed query), reliable (no N+1 Databricks
+    API calls), and scoped to this share via share_id FK. The Databricks fallback handles cases
+    where the pipeline was created outside a share pack (no DB record).
+
+    Args:
+        workspace_url: Databricks workspace URL
+        share_name: Share name — used to scope the DB lookup to this share only
+        removed_assets: Full source asset names being removed (e.g. catalog.schema.table)
+        pipeline_repo: PipelineRepository instance for DB-first lookup (optional)
+        ext_catalog_name: Share's target catalog — used only for Databricks API fallback scope
+        ext_schema_name: Share's target schema — used only for Databricks API fallback scope
+
+    Returns:
+        List of pipeline names that were deleted.
+    """
+    if not removed_assets:
+        return []
+
+    {a.strip().lower() for a in removed_assets if a}
+    deleted: List[str] = []
+    assets_not_in_db: List[str] = list(removed_assets)  # start with all; remove as DB matches found
+
+    # ── Phase 1: DB-first lookup ────────────────────────────────────────────────
+    if pipeline_repo is not None:
+        try:
+            db_pipelines = await pipeline_repo.list_by_share_name(share_name)
+        except Exception as db_err:
+            logger.warning(f"DB lookup for pipelines failed, will use Databricks fallback: {db_err}")
+            db_pipelines = []
+
+        assets_not_in_db = []
+        for asset in removed_assets:
+            asset_lower = asset.strip().lower()
+            matches = [p for p in db_pipelines if (p.get("source_table") or "").strip().lower() == asset_lower]
+            if not matches:
+                logger.debug(f"No DB record for removed asset '{asset}' in share '{share_name}' — will try Databricks")
+                assets_not_in_db.append(asset)
+                continue
+
+            for row in matches:
+                dbrx_pipeline_id = row.get("databricks_pipeline_id")
+                pipeline_name = row.get("pipeline_name") or dbrx_pipeline_id
+                if not dbrx_pipeline_id:
+                    logger.warning(
+                        f"DB record for pipeline '{pipeline_name}' has no databricks_pipeline_id — skipping"
+                    )
+                    continue
+
+                logger.info(f"Found pipeline '{pipeline_name}' via DB for removed asset '{asset}'")
+                _delete_single_pipeline(workspace_url, dbrx_pipeline_id, pipeline_name, asset, deleted)
+
+    # ── Phase 2: Databricks API fallback (for assets not found in DB) ───────────
+    if assets_not_in_db:
+        if not ext_catalog_name or not ext_schema_name:
+            logger.warning(
+                f"Cannot find pipelines for {len(assets_not_in_db)} removed asset(s) via Databricks API: "
+                "delta_share.ext_catalog_name and ext_schema_name are required to safely scope the search "
+                "to this share only. Add them to the share's delta_share config."
+            )
+        else:
+            logger.info(
+                f"Databricks fallback: searching for pipelines for {len(assets_not_in_db)} asset(s) "
+                f"not found in DB: {assets_not_in_db}"
+            )
+            matched = find_pipelines_by_source_and_target(
+                dltshr_workspace_url=workspace_url,
+                source_tables=assets_not_in_db,
+                ext_catalog_name=ext_catalog_name,
+                ext_schema_name=ext_schema_name,
+            )
+            for pipeline in matched:
+                dbrx_pipeline_id = pipeline.pipeline_id
+                pipeline_name = pipeline.name or dbrx_pipeline_id
+                source_table = (
+                    (pipeline.spec.configuration or {}).get("pipelines.source_table", "unknown")
+                    if pipeline.spec
+                    else "unknown"
+                )
+                _delete_single_pipeline(workspace_url, dbrx_pipeline_id, pipeline_name, source_table, deleted)
+
+    return deleted
+
+
+def _delete_single_pipeline(
+    workspace_url: str,
+    pipeline_id: str,
+    pipeline_name: str,
+    source_table: str,
+    deleted: List[str],
+) -> None:
+    """Delete schedule + pipeline for one pipeline; appends name to deleted on success."""
+    try:
+        delete_schedule_for_pipeline(dltshr_workspace_url=workspace_url, pipeline_id=pipeline_id)
+        logger.info(f"Deleted schedule(s) for pipeline '{pipeline_name}'")
+    except Exception as e:
+        logger.warning(f"Could not delete schedule for pipeline '{pipeline_name}': {e}")
+
+    try:
+        result = delete_pipeline(dltshr_workspace_url=workspace_url, pipeline_id=pipeline_id)
+        if isinstance(result, str):
+            logger.warning(f"Pipeline delete warning for '{pipeline_name}': {result}")
+        else:
+            logger.success(f"Deleted pipeline '{pipeline_name}' (source_table={source_table})")
+            deleted.append(pipeline_name)
+    except Exception as e:
+        logger.error(f"Failed to delete pipeline '{pipeline_name}': {e}")
+
+
+async def check_and_sync_pipelines_for_added_assets(
+    workspace_url: str,
+    added_assets_per_share: List[Dict[str, Any]],
+    pipeline_db_entries: List[Dict[str, Any]],
+    pipeline_repo: Optional[PipelineRepository] = None,
+) -> None:
+    """Verify that every newly added share asset has a DLT pipeline.
+
+    For each asset in added_assets_per_share:
+    1. Skip if already covered by pipeline_db_entries (YAML pipeline config processed
+       by ensure_pipelines).
+    2. Check the DB (pipeline_repo) for an existing record matching share + source_table.
+       If found, the asset is already tracked — log and skip.
+    3. Check Databricks API for an existing pipeline (requires ext_catalog_name +
+       ext_schema_name for safe scoping). If found, append a minimal entry to
+       pipeline_db_entries so the record is created/updated in the DB write step.
+    4. If not found anywhere: collect the asset as missing.
+
+    After processing all assets, if any are missing, raises ValueError with a clear
+    message listing every share + asset that needs a pipeline config. The caller's
+    existing try/except rollback block handles undoing all Databricks changes.
+
+    Raises:
+        ValueError: If one or more newly added assets have no pipeline in YAML, DB,
+                    or Databricks. Rolling back share/pipeline/recipient changes is the
+                    caller's responsibility (handled by the provisioning orchestrators).
+    """
+    if not added_assets_per_share:
+        return
+
+    # Build set of (share_name, source_table_lower) already covered by YAML pipeline config
+    covered: set = {
+        (e.get("share_name", ""), (e.get("source_table") or "").strip().lower())
+        for e in pipeline_db_entries
+        if e.get("source_table")
+    }
+
+    # missing: {share_name: [asset, ...]}
+    missing: Dict[str, List[str]] = {}
+
+    for item in added_assets_per_share:
+        share_name = item["share_name"]
+        ext_catalog_name = (item.get("ext_catalog_name") or "").strip()
+        ext_schema_name = (item.get("ext_schema_name") or "").strip()
+
+        # ── Phase 1 filter: skip assets already covered by YAML pipeline config ──
+        assets_to_check = []
+        for asset in item["added_assets"]:
+            asset_lower = asset.strip().lower()
+            if (share_name, asset_lower) in covered:
+                logger.debug(
+                    f"Asset '{asset}' added to share '{share_name}': "
+                    "covered by YAML pipeline config — skipping pipeline check."
+                )
+            else:
+                assets_to_check.append(asset)
+
+        if not assets_to_check:
+            continue
+
+        # ── Phase 2: DB lookup — fetch ONCE per share, filter in memory ──────────
+        # Avoids one DB round-trip per asset (was previously called inside the per-asset loop).
+        db_pipelines: List[Dict[str, Any]] = []
+        if pipeline_repo is not None:
+            try:
+                db_pipelines = await pipeline_repo.list_by_share_name(share_name)
+            except Exception as db_err:
+                logger.warning(f"DB pipeline list for share '{share_name}': {db_err}")
+
+        db_source_set = {(p.get("source_table") or "").strip().lower() for p in db_pipelines}
+
+        assets_not_in_db: List[str] = []
+        for asset in assets_to_check:
+            asset_lower = asset.strip().lower()
+            if asset_lower in db_source_set:
+                match = next(
+                    (p for p in db_pipelines if (p.get("source_table") or "").strip().lower() == asset_lower), None
+                )
+                logger.info(
+                    f"Asset '{asset}' added to share '{share_name}': "
+                    f"pipeline '{match.get('pipeline_name') if match else '?'}' "
+                    "already tracked in DB — no action needed."
+                )
+            else:
+                assets_not_in_db.append(asset)
+
+        if not assets_not_in_db:
+            continue
+
+        # ── Phase 3: Databricks API fallback — called ONCE per share with all unresolved
+        # assets (not once per asset), to avoid scanning the entire workspace N times.
+        # find_pipelines_by_source_and_target lists ALL pipelines in the workspace and
+        # calls get() for each — O(workspace_pipeline_count) API calls. Batching this
+        # to a single call per share reduces the cost from O(assets × pipelines) to
+        # O(pipelines) per share.
+        dbrx_found_set: set = set()
+        if ext_catalog_name and ext_schema_name:
+            logger.info(
+                f"Share '{share_name}': checking Databricks for {len(assets_not_in_db)} "
+                f"asset(s) not found in DB or YAML: {assets_not_in_db}"
+            )
+            try:
+                matched = find_pipelines_by_source_and_target(
+                    dltshr_workspace_url=workspace_url,
+                    source_tables=assets_not_in_db,
+                    ext_catalog_name=ext_catalog_name,
+                    ext_schema_name=ext_schema_name,
+                )
+                for pipeline in matched:
+                    p_name = pipeline.name or pipeline.pipeline_id
+                    src_tbl = (
+                        (pipeline.spec.configuration or {}).get("pipelines.source_table", "") if pipeline.spec else ""
+                    )
+                    src_tbl_lower = src_tbl.strip().lower()
+                    dbrx_found_set.add(src_tbl_lower)
+                    logger.info(
+                        f"Asset '{src_tbl}' added to share '{share_name}': "
+                        f"found existing Databricks pipeline '{p_name}'. "
+                        "Adding minimal DB record for tracking."
+                    )
+                    pipeline_db_entries.append(
+                        {
+                            "action": "updated",
+                            "pipeline_name": p_name,
+                            "pipeline_id": None,
+                            "databricks_pipeline_id": pipeline.pipeline_id,
+                            "share_name": share_name,
+                            "source_table": src_tbl,
+                            "asset_name": src_tbl.split(".")[-1] if "." in src_tbl else src_tbl,
+                            "target_table": (pipeline.spec.target or "") if pipeline.spec else "",
+                            "scd_type": "2",
+                            "key_columns": "",
+                            "schedule_type": "CRON",
+                            "cron_expression": "",
+                            "timezone": "UTC",
+                            "serverless": bool(pipeline.spec.serverless) if pipeline.spec else False,
+                            "tags": {},
+                            "notification_emails": [],
+                        }
+                    )
+            except Exception as dbrx_err:
+                logger.warning(
+                    f"Databricks pipeline check for share '{share_name}' " f"assets {assets_not_in_db}: {dbrx_err}"
+                )
+        else:
+            logger.debug(
+                f"Share '{share_name}': skipping Databricks pipeline search for "
+                f"{len(assets_not_in_db)} unresolved asset(s) — ext_catalog_name and "
+                "ext_schema_name are required in the delta_share config to safely scope the search."
+            )
+
+        # ── Phase 4: collect assets not found anywhere ────────────────────────────
+        for asset in assets_not_in_db:
+            if asset.strip().lower() not in dbrx_found_set:
+                missing.setdefault(share_name, []).append(asset)
+
+    if missing:
+        lines = [f"  - Share '{sn}': {', '.join(assets)}" for sn, assets in missing.items()]
+        raise ValueError(
+            "The following assets were added to shares but have no DLT pipeline "
+            "configured in the YAML, tracked in the database, or found in Databricks.\n"
+            + "\n".join(lines)
+            + "\n\nPlease add a 'pipelines' section in the YAML for each asset, or ensure "
+            "the pipeline already exists in Databricks (with ext_catalog_name and "
+            "ext_schema_name set in the delta_share config for automatic detection).\n"
+            "All share/recipient/pipeline changes from this run are being rolled back."
+        )

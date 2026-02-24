@@ -15,6 +15,36 @@ import asyncpg
 from dbrx_api.workflow.db.repository_base import BaseRepository
 
 
+def _normalize_json_data(data: Any) -> Any:
+    """
+    Normalize data for consistent JSON serialization.
+
+    - Sorts lists to prevent order-based false positives
+    - Sorts dict keys (json.dumps does this with sort_keys=True)
+    - Removes duplicates from lists
+
+    Args:
+        data: Data to normalize (list, dict, or other)
+
+    Returns:
+        Normalized data
+    """
+    if isinstance(data, list):
+        # Sort and deduplicate list (preserve strings, numbers, etc.)
+        try:
+            # Remove duplicates while preserving order, then sort
+            unique_items = list(dict.fromkeys(data))
+            return sorted(unique_items)
+        except TypeError:
+            # If items aren't comparable (mixed types), just deduplicate
+            return list(dict.fromkeys(data))
+    elif isinstance(data, dict):
+        # Recursively normalize nested structures
+        return {k: _normalize_json_data(v) for k, v in data.items()}
+    else:
+        return data
+
+
 class RecipientRepository(BaseRepository):
     """Recipient repository with domain-specific queries."""
 
@@ -64,6 +94,13 @@ class RecipientRepository(BaseRepository):
         existing = await self.list_by_recipient_name(recipient_name)
         if existing:
             recipient_id = existing[0]["recipient_id"]
+        else:
+            # Also check soft-deleted records: reusing their recipient_id lets SCD2
+            # expire the deleted version and insert a fresh active one, rather than
+            # failing with a unique constraint violation on (recipient_name, is_current=true).
+            deleted = await self.list_by_recipient_name(recipient_name, include_deleted=True)
+            if deleted:
+                recipient_id = deleted[0]["recipient_id"]
 
         fields = {
             "share_pack_id": share_pack_id,
@@ -72,7 +109,7 @@ class RecipientRepository(BaseRepository):
             "recipient_contact_email": recipient_contact_email,
             "recipient_type": recipient_type,
             "recipient_databricks_org": recipient_databricks_org,
-            "client_ip_addresses": json.dumps(ip_access_list or []),
+            "client_ip_addresses": json.dumps(_normalize_json_data(ip_access_list or [])),
             "token_expiry_days": token_expiry_days,
             "token_rotation": token_rotation_enabled,
             "description": description or "",
@@ -134,6 +171,11 @@ class RecipientRepository(BaseRepository):
                 # on (recipient_name) WHERE is_current=true AND is_deleted=false.
                 all_records = await self.list_by_recipient_name(recipient_name)
                 match = all_records[0] if all_records else None
+            if not match:
+                # Final fallback: also check soft-deleted records to reuse their recipient_id.
+                # This prevents unique constraint violations when re-provisioning a deleted recipient.
+                deleted_records = await self.list_by_recipient_name(recipient_name, include_deleted=True)
+                match = deleted_records[0] if deleted_records else None
             recipient_id = match["recipient_id"] if match else uuid4()
             is_update = match is not None
         else:
@@ -148,7 +190,7 @@ class RecipientRepository(BaseRepository):
             "recipient_contact_email": recipient_contact_email,
             "recipient_type": recipient_type,
             "recipient_databricks_org": recipient_databricks_org,
-            "client_ip_addresses": json.dumps(ip_access_list or []),
+            "client_ip_addresses": json.dumps(_normalize_json_data(ip_access_list or [])),
             "token_expiry_days": token_expiry_days,
             "token_rotation": token_rotation_enabled,
             "description": description or "",
@@ -198,7 +240,7 @@ class RecipientRepository(BaseRepository):
             "recipient_contact_email": recipient_contact_email or "",
             "recipient_type": recipient_type,
             "recipient_databricks_org": recipient_databricks_org or "",
-            "client_ip_addresses": json.dumps(ip_access_list or []),
+            "client_ip_addresses": json.dumps(_normalize_json_data(ip_access_list or [])),
             "token_expiry_days": token_expiry,
             "token_rotation": token_rotation_val,
             "description": description or "",
@@ -236,6 +278,7 @@ class RecipientRepository(BaseRepository):
     async def list_by_recipient_name(
         self,
         recipient_name: str,
+        include_deleted: bool = False,
     ) -> List[Dict[str, Any]]:
         """
         Get all current recipient records with this name (across all share packs).
@@ -244,15 +287,17 @@ class RecipientRepository(BaseRepository):
 
         Args:
             recipient_name: Recipient name (e.g. from Databricks)
+            include_deleted: If True, include soft-deleted records (default: False)
 
         Returns:
             List of recipient dicts (each has recipient_id, share_pack_id, etc.)
         """
+        deleted_filter = "" if include_deleted else "AND is_deleted = false"
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(
                 f"""
                 SELECT * FROM deltashare.{self.table}
-                WHERE recipient_name = $1 AND is_current = true AND is_deleted = false
+                WHERE recipient_name = $1 AND is_current = true {deleted_filter}
                 ORDER BY share_pack_id
                 """,
                 recipient_name,

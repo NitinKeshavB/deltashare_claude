@@ -147,13 +147,15 @@ def _apply_recipient_updates(
     workspace_url: str,
 ) -> None:
     """Apply updates to an existing recipient (D2D: description; D2O: description, IPs, token expiry, rotate)."""
-    # Description (both types)
+    # Description (both types) — only update if explicitly provided in YAML (non-empty).
+    # Treat absent/empty description as "no change": preserve the existing Databricks value.
     new_description = (recip_config.get("description") or "").strip()
-    current_comment = (existing.comment or "").strip() if hasattr(existing, "comment") and existing.comment else ""
-    if new_description != current_comment:
-        result = update_recipient_description(recipient_name, new_description, workspace_url)
-        if isinstance(result, str) and "error" in result.lower():
-            raise RuntimeError(f"Failed to update description for {recipient_name}: {result}")
+    if new_description:
+        current_comment = (existing.comment or "").strip() if hasattr(existing, "comment") and existing.comment else ""
+        if new_description != current_comment:
+            result = update_recipient_description(recipient_name, new_description, workspace_url)
+            if isinstance(result, str) and "error" in result.lower():
+                raise RuntimeError(f"Failed to update description for {recipient_name}: {result}")
 
     if recipient_type != "D2O":
         return
@@ -236,12 +238,42 @@ async def ensure_recipients(
         existing = get_recipients(recipient_name, workspace_url)
 
         if existing:
+            # Recipient exists: validate immutable fields first
+            if recipient_type == "D2D":
+                # Validate that recipient_databricks_org hasn't changed (immutable field)
+                current_org = getattr(existing, "data_recipient_global_metastore_id", None)
+                new_org = recip_config.get("recipient_databricks_org") or recip_config.get(
+                    "data_recipient_global_metastore_id"
+                )
+                # Only raise error if both values exist AND they differ (case-insensitive comparison)
+                if new_org and current_org:
+                    current_normalized = current_org.strip().lower()
+                    new_normalized = new_org.strip().lower()
+                    if current_normalized != new_normalized:
+                        # recipient_databricks_org (data_recipient_global_metastore_id) is immutable —
+                        # it can only be set at creation time and cannot be changed via the Databricks API.
+                        # Log a warning and skip this field; proceed with other updates (e.g. description).
+                        logger.warning(
+                            f"Skipping 'recipient_databricks_org' change for D2D recipient '{recipient_name}': "
+                            f"this field is immutable and cannot be updated after creation "
+                            f"(current={current_org}, requested={new_org}). "
+                            f"Proceeding with other updates (e.g. description) only."
+                        )
+                    else:
+                        # Values match - log that we're ignoring it (no update needed)
+                        logger.debug(
+                            f"Ignoring recipient_databricks_org for '{recipient_name}': "
+                            f"value matches existing ({current_org})"
+                        )
+
             # Recipient exists: compare and update if needed
             current_comment = (
                 (existing.comment or "").strip() if hasattr(existing, "comment") and existing.comment else ""
             )
             new_description = (recip_config.get("description") or "").strip()
-            description_matches = current_comment == new_description
+            # Treat absent/empty description as "no change" — only count as mismatch when
+            # a non-empty description is explicitly provided in the YAML.
+            description_matches = not new_description or (new_description == current_comment)
 
             if recipient_type == "D2O":
                 current_ips = set()
@@ -266,15 +298,17 @@ async def ensure_recipients(
                 current_desc = (
                     (existing.comment or "").strip() if hasattr(existing, "comment") and existing.comment else ""
                 )
+                # Use actual value from Databricks for recipient_databricks_org (immutable field)
+                current_org = (
+                    getattr(existing, "data_recipient_global_metastore_id", None) if recipient_type == "D2D" else None
+                )
                 db_entries.append(
                     {
                         "action": "matching",
                         "recipient_name": recipient_name,
                         "databricks_recipient_id": recipient_name,
                         "recipient_type": recipient_type,
-                        "recipient_databricks_org": recip_config.get("recipient_databricks_org")
-                        if recipient_type == "D2D"
-                        else None,
+                        "recipient_databricks_org": current_org,
                         "ip_access_list": current_ips_list if recipient_type == "D2O" else [],
                         "token_expiry_days": recip_config.get("token_expiry", 0),
                         "token_rotation_enabled": recip_config.get("token_rotation", False),
@@ -306,19 +340,22 @@ async def ensure_recipients(
             if existing.ip_access_list and getattr(existing.ip_access_list, "allowed_ip_addresses", None):
                 current_ips = set(existing.ip_access_list.allowed_ip_addresses)
             effective_ips = _effective_ips_after_changes(recip_config, current_ips) if recipient_type == "D2O" else []
+            # Use actual value from Databricks for recipient_databricks_org (immutable field)
+            current_org = (
+                getattr(existing, "data_recipient_global_metastore_id", None) if recipient_type == "D2D" else None
+            )
             db_entries.append(
                 {
                     "action": "updated",
                     "recipient_name": recipient_name,
                     "databricks_recipient_id": recipient_name,
                     "recipient_type": recipient_type,
-                    "recipient_databricks_org": recip_config.get("recipient_databricks_org")
-                    if recipient_type == "D2D"
-                    else None,
+                    "recipient_databricks_org": current_org,
                     "ip_access_list": list(effective_ips) if recipient_type == "D2O" else [],
                     "token_expiry_days": recip_config.get("token_expiry", 0),
                     "token_rotation_enabled": recip_config.get("token_rotation", False),
-                    "description": (recip_config.get("description") or "").strip(),
+                    # Preserve current Databricks description when not provided in YAML
+                    "description": new_description if new_description else current_comment,
                 }
             )
             continue

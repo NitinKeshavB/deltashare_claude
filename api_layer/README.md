@@ -367,7 +367,7 @@ Ocp-Apim-Subscription-Key: <your-subscription-key>
 3. **Workflow System** (`workflow/`) - Feature-flagged
    - Share Pack upload (YAML + Excel) with validation
    - SCD Type 2 data model across 16 PostgreSQL tables
-   - NEW and UPDATE provisioning strategies
+   - **NEW**, **UPDATE**, and **DELETE** provisioning strategies
    - Azure Storage Queue for async processing (optional)
 
 4. **Monitoring** (`monitoring/`)
@@ -423,6 +423,28 @@ pre-commit run --all-files
 | Permission denied | Check service principal has required Databricks permissions |
 | Config not loading | Check `.env` file exists in `api_layer/` directory |
 | Pre-commit isort fails | Ensure `.pre-commit-config.yaml` points to `./pyproject.toml` (not `./api_layer/pyproject.toml`) |
+
+## Share Pack Provisioning Strategies
+
+| Strategy | Purpose | Config |
+|----------|---------|--------|
+| **NEW** | Create shares, recipients, pipelines from scratch | Full YAML |
+| **UPDATE** | Selective updates (add/remove assets, update configs) | Full YAML; only specified sections changed |
+| **DELETE** | Remove shares, recipients, pipelines | Name-only: recipient names, share names |
+
+### UPDATE Strategy
+- Updates only resources present in YAML; leaves unspecified sections unchanged
+- Supports `share_assets_to_add` and `share_assets_to_remove` for incremental changes
+- Deletes pipelines for removed assets; verifies pipelines for newly added assets
+- Rollback on failure (Databricks only; DB written only after success)
+
+### DELETE Strategy
+- Name-only config: `metadata.workspace_url`, `recipient: [names]`, `share: [names or {name, pipelines?: [...]}]`
+- Order: pipelines → shares → recipients
+- **All pipelines** for each share are always deleted (explicit list does not preserve unlisted pipelines)
+- Discovery: DB records first, then Databricks search by share name
+
+See [Share Assets - Explicit Approach](sharepack_templates/SHARE_ASSETS_EXPLICIT_APPROACH.md) for `share_assets_to_add` / `share_assets_to_remove` usage.
 
 ## Additional Resources
 

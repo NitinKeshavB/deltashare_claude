@@ -9,6 +9,7 @@ Implements selective update functionality:
 - Rolls back on failure
 """
 
+import asyncio
 from typing import Any
 from typing import Dict
 from typing import List
@@ -28,7 +29,11 @@ from dbrx_api.workflow.db.repository_share import ShareRepository
 from dbrx_api.workflow.orchestrator.db_persist import persist_pipelines_to_db
 from dbrx_api.workflow.orchestrator.db_persist import persist_recipients_to_db
 from dbrx_api.workflow.orchestrator.db_persist import persist_shares_to_db
+from dbrx_api.workflow.orchestrator.db_persist import propagate_share_ids_to_pipelines
+from dbrx_api.workflow.orchestrator.pipeline_cleanup import cleanup_orphaned_pipelines
 from dbrx_api.workflow.orchestrator.pipeline_flow import _rollback_pipelines
+from dbrx_api.workflow.orchestrator.pipeline_flow import check_and_sync_pipelines_for_added_assets
+from dbrx_api.workflow.orchestrator.pipeline_flow import delete_pipelines_for_removed_assets
 from dbrx_api.workflow.orchestrator.pipeline_flow import ensure_pipelines
 from dbrx_api.workflow.orchestrator.provisioning import validate_metadata
 from dbrx_api.workflow.orchestrator.provisioning import validate_sharepack_config
@@ -85,6 +90,8 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
     share_db_entries = []
     pipeline_rollback_list = []
     pipeline_db_entries = []
+    removed_assets_per_share: list = []
+    added_assets_per_share: list = []
 
     try:
         import json
@@ -100,7 +107,7 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
         logger.info(f"Target workspace: {workspace_url}")
 
         # Validate metadata before proceeding
-        current_step = "Step 0/7: Validating metadata and configuration"
+        current_step = "Step 0/8: Validating metadata and configuration"
         await tracker.update(current_step)
         validate_metadata(config["metadata"])
         validate_sharepack_config(config)
@@ -112,12 +119,12 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
         logger.info(f"Update scope: recipients={has_recipients}, shares={has_shares}")
 
         # Step 1: Initialize
-        current_step = "Step 1/7: Initializing update"
+        current_step = "Step 1/8: Initializing update"
         await tracker.update(current_step)
 
         # Step 2: Ensure recipients (Databricks only — no DB writes)
         if has_recipients:
-            current_step = "Step 2/7: Creating/updating recipients"
+            current_step = "Step 2/8: Creating/updating recipients"
             await tracker.update(current_step)
             await ensure_recipients(
                 workspace_url=workspace_url,
@@ -128,11 +135,11 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
             )
         else:
             logger.info("No recipients section - skipping recipient updates")
-            await tracker.update("Step 2/7: Skipping recipients (not in config)")
+            await tracker.update("Step 2/8: Skipping recipients (not in config)")
 
         # Step 3: Ensure shares (Databricks only — no DB writes)
         if has_shares:
-            current_step = "Step 3/7: Creating/updating shares"
+            current_step = "Step 3/8: Creating/updating shares"
             await tracker.update(current_step)
             await ensure_shares(
                 workspace_url=workspace_url,
@@ -140,14 +147,33 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                 rollback_list=share_rollback_list,
                 db_entries=share_db_entries,
                 created_resources=updated_resources,
+                removed_assets_per_share=removed_assets_per_share,
+                added_assets_per_share=added_assets_per_share,
             )
+
+            # Step 3.5: Delete pipelines for removed assets (DB-first, Databricks fallback)
+            for item in removed_assets_per_share:
+                deleted_pipelines = await delete_pipelines_for_removed_assets(
+                    workspace_url=workspace_url,
+                    share_name=item["share_name"],
+                    removed_assets=item["removed_assets"],
+                    pipeline_repo=pipeline_repo,
+                    ext_catalog_name=item.get("ext_catalog_name"),
+                    ext_schema_name=item.get("ext_schema_name"),
+                )
+                if deleted_pipelines:
+                    updated_resources.setdefault("deleted_pipelines", []).extend(deleted_pipelines)
+                    logger.info(
+                        f"Deleted {len(deleted_pipelines)} pipeline(s) for removed assets "
+                        f"from share '{item['share_name']}': {deleted_pipelines}"
+                    )
         else:
             logger.info("No shares section - skipping share updates")
-            await tracker.update("Step 3/7: Skipping shares (not in config)")
+            await tracker.update("Step 3/8: Skipping shares (not in config)")
 
         # Step 4: Ensure pipelines (Databricks only — no DB writes)
         if has_shares:
-            current_step = "Step 4/7: Updating pipelines"
+            current_step = "Step 4/8: Updating pipelines"
             await tracker.update(current_step)
             await ensure_pipelines(
                 workspace_url=workspace_url,
@@ -157,15 +183,30 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                 created_resources=updated_resources,
             )
 
+            # Step 4.5b: Verify every newly added share asset has a pipeline.
+            # Checks YAML config (pipeline_db_entries), DB, then Databricks API.
+            # If a pipeline exists in Databricks but not DB, adds a minimal DB entry.
+            # If no pipeline is found for any asset, raises ValueError → triggers rollback
+            # of all Databricks changes (pipelines, shares, recipients) made this run.
+            if added_assets_per_share:
+                current_step = "Step 4.5b/8: Verifying pipelines for newly added share assets"
+                await tracker.update(current_step)
+                await check_and_sync_pipelines_for_added_assets(
+                    workspace_url=workspace_url,
+                    added_assets_per_share=added_assets_per_share,
+                    pipeline_db_entries=pipeline_db_entries,
+                    pipeline_repo=pipeline_repo,
+                )
+
             # Step 5: Report schedule updates
-            await tracker.update("Step 5/7: Pipeline schedules updated")
+            await tracker.update("Step 5/8: Pipeline schedules updated")
             logger.info(f"Schedule updates: {len(updated_resources.get('schedules', []))} schedules created/updated")
         else:
-            await tracker.update("Step 4/7: Skipping pipelines (not in config)")
-            await tracker.update("Step 5/7: Skipping schedules (no pipelines)")
+            await tracker.update("Step 4/8: Skipping pipelines (not in config)")
+            await tracker.update("Step 5/8: Skipping schedules (no pipelines)")
 
         # ALL Databricks ops succeeded → persist to DB
-        current_step = "Step 6/7: Persisting to database"
+        current_step = "Step 6/8: Persisting to database"
         await tracker.update(current_step)
 
         configurator = config["metadata"]["configurator"]
@@ -178,44 +219,141 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
             await persist_pipelines_to_db(
                 pipeline_db_entries, share_pack_id, share_name_to_id, share_repo, pipeline_repo
             )
+        # Propagate current share_ids to any pipeline records that pre-date this
+        # provisioning run and still reference a stale (old) share_id.
+        if share_name_to_id:
+            await propagate_share_ids_to_pipelines(share_name_to_id, pipeline_repo)
 
-        # Mark as completed
-        await tracker.complete()
+        # Step 7: Clean up orphaned pipelines (whose assets were removed from shares)
+        # Re-enabled with enhanced debug logging to diagnose share lookup issues
+        if has_shares:
+            current_step = "Step 7/8: Cleaning up orphaned pipelines"
+            await tracker.update(current_step)
+            logger.info("Starting pipeline cleanup with DEBUG logging enabled")
+            try:
+                await cleanup_orphaned_pipelines(
+                    share_pack_id=share_pack_id,
+                    workspace_url=workspace_url,
+                    pipeline_repo=pipeline_repo,
+                    share_repo=share_repo,
+                )
+            except Exception as cleanup_err:
+                logger.opt(exception=True).warning(f"Pipeline cleanup failed (non-fatal): {cleanup_err}")
+        else:
+            await tracker.update("Step 7/8: Skipping pipeline cleanup")
 
-        logger.success(f"Share pack {share_pack_id} updated successfully")
-        logger.info(
-            f"Updated: {len(updated_resources['recipients'])} recipients, "
-            f"{len(updated_resources['shares'])} shares, "
-            f"{len(updated_resources['pipelines'])} pipelines, "
-            f"{len(updated_resources['schedules'])} schedules"
-        )
+        # Determine if any changes were made
+        # Check if all db_entries have action='unchanged' (no changes)
+        all_unchanged = True
+        total_created = 0
+        total_updated = 0
+
+        for entry in recipient_db_entries:
+            action = entry.get("action", "")
+            if action == "created":
+                total_created += 1
+                all_unchanged = False
+            elif action == "updated":
+                total_updated += 1
+                all_unchanged = False
+
+        for entry in share_db_entries:
+            action = entry.get("action", "")
+            if action == "created":
+                total_created += 1
+                all_unchanged = False
+            elif action == "updated":
+                total_updated += 1
+                all_unchanged = False
+
+        for entry in pipeline_db_entries:
+            action = entry.get("action", "")
+            if action == "created":
+                total_created += 1
+                all_unchanged = False
+            elif action == "updated":
+                total_updated += 1
+                all_unchanged = False
+
+        # Mark as completed with appropriate message
+        if all_unchanged:
+            completion_message = "Already up to date with share pack data"
+            logger.info(f"Share pack {share_pack_id} is already up to date - no changes needed")
+        else:
+            completion_message = f"All steps completed successfully ({total_created} created, {total_updated} updated)"
+            logger.success(f"Share pack {share_pack_id} updated successfully")
+            logger.info(
+                f"Updated: {len(updated_resources['recipients'])} recipients, "
+                f"{len(updated_resources['shares'])} shares, "
+                f"{len(updated_resources['pipelines'])} pipelines, "
+                f"{len(updated_resources['schedules'])} schedules"
+            )
+
+        await tracker.complete(completion_message)
 
     except Exception as e:
         await tracker.fail(str(e), current_step or "Provisioning failed")
         logger.error(f"Update failed for {share_pack_id}: {e}", exc_info=True)
         logger.warning(f"Resources updated before failure: {updated_resources}")
 
-        # Rollback Databricks only — no DB cleanup needed (DB was never written)
+        # Rollback Databricks only — no DB cleanup needed (DB was never written).
+        # NOTE: Rollback involves synchronous Databricks API calls (pipeline/share/recipient
+        # operations). Each call may take several seconds. With many resources, rollback
+        # can take a minute or more — this is normal. Watch logs for rollback progress.
+        has_rollback = bool(pipeline_rollback_list or share_rollback_list or recipient_rollback_list)
+        if has_rollback:
+            logger.info(
+                f"Starting rollback: {len(pipeline_rollback_list)} pipeline(s), "
+                f"{len(share_rollback_list)} share(s), "
+                f"{len(recipient_rollback_list)} recipient(s). "
+                "This may take a minute — Databricks API calls are in progress..."
+            )
+
         if pipeline_rollback_list:
-            logger.info("Rolling back pipeline changes in Databricks")
+            logger.info("Rolling back pipeline changes in Databricks...")
             try:
-                _rollback_pipelines(pipeline_rollback_list, workspace_url)
+                await asyncio.wait_for(
+                    asyncio.to_thread(_rollback_pipelines, pipeline_rollback_list, workspace_url),
+                    timeout=120,
+                )
+                logger.info("Pipeline rollback complete.")
+            except asyncio.TimeoutError:
+                logger.error(
+                    "Pipeline rollback timed out after 120s — some pipeline changes may not have been reverted."
+                )
             except Exception as rb_err:
                 logger.error(f"Pipeline rollback failed: {rb_err}", exc_info=True)
 
         if share_rollback_list:
-            logger.info("Rolling back share changes in Databricks")
+            logger.info("Rolling back share changes in Databricks...")
             try:
-                _rollback_shares(share_rollback_list, workspace_url)
+                await asyncio.wait_for(
+                    asyncio.to_thread(_rollback_shares, share_rollback_list, workspace_url),
+                    timeout=120,
+                )
+                logger.info("Share rollback complete.")
+            except asyncio.TimeoutError:
+                logger.error("Share rollback timed out after 120s — some share changes may not have been reverted.")
             except Exception as rb_err:
                 logger.error(f"Share rollback failed: {rb_err}", exc_info=True)
 
         if recipient_rollback_list:
-            logger.info("Rolling back recipient changes in Databricks")
+            logger.info("Rolling back recipient changes in Databricks...")
             try:
-                _rollback_recipients(recipient_rollback_list, workspace_url)
+                await asyncio.wait_for(
+                    asyncio.to_thread(_rollback_recipients, recipient_rollback_list, workspace_url),
+                    timeout=120,
+                )
+                logger.info("Recipient rollback complete.")
+            except asyncio.TimeoutError:
+                logger.error(
+                    "Recipient rollback timed out after 120s — some recipient changes may not have been reverted."
+                )
             except Exception as rb_err:
                 logger.error(f"Recipient rollback failed: {rb_err}", exc_info=True)
+
+        if has_rollback:
+            logger.info("All rollback operations finished.")
 
         raise
 

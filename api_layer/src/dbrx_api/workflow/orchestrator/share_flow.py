@@ -39,6 +39,64 @@ def _assets_to_objects_dict(share_assets: List[str]) -> Dict[str, List[str]]:
     return {"tables": tables, "views": [], "schemas": schemas}
 
 
+def _safe_rollback_op(fn: Any, success_msg: str, warn_ok: str = "") -> None:
+    """Call fn(), check for error strings, log result. Never raises."""
+    try:
+        result = fn()
+        if isinstance(result, str) and (not warn_ok or warn_ok.lower() not in result.lower()):
+            logger.warning(f"Rollback warning: {result}")
+        else:
+            logger.info(success_msg)
+    except Exception as exc:
+        logger.error(f"Rollback error: {exc}")
+
+
+def _has_objects(obj_dict: Dict[str, List[str]]) -> bool:
+    return bool(obj_dict and (obj_dict.get("tables") or obj_dict.get("views") or obj_dict.get("schemas")))
+
+
+def _rollback_share_update(
+    share_name: str,
+    objs_added: Dict[str, List[str]],
+    objs_removed: Dict[str, List[str]],
+    rec_added: List[str],
+    rec_removed: List[str],
+    workspace_url: str,
+) -> None:
+    """Undo a single share update. Each operation is independent of the others."""
+    if _has_objects(objs_added):
+        _safe_rollback_op(
+            lambda: revoke_data_object_from_share(
+                dltshr_workspace_url=workspace_url, share_name=share_name, objects_to_revoke=objs_added
+            ),
+            f"Rollback: revoked added objects from share '{share_name}'",
+        )
+    if _has_objects(objs_removed):
+        _safe_rollback_op(
+            lambda: add_data_object_to_share(
+                dltshr_workspace_url=workspace_url, share_name=share_name, objects_to_add=objs_removed
+            ),
+            f"Rollback: re-added removed objects to share '{share_name}'",
+            warn_ok="already",
+        )
+    for rec in rec_added or []:
+        _safe_rollback_op(
+            lambda r=rec: remove_recipients_from_share(
+                dltshr_workspace_url=workspace_url, share_name=share_name, recipient_name=r
+            ),
+            f"Rollback: removed recipient '{rec}' from share '{share_name}'",
+            warn_ok="not found",
+        )
+    for rec in rec_removed or []:
+        _safe_rollback_op(
+            lambda r=rec: add_recipients_to_share(
+                dltshr_workspace_url=workspace_url, share_name=share_name, recipient_name=r
+            ),
+            f"Rollback: re-added recipient '{rec}' to share '{share_name}'",
+            warn_ok="already",
+        )
+
+
 def _rollback_shares(
     rollback_list: List[Tuple[str, ...]],
     workspace_url: str,
@@ -54,44 +112,14 @@ def _rollback_shares(
             except Exception as e:
                 logger.error(f"Rollback: failed to delete share {share_name}: {e}")
         elif action == "updated":
-            _objs_added = item[2]
-            _objs_removed = item[3]
-            _rec_added = item[4]
-            _rec_removed = item[5]
-            try:
-                if _objs_added and (
-                    _objs_added.get("tables") or _objs_added.get("views") or _objs_added.get("schemas")
-                ):
-                    revoke_data_object_from_share(
-                        dltshr_workspace_url=workspace_url,
-                        share_name=share_name,
-                        objects_to_revoke=_objs_added,
-                    )
-                    logger.info(f"Rollback: revoked added objects from share {share_name}")
-                if _objs_removed and (
-                    _objs_removed.get("tables") or _objs_removed.get("views") or _objs_removed.get("schemas")
-                ):
-                    add_data_object_to_share(
-                        dltshr_workspace_url=workspace_url,
-                        share_name=share_name,
-                        objects_to_add=_objs_removed,
-                    )
-                    logger.info(f"Rollback: re-added removed objects to share {share_name}")
-                for rec in _rec_added or []:
-                    remove_recipients_from_share(
-                        dltshr_workspace_url=workspace_url,
-                        share_name=share_name,
-                        recipient_name=rec,
-                    )
-                for rec in _rec_removed or []:
-                    add_recipients_to_share(
-                        dltshr_workspace_url=workspace_url,
-                        share_name=share_name,
-                        recipient_name=rec,
-                    )
-                logger.info(f"Rollback: restored share {share_name} recipients and objects")
-            except Exception as e:
-                logger.error(f"Rollback: failed to restore share {share_name}: {e}")
+            _rollback_share_update(
+                share_name=share_name,
+                objs_added=item[2],
+                objs_removed=item[3],
+                rec_added=item[4],
+                rec_removed=item[5],
+                workspace_url=workspace_url,
+            )
 
 
 async def ensure_shares(
@@ -100,6 +128,8 @@ async def ensure_shares(
     rollback_list: List[Tuple[str, ...]],
     db_entries: List[Dict[str, Any]],
     created_resources: Optional[Dict[str, List]] = None,
+    removed_assets_per_share: Optional[List[Dict[str, Any]]] = None,
+    added_assets_per_share: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
     """
     Ensure all shares exist with desired objects and recipients (strategy-agnostic).
@@ -114,8 +144,95 @@ async def ensure_shares(
 
     for share_config in shares_config:
         share_name = share_config["name"]
-        share_assets = share_config.get("share_assets", [])
-        desired_recipients = list(share_config.get("recipients", []))
+
+        # Share Asset management - support both declarative and explicit approaches
+        # Approach 1 (Declarative): Use 'share_assets' field as complete desired state
+        # Approach 2 (Explicit): Use 'share_assets_to_add' and 'share_assets_to_remove' for incremental changes
+        share_assets_declarative = share_config.get("share_assets", [])
+        share_assets_to_add_explicit = share_config.get("share_assets_to_add", [])
+        share_assets_to_remove_explicit = share_config.get("share_assets_to_remove", [])
+
+        # Determine which approach is being used for share assets
+        if share_assets_declarative:
+            # Declarative approach: use provided list as complete desired state
+            desired_share_assets = list(share_assets_declarative)
+            manage_assets = True  # explicitly configured — reconcile assets
+            logger.debug(
+                f"Share {share_name}: Using declarative share_assets (complete state): {desired_share_assets}"
+            )
+        elif share_assets_to_add_explicit or share_assets_to_remove_explicit:
+            # Explicit approach: compute based on current + add - remove
+            # For NEW strategy on non-existent share, current = empty set
+            current_assets_list = []
+            existing_check = get_shares(share_name=share_name, dltshr_workspace_url=workspace_url)
+            if existing_check:
+                current_objects = get_share_objects(share_name=share_name, dltshr_workspace_url=workspace_url)
+                current_assets_list = (
+                    current_objects.get("tables", [])
+                    + current_objects.get("views", [])
+                    + current_objects.get("schemas", [])
+                )
+
+            current_set = set(current_assets_list)
+            to_add_set = set(share_assets_to_add_explicit)
+            to_remove_set = set(share_assets_to_remove_explicit)
+
+            desired_share_assets = list((current_set | to_add_set) - to_remove_set)
+            manage_assets = True  # explicitly configured — reconcile assets
+            logger.debug(
+                f"Share {share_name}: Using explicit share_assets. "
+                f"Current={current_set}, Add={to_add_set}, Remove={to_remove_set}, "
+                f"Desired={desired_share_assets}"
+            )
+        else:
+            # Neither share_assets nor share_assets_to_add/remove specified in YAML.
+            # Treat as "no change" — do NOT compute diffs or touch existing assets.
+            desired_share_assets = []
+            manage_assets = False
+            logger.debug(f"Share {share_name}: No share_assets specified — existing assets preserved as-is")
+
+        # Recipient management - support both declarative and explicit approaches
+        # Approach 1 (Declarative): Use 'recipients' field as complete desired state
+        # Approach 2 (Explicit): Use 'recipients_to_add' and 'recipients_to_remove' for incremental changes
+        recipients_declarative = share_config.get("recipients", [])
+        recipients_to_add_explicit = share_config.get("recipients_to_add", [])
+        recipients_to_remove_explicit = share_config.get("recipients_to_remove", [])
+
+        # Determine which approach is being used and compute desired recipients
+        if recipients_declarative:
+            # Declarative approach: use provided list as complete desired state
+            desired_recipients = list(recipients_declarative)
+            manage_recipients = True  # explicitly configured — reconcile recipients
+            logger.debug(f"Share {share_name}: Using declarative recipients (complete state): {desired_recipients}")
+        elif recipients_to_add_explicit or recipients_to_remove_explicit:
+            # Explicit approach: compute based on current + add - remove
+            # For NEW strategy on non-existent share, current = empty set
+            current_recipients_list = []
+            existing_check = get_shares(share_name=share_name, dltshr_workspace_url=workspace_url)
+            if existing_check:
+                current_recipients_obj = get_share_recipients(
+                    share_name=share_name, dltshr_workspace_url=workspace_url
+                )
+                current_recipients_list = current_recipients_obj if isinstance(current_recipients_obj, list) else []
+
+            current_set = set(current_recipients_list)
+            to_add_set = set(recipients_to_add_explicit)
+            to_remove_set = set(recipients_to_remove_explicit)
+
+            desired_recipients = list((current_set | to_add_set) - to_remove_set)
+            manage_recipients = True  # explicitly configured — reconcile recipients
+            logger.debug(
+                f"Share {share_name}: Using explicit recipients. "
+                f"Current={current_set}, Add={to_add_set}, Remove={to_remove_set}, "
+                f"Desired={desired_recipients}"
+            )
+        else:
+            # Neither recipients nor recipients_to_add/remove specified in YAML.
+            # Treat as "no change" — do NOT compute diffs or touch existing recipients.
+            desired_recipients = []
+            manage_recipients = False
+            logger.debug(f"Share {share_name}: No recipients specified — existing recipients preserved as-is")
+
         delta_share_meta = share_config.get("delta_share") or {}
         ext_catalog_name = delta_share_meta.get("ext_catalog_name") or ""
         ext_schema_name = delta_share_meta.get("ext_schema_name") or ""
@@ -148,7 +265,7 @@ async def ensure_shares(
                 created_resources["shares"].append(share_name)
                 logger.success(f"Created share: {share_name}")
 
-                objects_dict = _assets_to_objects_dict(share_assets)
+                objects_dict = _assets_to_objects_dict(desired_share_assets)
                 if objects_dict.get("tables") or objects_dict.get("schemas"):
                     add_result = add_data_object_to_share(
                         dltshr_workspace_url=workspace_url,
@@ -177,7 +294,7 @@ async def ensure_shares(
                         "databricks_share_id": result.name if hasattr(result, "name") else share_name,
                         "description": desc,
                         "storage_root": "",
-                        "share_assets": share_assets,
+                        "share_assets": desired_share_assets,
                         "recipients_attached": desired_recipients,
                         "ext_catalog_name": ext_catalog_name,
                         "ext_schema_name": ext_schema_name,
@@ -185,26 +302,45 @@ async def ensure_shares(
                         "share_tags": share_tags,
                     }
                 )
+                # All assets on a newly created share are "added" — track for pipeline check
+                if desired_share_assets and added_assets_per_share is not None:
+                    added_assets_per_share.append(
+                        {
+                            "share_name": share_name,
+                            "added_assets": list(desired_share_assets),
+                            "ext_catalog_name": ext_catalog_name,
+                            "ext_schema_name": ext_schema_name,
+                        }
+                    )
                 continue
 
         # Share exists: update objects and recipients to match config
         current_objects = get_share_objects(share_name=share_name, dltshr_workspace_url=workspace_url)
         current_recipients = get_share_recipients(share_name=share_name, dltshr_workspace_url=workspace_url)
 
-        desired_objects = _assets_to_objects_dict(share_assets)
         current_tables = set(current_objects.get("tables", []))
         current_views = set(current_objects.get("views", []))
         current_schemas = set(current_objects.get("schemas", []))
-        desired_tables = set(desired_objects.get("tables", []))
-        desired_views = set(desired_objects.get("views", []))
-        desired_schemas = set(desired_objects.get("schemas", []))
+        current_rec_set = set(current_recipients)
 
-        to_add_tables = list(desired_tables - current_tables)
-        to_remove_tables = list(current_tables - desired_tables)
-        to_add_views = list(desired_views - current_views)
-        to_remove_views = list(current_views - desired_views)
-        to_add_schemas = list(desired_schemas - current_schemas)
-        to_remove_schemas = list(current_schemas - desired_schemas)
+        # Only compute asset diffs when the YAML explicitly configures share_assets.
+        # manage_assets=False means the field was absent/empty in YAML — leave existing assets unchanged
+        # to avoid accidentally removing them and deleting their pipelines.
+        if manage_assets:
+            desired_objects = _assets_to_objects_dict(desired_share_assets)
+            desired_tables = set(desired_objects.get("tables", []))
+            desired_views = set(desired_objects.get("views", []))
+            desired_schemas = set(desired_objects.get("schemas", []))
+            to_add_tables = list(desired_tables - current_tables)
+            to_remove_tables = list(current_tables - desired_tables)
+            to_add_views = list(desired_views - current_views)
+            to_remove_views = list(current_views - desired_views)
+            to_add_schemas = list(desired_schemas - current_schemas)
+            to_remove_schemas = list(current_schemas - desired_schemas)
+        else:
+            to_add_tables = to_remove_tables = []
+            to_add_views = to_remove_views = []
+            to_add_schemas = to_remove_schemas = []
 
         objects_added = {
             "tables": to_add_tables,
@@ -216,10 +352,15 @@ async def ensure_shares(
             "views": to_remove_views,
             "schemas": to_remove_schemas,
         }
-        current_rec_set = set(current_recipients)
-        desired_rec_set = set(desired_recipients)
-        recipients_added = list(desired_rec_set - current_rec_set)
-        recipients_removed = list(current_rec_set - desired_rec_set)
+
+        # Only compute recipient diffs when the YAML explicitly configures recipients.
+        # manage_recipients=False means the field was absent/empty in YAML — leave existing recipients unchanged.
+        if manage_recipients:
+            desired_rec_set = set(desired_recipients)
+            recipients_added = list(desired_rec_set - current_rec_set)
+            recipients_removed = list(current_rec_set - desired_rec_set)
+        else:
+            recipients_added = recipients_removed = []
 
         if not (
             to_add_tables
@@ -248,10 +389,15 @@ async def ensure_shares(
                 {
                     "action": "matching",
                     "share_name": share_name,
-                    "databricks_share_id": share_name,
+                    # Use existing.name (Databricks-returned value) to match what was stored on creation.
+                    # share_name from YAML may differ in case (e.g. "WD_Share" vs "wd_share"),
+                    # causing false SCD2 versions on every run.
+                    "databricks_share_id": existing.name
+                    if hasattr(existing, "name") and existing.name
+                    else share_name,
                     "description": desc,
                     "storage_root": "",
-                    "share_assets": share_assets,
+                    "share_assets": desired_share_assets,
                     "recipients_attached": desired_recipients,
                     "ext_catalog_name": ext_catalog_name,
                     "ext_schema_name": ext_schema_name,
@@ -317,6 +463,31 @@ async def ensure_shares(
             if isinstance(rem_result, str) and "not found" not in rem_result.lower():
                 raise RuntimeError(f"Failed to remove recipient {rec} from share {share_name}: {rem_result}")
 
+        # Collect removed assets so the orchestrator can delete their pipelines (DB-first,
+        # Databricks fallback) after all share Databricks ops succeed.
+        all_removed_assets = to_remove_tables + to_remove_views + to_remove_schemas
+        if all_removed_assets and removed_assets_per_share is not None:
+            removed_assets_per_share.append(
+                {
+                    "share_name": share_name,
+                    "removed_assets": all_removed_assets,
+                    "ext_catalog_name": ext_catalog_name,
+                    "ext_schema_name": ext_schema_name,
+                }
+            )
+
+        # Collect newly added assets so the orchestrator can verify/sync their pipelines.
+        all_added_assets = to_add_tables + to_add_views + to_add_schemas
+        if all_added_assets and added_assets_per_share is not None:
+            added_assets_per_share.append(
+                {
+                    "share_name": share_name,
+                    "added_assets": all_added_assets,
+                    "ext_catalog_name": ext_catalog_name,
+                    "ext_schema_name": ext_schema_name,
+                }
+            )
+
         created_resources["shares"].append(f"{share_name} (updated)")
         logger.success(f"Updated share: {share_name}")
 
@@ -331,7 +502,9 @@ async def ensure_shares(
             {
                 "action": "updated",
                 "share_name": share_name,
-                "databricks_share_id": share_name,
+                # Use existing.name (Databricks-returned value) to match what was stored on creation.
+                # share_name from YAML may differ in case, causing false SCD2 versions.
+                "databricks_share_id": existing.name if hasattr(existing, "name") and existing.name else share_name,
                 "description": desc,
                 "storage_root": "",
                 "share_assets": actual_assets,
