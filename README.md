@@ -44,7 +44,7 @@ JLLT-EDP-DeltaShare/
 │   │   ├── workflow/              # Workflow provisioning system
 │   │   │   ├── models/            # Pydantic models (share pack, tenant, etc.)
 │   │   │   ├── db/                # PostgreSQL SCD2 repositories
-│   │   │   ├── orchestrator/      # Provisioning (NEW + UPDATE strategies)
+│   │   │   ├── orchestrator/      # Provisioning (NEW, UPDATE, DELETE strategies)
 │   │   │   ├── parsers/           # YAML + Excel share pack parsers
 │   │   │   ├── queue/             # Azure Storage Queue client
 │   │   │   └── validators/        # Strategy detection + validation
@@ -151,6 +151,28 @@ make run-dev
 | GET | `/workflow/sharepack/{id}` | Get share pack status |
 | GET | `/workflow/health` | Workflow system health check |
 
+## Share Pack Provisioning Strategies
+
+The workflow system supports three provisioning strategies:
+
+| Strategy | Purpose | Config Format |
+|----------|---------|---------------|
+| **NEW** | Create shares, recipients, and pipelines from scratch | Full YAML with recipients, shares, pipelines |
+| **UPDATE** | Modify existing resources selectively (add/remove assets, update configs) | Full YAML; only specified sections are changed |
+| **DELETE** | Remove shares, recipients, and their pipelines | Name-only config: recipient names, share names |
+
+### UPDATE Strategy
+- **Selective updates**: Only modifies resources present in the YAML; unspecified sections are left unchanged
+- **Explicit share assets**: Use `share_assets_to_add` and `share_assets_to_remove` for safer incremental changes (see [Share Assets - Explicit Approach](api_layer/sharepack_templates/SHARE_ASSETS_EXPLICIT_APPROACH.md))
+- **Pipeline cleanup**: Automatically deletes pipelines for removed assets; verifies pipelines for newly added assets
+- **Rollback on failure**: Databricks changes are rolled back if any step fails (DB is only written after success)
+
+### DELETE Strategy
+- **Name-only config**: List recipient names and/or share names; optionally list explicit pipeline names per share
+- **Execution order**: Pipelines → Shares → Recipients
+- **Pipeline behavior**: All pipelines for each share are always deleted. If explicit pipeline names are listed, those are deleted first; remaining pipelines are then deleted. Listing only some pipeline names does **not** preserve the rest.
+- **Discovery**: Uses DB records first; falls back to Databricks search by share name when no DB records exist
+
 ## Development
 
 ```bash
@@ -176,5 +198,6 @@ pre-commit run --all-files
 ## Documentation
 
 - [API Layer README](api_layer/README.md) - Detailed setup and configuration
+- [Share Assets - Explicit Approach](api_layer/sharepack_templates/SHARE_ASSETS_EXPLICIT_APPROACH.md) - Incremental add/remove for share assets
 - [Confluence](https://jlldigitalproductengineering.atlassian.net/wiki/spaces/DP/pages/20491567149/Enterprise+Delta+Share+Application)
 - [API Docs (Swagger)](http://localhost:8000/) - Local development

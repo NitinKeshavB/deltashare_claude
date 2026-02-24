@@ -2,29 +2,47 @@
 
 Full reference templates for share pack configuration (YAML and Excel). Both formats use the **same validation** at upload: `validate_metadata` and `validate_sharepack_config` from the orchestrator.
 
-## Files
+## Strategies
+
+| Strategy | Use Case | Config Format |
+|----------|----------|---------------|
+| **NEW** | Create shares, recipients, pipelines from scratch | Full YAML with recipients, shares, pipelines |
+| **UPDATE** | Modify existing resources (add/remove assets, update configs) | Full YAML; only specified sections changed |
+| **DELETE** | Remove shares, recipients, and their pipelines | Name-only: `recipient: [names]`, `share: [names or {name, pipelines?: [...]}]` |
+
+For UPDATE strategy, use the **explicit approach** (`share_assets_to_add`, `share_assets_to_remove`) for safer incremental changes — see [SHARE_ASSETS_EXPLICIT_APPROACH.md](SHARE_ASSETS_EXPLICIT_APPROACH.md).
+
+## YAML Templates
+
+| File | Strategy | Description |
+|------|----------|-------------|
+| `sample_sharepack.yaml` | NEW | Create shares, recipients, pipelines from scratch |
+| `sample_sharepack_update.yaml` | UPDATE | Modify existing shares (explicit add/remove) |
+| `sample_sharepack_delete.yaml` | DELETE | Remove shares and recipients (name-only) |
+
+## Excel Template
 
 | File | Description |
 |------|-------------|
-| `sample_sharepack.yaml` | Full YAML template (NEW/UPDATE strategy). Use for manual edit or CI. |
-| `sample_sharepack.xlsx` | Full Excel template. **Regenerate** with the script below. |
+| `sample_sharepack.xlsx` | Full config (NEW strategy). Change strategy in Metadata for UPDATE/DELETE. |
 
-## Regenerating the Excel template
+## Regenerating Excel template
 
-From the `api_layer` directory (with project deps installed, e.g. `openpyxl`):
+From the `api_layer` directory (with workflow deps: `pip install -e ".[workflow]"`):
 
 ```bash
 python scripts/create_sample_excel.py
 ```
 
-This writes `sharepack_templates/sample_sharepack.xlsx` with sheets: **Metadata**, **Recipients**, **Shares**, **Pipelines**. Column names and sample data match the parser and the YAML template.
+This creates `sample_sharepack.xlsx` with sheets: **Metadata**, **Recipients**, **Shares**, **Pipelines**.
 
 ## Validation (YAML and Excel)
 
 - **Parser**: Both YAML and Excel are parsed into `SharePackConfig` (Pydantic).
-- **Strict validation**: After parsing, the same checks as provisioning run:
+- **NEW/UPDATE**: Strict validation runs:
   - `validate_metadata(config["metadata"])` — workspace_url, servicenow, approver_status, etc.
   - `validate_sharepack_config(config)` — recipients, shares, pipelines, share_assets vs `source_asset`, schedule for non-continuous pipelines.
+- **DELETE**: Uses name-only config; `metadata.workspace_url` is required. Full share/pipeline validation is skipped.
 
 Upload and provisioning use this validation; invalid files return 400 with a clear error.
 

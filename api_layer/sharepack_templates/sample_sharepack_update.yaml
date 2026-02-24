@@ -1,0 +1,77 @@
+# Share Pack Template - UPDATE Strategy
+# Modifies existing shares using INCREMENTAL changes.
+# share_assets_to_add, share_assets_to_remove, recipients_to_add, recipients_to_remove.
+# Safer than declarative: only modifies what you specify.
+#
+# desired_assets = (current | to_add) - to_remove
+# See SHARE_ASSETS_EXPLICIT_APPROACH.md for full documentation.
+
+metadata:
+  requestor: test.user@jll.com
+  project_name: "SharePack Demo - UPDATE Strategy"
+  business_line: "Data Platform Engineering"
+  strategy: UPDATE
+  description: "Update existing shares - explicit add/remove (recommended for production)"
+
+  delta_share_region: AM
+  configurator: data-platform-team@jll.com
+  approver: analytics-leadership@jll.com
+  executive_team: data-governance-team@jll.com
+  approver_status: approved
+  workspace_url: "https://adb-1234567890123456.12.azuredatabricks.net"
+  servicenow: "INC0012348"
+  version: "1.0"
+  contact_email: test.user@jll.com
+
+recipient:
+  - name: external_partner_recipient
+    type: D2O
+    recipient: partner@external-company.com
+    recipient_ips_to_add:
+      - 198.51.100.60
+    recipient_ips_to_remove:
+      - 198.51.100.50
+    token_expiry: 90
+    comment: "Add new IP, remove old IP"
+  - name: q1_analytics_team
+    type: D2D
+    recipient: q1-analytics@jll.com
+    recipient_databricks_org: "aws:us-west-2:a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+    comment: "Q1 analytics team - to be added to share"
+
+share:
+  - name: sales_analytics_share
+    comment: "Explicit add/remove - add Q1 2024 tables, remove deprecated"
+    share_assets_to_add:
+      - main_catalog.sales.transactions_2024_q1
+      - main_catalog.sales.behavior_2024_q1
+    share_assets_to_remove:
+      - main_catalog.sales.transactions_2023_q4
+      - main_catalog.sales.deprecated_view
+    recipients_to_add:
+      - q1_analytics_team
+    recipients_to_remove:
+      - old_recipient_to_remove
+    delta_share:
+      ext_catalog_name: analytics_prod
+      ext_schema_name: quarterly_data
+      tags:
+        - analytics
+        - q1_2024
+    pipelines:
+      - name_prefix: transactions_2024_q1_sync
+        source_asset: main_catalog.sales.transactions_2024_q1
+        target_asset: transactions_2024_q1
+        scd_type: "2"
+        key_columns: "transaction_id,created_at"
+        schedule:
+          cron: "0 0 3 * * ?"
+          timezone: "UTC"
+      - name_prefix: behavior_2024_q1_sync
+        source_asset: main_catalog.sales.behavior_2024_q1
+        target_asset: behavior_2024_q1
+        scd_type: "2"
+        key_columns: "user_id,event_timestamp"
+        schedule:
+          cron: "0 0 4 * * ?"
+          timezone: "UTC"

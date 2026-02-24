@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """
-Generate full sample Excel share pack file matching the YAML template and parser schema.
+Generate sample Excel share pack file (NEW strategy).
 
 Usage:
     cd api_layer && python scripts/create_sample_excel.py
 
 Output:
     sharepack_templates/sample_sharepack.xlsx
+
+Change the strategy in the Metadata sheet to UPDATE or DELETE as needed.
 """
 
 from pathlib import Path
@@ -15,36 +17,27 @@ import openpyxl
 from openpyxl.styles import Font
 from openpyxl.styles import PatternFill
 
-# Output under sharepack_templates (same folder as sample_sharepack.yaml)
 OUTPUT_DIR = Path(__file__).resolve().parent.parent / "sharepack_templates"
-OUTPUT_FILE = OUTPUT_DIR / "sample_sharepack.xlsx"
+HEADER_FILL = PatternFill(start_color="4472C4", end_color="4472C4", fill_type="solid")
+HEADER_FONT = Font(color="FFFFFF", bold=True)
 
 
-def create_sample_excel():
-    """Create full sample Excel sharepack matching YAML template and parser columns."""
-    wb = openpyxl.Workbook()
-    wb.remove(wb.active)
+def _create_metadata_sheet(wb, strategy: str, description: str) -> None:
+    """Create Metadata sheet."""
+    ws = wb.create_sheet("Metadata", 0)
+    ws["A1"] = "Field"
+    ws["B1"] = "Value"
+    ws["A1"].fill = HEADER_FILL
+    ws["B1"].fill = HEADER_FILL
+    ws["A1"].font = HEADER_FONT
+    ws["B1"].font = HEADER_FONT
 
-    header_fill = PatternFill(start_color="4472C4", end_color="4472C4", fill_type="solid")
-    header_font = Font(color="FFFFFF", bold=True)
-
-    # -------------------------------------------------------------------------
-    # Sheet 1: Metadata (key-value; parser uses min_row=2, A=key B=value)
-    # -------------------------------------------------------------------------
-    ws_meta = wb.create_sheet("Metadata", 0)
-    ws_meta["A1"] = "Field"
-    ws_meta["B1"] = "Value"
-    ws_meta["A1"].fill = header_fill
-    ws_meta["B1"].fill = header_fill
-    ws_meta["A1"].font = header_font
-    ws_meta["B1"].font = header_font
-
-    metadata_rows = [
+    rows = [
         ("requestor", "test.user@jll.com"),
-        ("project_name", "SharePack Demo - Q1 2024"),
+        ("project_name", f"SharePack Demo - {strategy} Strategy"),
         ("business_line", "Data Platform Engineering"),
-        ("strategy", "NEW"),
-        ("description", "Demo SharePack - full template"),
+        ("strategy", strategy),
+        ("description", description),
         ("delta_share_region", "AM"),
         ("configurator", "data-platform-team@jll.com"),
         ("approver", "analytics-leadership@jll.com"),
@@ -55,17 +48,17 @@ def create_sample_excel():
         ("version", "1.0"),
         ("contact_email", "test.user@jll.com"),
     ]
-    for i, (k, v) in enumerate(metadata_rows, start=2):
-        ws_meta[f"A{i}"] = k
-        ws_meta[f"B{i}"] = v
-    ws_meta.column_dimensions["A"].width = 22
-    ws_meta.column_dimensions["B"].width = 55
+    for i, (k, v) in enumerate(rows, start=2):
+        ws[f"A{i}"] = k
+        ws[f"B{i}"] = v
+    ws.column_dimensions["A"].width = 22
+    ws.column_dimensions["B"].width = 55
 
-    # -------------------------------------------------------------------------
-    # Sheet 2: Recipients (parser: name, type, recipient, recipient_databricks_org, recipient_ips, token_expiry, token_rotation)
-    # -------------------------------------------------------------------------
-    ws_rec = wb.create_sheet("Recipients", 1)
-    rec_headers = [
+
+def _create_recipients_sheet_full(wb) -> None:
+    """Create Recipients sheet with full D2O/D2D config."""
+    ws = wb.create_sheet("Recipients", 1)
+    headers = [
         "name",
         "type",
         "recipient",
@@ -74,12 +67,12 @@ def create_sample_excel():
         "token_expiry",
         "token_rotation",
     ]
-    for c, h in enumerate(rec_headers, start=1):
-        cell = ws_rec.cell(row=1, column=c, value=h)
-        cell.fill = header_fill
-        cell.font = header_font
+    for c, h in enumerate(headers, start=1):
+        cell = ws.cell(row=1, column=c, value=h)
+        cell.fill = HEADER_FILL
+        cell.font = HEADER_FONT
 
-    rec_data = [
+    data = [
         (
             "external_partner_recipient",
             "D2O",
@@ -99,18 +92,17 @@ def create_sample_excel():
             False,
         ),
     ]
-    for r, row in enumerate(rec_data, start=2):
+    for r, row in enumerate(data, start=2):
         for c, val in enumerate(row, start=1):
-            ws_rec.cell(row=r, column=c, value=val)
-    for c in range(1, len(rec_headers) + 1):
-        ws_rec.column_dimensions[openpyxl.utils.get_column_letter(c)].width = 18
+            ws.cell(row=r, column=c, value=val)
+    for c in range(1, len(headers) + 1):
+        ws.column_dimensions[openpyxl.utils.get_column_letter(c)].width = 18
 
-    # -------------------------------------------------------------------------
-    # Sheet 3: Shares (parser: share_name, asset, recipient, ext_catalog_name, ext_schema_name, prefix_assetname, share_tags)
-    # One row per (share, asset) or (share, asset, recipient); assets/recipients collected per share.
-    # -------------------------------------------------------------------------
-    ws_share = wb.create_sheet("Shares", 2)
-    share_headers = [
+
+def _create_shares_sheet_full(wb) -> list:
+    """Create Shares sheet with full asset/recipient config."""
+    ws = wb.create_sheet("Shares", 2)
+    headers = [
         "share_name",
         "asset",
         "recipient",
@@ -119,12 +111,12 @@ def create_sample_excel():
         "prefix_assetname",
         "share_tags",
     ]
-    for c, h in enumerate(share_headers, start=1):
-        cell = ws_share.cell(row=1, column=c, value=h)
-        cell.fill = header_fill
-        cell.font = header_font
+    for c, h in enumerate(headers, start=1):
+        cell = ws.cell(row=1, column=c, value=h)
+        cell.fill = HEADER_FILL
+        cell.font = HEADER_FONT
 
-    share_data = [
+    data = [
         (
             "sales_analytics_share",
             "main_catalog.sales_schema.daily_sales",
@@ -216,22 +208,23 @@ def create_sample_excel():
             "production,compliance,gdpr,sox",
         ),
     ]
-    for r, row in enumerate(share_data, start=2):
+    for r, row in enumerate(data, start=2):
         for c, val in enumerate(row, start=1):
-            ws_share.cell(row=r, column=c, value=val)
-    ws_share.column_dimensions["A"].width = 28
-    ws_share.column_dimensions["B"].width = 50
-    ws_share.column_dimensions["C"].width = 28
-    ws_share.column_dimensions["D"].width = 18
-    ws_share.column_dimensions["E"].width = 18
-    ws_share.column_dimensions["F"].width = 12
-    ws_share.column_dimensions["G"].width = 35
+            ws.cell(row=r, column=c, value=val)
+    ws.column_dimensions["A"].width = 28
+    ws.column_dimensions["B"].width = 50
+    ws.column_dimensions["C"].width = 28
+    ws.column_dimensions["D"].width = 18
+    ws.column_dimensions["E"].width = 18
+    ws.column_dimensions["F"].width = 12
+    ws.column_dimensions["G"].width = 35
+    return data
 
-    # -------------------------------------------------------------------------
-    # Sheet 4: Pipelines (parser: share_name, name_prefix, source_asset, asset_name, schedule_type, cron, timezone, notification, tags, serverless, scd_type, key_columns)
-    # -------------------------------------------------------------------------
-    ws_pipe = wb.create_sheet("Pipelines", 3)
-    pipe_headers = [
+
+def _create_pipelines_sheet(wb) -> list:
+    """Create Pipelines sheet."""
+    ws = wb.create_sheet("Pipelines", 3)
+    headers = [
         "share_name",
         "name_prefix",
         "source_asset",
@@ -245,12 +238,12 @@ def create_sample_excel():
         "scd_type",
         "key_columns",
     ]
-    for c, h in enumerate(pipe_headers, start=1):
-        cell = ws_pipe.cell(row=1, column=c, value=h)
-        cell.fill = header_fill
-        cell.font = header_font
+    for c, h in enumerate(headers, start=1):
+        cell = ws.cell(row=1, column=c, value=h)
+        cell.fill = HEADER_FILL
+        cell.font = HEADER_FONT
 
-    pipeline_data = [
+    data = [
         (
             "sales_analytics_share",
             "sales_daily_sync",
@@ -260,7 +253,7 @@ def create_sample_excel():
             "0 0 2 * * ?",
             "America/New_York",
             "analytics-team@jll.com,sales-ops@jll.com",
-            "environment:production,dataset:daily_sales,owner:sales_team",
+            "environment:production,dataset:daily_sales",
             False,
             "2",
             "sale_id,sale_date",
@@ -274,7 +267,7 @@ def create_sample_excel():
             "0 0 */6 * * ?",
             "UTC",
             "analytics-team@jll.com",
-            "environment:production,dataset:customer_orders,owner:sales_team",
+            "environment:production,dataset:customer_orders",
             True,
             "2",
             "order_id,customer_id,created_at",
@@ -288,7 +281,7 @@ def create_sample_excel():
             "0 0 * * * ?",
             "America/New_York",
             "finance-team@jll.com,analytics-team@jll.com",
-            "environment:production,dataset:revenue,owner:finance_team",
+            "environment:production,dataset:revenue",
             True,
             "1",
             "",
@@ -378,34 +371,37 @@ def create_sample_excel():
             "",
         ),
     ]
-    for r, row in enumerate(pipeline_data, start=2):
+    for r, row in enumerate(data, start=2):
         for c, val in enumerate(row, start=1):
-            ws_pipe.cell(row=r, column=c, value=val)
-    ws_pipe.column_dimensions["A"].width = 28
-    ws_pipe.column_dimensions["B"].width = 24
-    ws_pipe.column_dimensions["C"].width = 52
-    ws_pipe.column_dimensions["D"].width = 20
-    ws_pipe.column_dimensions["E"].width = 12
-    ws_pipe.column_dimensions["F"].width = 18
-    ws_pipe.column_dimensions["G"].width = 20
-    ws_pipe.column_dimensions["H"].width = 45
-    ws_pipe.column_dimensions["I"].width = 50
-    ws_pipe.column_dimensions["J"].width = 10
-    ws_pipe.column_dimensions["K"].width = 8
-    ws_pipe.column_dimensions["L"].width = 30
+            ws.cell(row=r, column=c, value=val)
+    ws.column_dimensions["A"].width = 28
+    ws.column_dimensions["B"].width = 24
+    ws.column_dimensions["C"].width = 52
+    ws.column_dimensions["D"].width = 20
+    ws.column_dimensions["E"].width = 12
+    ws.column_dimensions["F"].width = 18
+    ws.column_dimensions["G"].width = 20
+    ws.column_dimensions["H"].width = 45
+    ws.column_dimensions["I"].width = 50
+    ws.column_dimensions["J"].width = 10
+    ws.column_dimensions["K"].width = 8
+    ws.column_dimensions["L"].width = 30
+    return data
 
-    # -------------------------------------------------------------------------
-    # Save
-    # -------------------------------------------------------------------------
+
+def create_sample_excel() -> Path:
+    """Create sample_sharepack.xlsx (NEW strategy)."""
+    wb = openpyxl.Workbook()
+    wb.remove(wb.active)
+    _create_metadata_sheet(wb, "NEW", "Create shares, recipients, pipelines from scratch")
+    _create_recipients_sheet_full(wb)
+    share_data = _create_shares_sheet_full(wb)
+    pipeline_data = _create_pipelines_sheet(wb)
+    path = OUTPUT_DIR / "sample_sharepack.xlsx"
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    wb.save(OUTPUT_FILE)
-
-    print(f"Created: {OUTPUT_FILE}")
-    print(f"Sheets: {', '.join(wb.sheetnames)}")
-    print(f"Metadata rows: {len(metadata_rows)}")
-    print(f"Recipients: {len(rec_data)}")
-    print(f"Share rows: {len(share_data)}")
-    print(f"Pipelines: {len(pipeline_data)}")
+    wb.save(path)
+    print(f"Created: {path} (strategy=NEW, {len(share_data)} share rows, {len(pipeline_data)} pipelines)")
+    return path
 
 
 if __name__ == "__main__":

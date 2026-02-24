@@ -1,0 +1,40 @@
+# Share Pack Template - DELETE Strategy
+# Name-only config: removes shares, recipients, and their pipelines.
+# metadata.workspace_url and strategy=DELETE are required; other metadata fields
+# are required by the parser but not used during DELETE provisioning.
+#
+# Config format:
+#   recipient: [name1, name2, ...]  or  [{name: "..."}, ...]
+#   share: [name1, name2, ...]  or  [{name: "...", pipelines?: [pipeline_name, ...]}, ...]
+#
+# Execution order: pipelines -> shares -> recipients
+# ALL pipelines for each share are always deleted. If you list explicit pipeline names,
+# those are deleted first; remaining pipelines are then deleted. Listing some does NOT
+# preserve the rest. Omit 'pipelines' to delete all pipelines for the share automatically.
+
+metadata:
+  requestor: test.user@jll.com
+  strategy: DELETE
+  workspace_url: "https://adb-1234567890123456.12.azuredatabricks.net"
+  servicenow: "INC0012350"
+  contact_email: test.user@jll.com
+  business_line: "Data Platform Engineering"
+  delta_share_region: AM
+  configurator: data-platform-team@jll.com
+  approver: analytics-leadership@jll.com
+  executive_team: data-governance-team@jll.com
+  approver_status: approved
+
+recipient:
+  - external_partner_recipient
+  - old_recipient_to_remove
+
+share:
+  - name: sales_analytics_share
+    # Optional: list explicit pipeline names to delete first (all pipelines for share are still deleted)
+    # pipelines:
+    #   - sales_daily_sync
+    #   - sales_orders_sync
+  - name: quarterly_sales_share
+  # Or simple format: just share names
+  # - operations_realtime_share

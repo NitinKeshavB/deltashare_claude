@@ -16,6 +16,36 @@ import asyncpg
 from dbrx_api.workflow.db.repository_base import BaseRepository
 
 
+def _normalize_json_data(data: Any) -> Any:
+    """
+    Normalize data for consistent JSON serialization.
+
+    - Sorts lists to prevent order-based false positives
+    - Sorts dict keys (json.dumps does this with sort_keys=True)
+    - Removes duplicates from lists
+
+    Args:
+        data: Data to normalize (list, dict, or other)
+
+    Returns:
+        Normalized data
+    """
+    if isinstance(data, list):
+        # Sort and deduplicate list (preserve strings, numbers, etc.)
+        try:
+            # Remove duplicates while preserving order, then sort
+            unique_items = list(dict.fromkeys(data))
+            return sorted(unique_items)
+        except TypeError:
+            # If items aren't comparable (mixed types), just deduplicate
+            return list(dict.fromkeys(data))
+    elif isinstance(data, dict):
+        # Recursively normalize nested structures
+        return {k: _normalize_json_data(v) for k, v in data.items()}
+    else:
+        return data
+
+
 class ShareRepository(BaseRepository):
     """Share repository with domain-specific queries."""
 
@@ -45,18 +75,25 @@ class ShareRepository(BaseRepository):
         existing = await self.list_by_share_name(share_name)
         if existing:
             share_id = existing[0]["share_id"]
+        else:
+            # Also check soft-deleted records: reusing their share_id lets SCD2
+            # expire the deleted version and insert a fresh active one, rather than
+            # failing with a unique constraint violation on (share_name, is_current=true).
+            deleted = await self.list_by_share_name(share_name, include_deleted=True)
+            if deleted:
+                share_id = deleted[0]["share_id"]
 
         fields = {
             "share_pack_id": share_pack_id,
             "share_name": share_name,
             "databricks_share_id": databricks_share_id,
             "description": description or "",
-            "share_assets": json.dumps(share_assets or []),
-            "recipients": json.dumps(recipients_attached or []),
+            "share_assets": json.dumps(_normalize_json_data(share_assets or [])),
+            "recipients": json.dumps(_normalize_json_data(recipients_attached or [])),
             "ext_catalog_name": ext_catalog_name or "",
             "ext_schema_name": ext_schema_name or "",
             "prefix_assetname": prefix_assetname or "",
-            "share_tags": json.dumps(share_tags or []),
+            "share_tags": json.dumps(_normalize_json_data(share_tags or [])),
             "is_deleted": False,
             "request_source": "share_pack",
         }
@@ -94,6 +131,11 @@ class ShareRepository(BaseRepository):
                 # on (share_name) WHERE is_current=true AND is_deleted=false.
                 all_records = await self.list_by_share_name(share_name)
                 match = all_records[0] if all_records else None
+            if not match:
+                # Final fallback: also check soft-deleted records to reuse their share_id.
+                # This prevents unique constraint violations when re-provisioning a deleted share.
+                deleted_records = await self.list_by_share_name(share_name, include_deleted=True)
+                match = deleted_records[0] if deleted_records else None
             share_id = match["share_id"] if match else uuid4()
             is_update = match is not None
         else:
@@ -104,12 +146,12 @@ class ShareRepository(BaseRepository):
             "share_name": share_name,
             "databricks_share_id": databricks_share_id,
             "description": description or "",
-            "share_assets": json.dumps(share_assets or []),
-            "recipients": json.dumps(recipients_attached or []),
+            "share_assets": json.dumps(_normalize_json_data(share_assets or [])),
+            "recipients": json.dumps(_normalize_json_data(recipients_attached or [])),
             "ext_catalog_name": ext_catalog_name or "",
             "ext_schema_name": ext_schema_name or "",
             "prefix_assetname": prefix_assetname or "",
-            "share_tags": json.dumps(share_tags or []),
+            "share_tags": json.dumps(_normalize_json_data(share_tags or [])),
             "is_deleted": False,
             "request_source": "share_pack",
         }
@@ -118,13 +160,15 @@ class ShareRepository(BaseRepository):
     async def list_by_share_name(
         self,
         share_name: str,
+        include_deleted: bool = False,
     ) -> List[Dict[str, Any]]:
         """Get all current share records with this name (any share_pack_id or NULL)."""
+        deleted_filter = "" if include_deleted else "AND is_deleted = false"
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(
-                """
+                f"""
                 SELECT * FROM deltashare.shares
-                WHERE share_name = $1 AND is_current = true AND is_deleted = false
+                WHERE share_name = $1 AND is_current = true {deleted_filter}
                 ORDER BY share_pack_id NULLS LAST
                 """,
                 share_name,
@@ -169,8 +213,8 @@ class ShareRepository(BaseRepository):
             "share_pack_id": existing_share_pack_id,
             "share_name": share_name,
             "databricks_share_id": databricks_share_id,
-            "share_assets": json.dumps(share_assets or []),
-            "recipients": json.dumps(recipients_attached or []),
+            "share_assets": json.dumps(_normalize_json_data(share_assets or [])),
+            "recipients": json.dumps(_normalize_json_data(recipients_attached or [])),
             "description": description or "",
             "ext_catalog_name": existing_ext_catalog,
             "ext_schema_name": existing_ext_schema,
@@ -194,5 +238,21 @@ class ShareRepository(BaseRepository):
                 ORDER BY share_name
                 """,
                 share_pack_id,
+            )
+            return [dict(row) for row in rows]
+
+    async def list_all(
+        self,
+        include_deleted: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """Get all current shares across all share packs."""
+        async with self.pool.acquire() as conn:
+            deleted_filter = "" if include_deleted else "AND is_deleted = false"
+            rows = await conn.fetch(
+                f"""
+                SELECT * FROM deltashare.{self.table}
+                WHERE is_current = true {deleted_filter}
+                ORDER BY share_name
+                """
             )
             return [dict(row) for row in rows]
