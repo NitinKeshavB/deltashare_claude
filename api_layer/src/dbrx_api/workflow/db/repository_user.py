@@ -7,6 +7,7 @@ Repository for Azure AD user CRUD operations with SCD Type 2 tracking.
 
 import asyncpg
 from dbrx_api.workflow.db.repository_base import BaseRepository
+from dbrx_api.workflow.db.scd2 import _normalize_row
 
 
 class UserRepository(BaseRepository):
@@ -25,4 +26,4 @@ class UserRepository(BaseRepository):
                 """,
                 email,
             )
-            return dict(row) if row else None
+            return _normalize_row(dict(row)) if row else None

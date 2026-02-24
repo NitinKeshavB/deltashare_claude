@@ -12,12 +12,11 @@ from typing import List
 from typing import Set
 from uuid import UUID
 
-from loguru import logger
-
 from dbrx_api.jobs.dbrx_pipelines import delete_pipeline
 from dbrx_api.jobs.dbrx_schedule import delete_schedule_for_pipeline
 from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
 from dbrx_api.workflow.db.repository_share import ShareRepository
+from loguru import logger
 
 
 async def cleanup_orphaned_pipelines(

@@ -14,6 +14,7 @@ from uuid import uuid4
 
 import asyncpg
 from dbrx_api.workflow.db.repository_base import BaseRepository
+from dbrx_api.workflow.db.scd2 import _normalize_row
 
 
 def _normalize_json_data(data: Any) -> Any:
@@ -190,7 +191,7 @@ class PipelineRepository(BaseRepository):
                 """,
                 pipeline_name,
             )
-            return [dict(row) for row in rows]
+            return [_normalize_row(dict(row)) for row in rows]
 
     async def create_or_upsert_from_api(
         self,
@@ -318,7 +319,7 @@ class PipelineRepository(BaseRepository):
                 """,
                 share_pack_id,
             )
-            return [dict(row) for row in rows]
+            return [_normalize_row(dict(row)) for row in rows]
 
     async def list_by_share_id(
         self,
@@ -334,7 +335,7 @@ class PipelineRepository(BaseRepository):
                 """,
                 share_id,
             )
-            return [dict(row) for row in rows]
+            return [_normalize_row(dict(row)) for row in rows]
 
     async def list_by_share_name(
         self,
@@ -363,7 +364,7 @@ class PipelineRepository(BaseRepository):
                 """,
                 share_name,
             )
-            return [dict(row) for row in rows]
+            return [_normalize_row(dict(row)) for row in rows]
 
     async def list_by_databricks_pipeline_id(
         self,
@@ -395,4 +396,4 @@ class PipelineRepository(BaseRepository):
                 """,
                 databricks_pipeline_id,
             )
-            return [dict(row) for row in rows]
+            return [_normalize_row(dict(row)) for row in rows]

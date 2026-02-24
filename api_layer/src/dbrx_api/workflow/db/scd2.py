@@ -17,6 +17,25 @@ import asyncpg
 from loguru import logger
 
 
+def _normalize_row(row_dict: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """
+    Convert asyncpg-specific types to standard Python types.
+
+    asyncpg returns UUID columns as asyncpg.pgproto.pgproto.UUID objects
+    which lack standard str methods (.replace, etc.). This normalizes them
+    to Python's uuid.UUID so downstream code can treat them uniformly.
+    """
+    if row_dict is None:
+        return None
+    normalized = {}
+    for k, v in row_dict.items():
+        if type(v).__name__ == "UUID" and type(v).__module__.startswith("asyncpg"):
+            normalized[k] = UUID(str(v))
+        else:
+            normalized[k] = v
+    return normalized
+
+
 def _compare_fields(
     current_row: Optional[Dict[str, Any]],
     new_fields: Dict[str, Any],
@@ -248,7 +267,7 @@ async def get_current_version(
     )
 
     if row:
-        return dict(row)
+        return _normalize_row(dict(row))
     return None
 
 
@@ -278,7 +297,7 @@ async def get_all_current_versions(
         """
     )
 
-    return [dict(row) for row in rows]
+    return [_normalize_row(dict(row)) for row in rows]
 
 
 async def get_history(
@@ -308,7 +327,7 @@ async def get_history(
         entity_id,
     )
 
-    return [dict(row) for row in rows]
+    return [_normalize_row(dict(row)) for row in rows]
 
 
 async def soft_delete_scd2(
@@ -408,7 +427,7 @@ async def get_point_in_time_version(
     )
 
     if row:
-        return dict(row)
+        return _normalize_row(dict(row))
     return None
 
 

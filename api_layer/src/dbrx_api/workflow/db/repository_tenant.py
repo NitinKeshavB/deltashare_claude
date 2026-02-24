@@ -13,6 +13,7 @@ from uuid import uuid4
 
 import asyncpg
 from dbrx_api.workflow.db.repository_base import BaseRepository
+from dbrx_api.workflow.db.scd2 import _normalize_row
 
 
 class TenantRepository(BaseRepository):
@@ -83,7 +84,7 @@ class TenantRepository(BaseRepository):
                 """,
                 business_line_name,
             )
-            return dict(row) if row else None
+            return _normalize_row(dict(row)) if row else None
 
     async def get_or_create_by_name(
         self,
@@ -179,7 +180,7 @@ class TenantRegionRepository(BaseRepository):
                 tenant_id,
                 region.upper(),
             )
-            return dict(row) if row else None
+            return _normalize_row(dict(row)) if row else None
 
     async def list_by_tenant(
         self,
@@ -203,4 +204,4 @@ class TenantRegionRepository(BaseRepository):
                 """,
                 tenant_id,
             )
-            return [dict(row) for row in rows]
+            return [_normalize_row(dict(row)) for row in rows]
