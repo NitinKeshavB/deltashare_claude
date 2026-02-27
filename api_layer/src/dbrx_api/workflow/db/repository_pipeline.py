@@ -439,3 +439,27 @@ class PipelineRepository(BaseRepository):
                 source_table,
             )
             return [_normalize_row(dict(row)) for row in rows]
+
+    async def list_by_target_table(
+        self,
+        target_table: str,
+        include_deleted: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """Get all current pipeline records for a target table.
+
+        Used for pre-flight validation to detect if a pipeline already writes
+        to the same target asset (across all shares).
+        """
+        async with self.pool.acquire() as conn:
+            deleted_filter = "" if include_deleted else "AND is_deleted = false"
+            rows = await conn.fetch(
+                f"""
+                SELECT * FROM deltashare.{self.table}
+                WHERE target_table = $1
+                  AND is_current = true
+                  {deleted_filter}
+                ORDER BY pipeline_name
+                """,
+                target_table,
+            )
+            return [_normalize_row(dict(row)) for row in rows]

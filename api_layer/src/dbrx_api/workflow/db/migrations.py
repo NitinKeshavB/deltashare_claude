@@ -110,6 +110,17 @@ async def _run_incremental_migrations_impl(conn: asyncpg.Connection) -> None:
     except Exception as desc_err:
         logger.warning(f"Column description on shares (may already exist): {desc_err}")
 
+    # Add target_table index for pipeline uniqueness validation (existing DBs)
+    try:
+        await conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_pipelines_target_table
+                ON deltashare.pipelines(target_table) WHERE is_current = true AND is_deleted = false
+            """
+        )
+    except Exception as idx_err:
+        logger.warning(f"idx_pipelines_target_table (may already exist): {idx_err}")
+
     # Allow NULL share_pack_id / share_id for API-created rows
     for table, col in (
         ("recipients", "share_pack_id"),

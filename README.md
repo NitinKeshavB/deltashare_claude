@@ -198,6 +198,9 @@ pre-commit run --all-files
 ## Documentation
 
 - [API Layer README](api_layer/README.md) - Detailed setup and configuration
+- [Share Pack Authoring Guide](api_layer/sharepack_templates/SHARE_PACK_AUTHORING_GUIDE.md) - NEW, UPDATE, DELETE strategies with all options
 - [Share Assets - Explicit Approach](api_layer/sharepack_templates/SHARE_ASSETS_EXPLICIT_APPROACH.md) - Incremental add/remove for share assets
 - [Confluence](https://jlldigitalproductengineering.atlassian.net/wiki/spaces/DP/pages/20491567149/Enterprise+Delta+Share+Application)
-- [API Docs (Swagger)](http://localhost:8000/) - Local development
+- [Confluence Documentation (Markdown)](docs/confluence/) - Confluence-ready docs (7 pages)
+- [API Docs (Swagger)](http://localhost:8000/) - Local development (requires running server)
+- [API Docs (Static HTML)](docs/html/api-docs.html) - Standalone ReDoc (generate with `make generate-api-docs-html`)

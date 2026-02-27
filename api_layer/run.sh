@@ -295,6 +295,20 @@ function generate-openapi:all {
     echo "  📝 Production:  apim_openapi/openapi-prod.json"
 }
 
+# generate ReDoc HTML from OpenAPI spec (matches FastAPI /redoc)
+function generate-api-docs-html {
+    echo "Generating API docs HTML (ReDoc)..."
+    python "$THIS_DIR/scripts/generate_api_docs_html.py"
+    if [ -f "$THIS_DIR/../docs/html/api-docs.html" ]; then
+        echo "API docs HTML generated: docs/html/api-docs.html"
+        echo "To view: cd docs/html && python -m http.server 8080"
+        echo "Then open: http://localhost:8080/api-docs.html"
+    else
+        echo "Failed to generate API docs HTML"
+        return 1
+    fi
+}
+
 # print all functions in this file
 function help {
     echo "$0 <task> <args>"

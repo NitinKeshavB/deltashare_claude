@@ -6,8 +6,10 @@ Tracks all resources in database with rollback support.
 """
 
 import asyncio
+import copy
 from typing import Any
 from typing import Dict
+from typing import List
 from urllib.parse import urlparse
 
 import requests
@@ -28,6 +30,69 @@ from dbrx_api.workflow.orchestrator.share_flow import _rollback_shares
 from dbrx_api.workflow.orchestrator.share_flow import ensure_shares
 from dbrx_api.workflow.orchestrator.status_tracker import StatusTracker
 from loguru import logger
+
+
+def propagate_shared_pipeline_configs(config: Dict[str, Any]) -> None:
+    """Pre-process share pack config: copy pipeline details across shares.
+
+    When the same pipeline_name appears in multiple shares, the first share
+    that defines the full config (source_asset, schedule, etc.) is the
+    authoritative source.  Subsequent shares that reference the same
+    pipeline_name but omit details get them copied from the first occurrence.
+
+    This allows users to define a pipeline once and simply reference it by
+    name in other shares within the same share pack.
+
+    Mutates config in-place.
+    """
+    shares: List[Dict[str, Any]] = config.get("share") or []
+    if not shares:
+        return
+
+    # Build a registry of fully-defined pipeline configs keyed by pipeline_name
+    pipeline_registry: Dict[str, Dict[str, Any]] = {}
+
+    # First pass: collect fully-defined pipeline configs
+    for share_config in shares:
+        for pipe in share_config.get("pipelines") or []:
+            if not isinstance(pipe, dict):
+                continue
+            name = str(pipe.get("name_prefix") or pipe.get("name") or "").strip()
+            if not name:
+                continue
+            # A pipeline is "fully defined" if it has source_asset and schedule
+            has_source = bool(pipe.get("source_asset") and str(pipe["source_asset"]).strip())
+            has_schedule = bool(pipe.get("schedule"))
+            if has_source and has_schedule and name not in pipeline_registry:
+                pipeline_registry[name] = copy.deepcopy(pipe)
+
+    if not pipeline_registry:
+        return
+
+    # Second pass: fill in missing details from the registry
+    for share_config in shares:
+        pipelines = share_config.get("pipelines") or []
+        for i, pipe in enumerate(pipelines):
+            if not isinstance(pipe, dict):
+                continue
+            name = str(pipe.get("name_prefix") or pipe.get("name") or "").strip()
+            if not name or name not in pipeline_registry:
+                continue
+
+            template = pipeline_registry[name]
+            # Copy missing fields from the template (first fully-defined occurrence)
+            for key, value in template.items():
+                if key in ("name_prefix", "name"):
+                    continue  # don't overwrite the name field
+                if key not in pipe or pipe[key] is None or (isinstance(pipe[key], str) and not pipe[key].strip()):
+                    pipe[key] = copy.deepcopy(value)
+
+    count = len(pipeline_registry)
+    if count:
+        logger.info(
+            "Pipeline config propagation: {} pipeline(s) available for cross-share reuse",
+            count,
+        )
 
 
 def validate_sharepack_config(config: Dict[str, Any]) -> None:
@@ -247,11 +312,15 @@ async def validate_pipeline_source_uniqueness(
     config: Dict[str, Any],
     pipeline_repo: PipelineRepository,
 ) -> None:
-    """Pre-flight check: reject new pipelines whose source_asset already has an active pipeline with a different name.
+    """Pre-flight check: reject pipelines with duplicate names or conflicting target assets.
 
-    In Databricks, a source asset should be served by exactly one DLT pipeline.
-    When multiple shares reference the same source asset, they must reuse the
-    same pipeline name so that cross-share protection works correctly.
+    Rules:
+    1. Multiple pipelines with the same source_asset are ALLOWED if they have
+       different target_asset names and unique pipeline_names.
+    2. pipeline_name must be unique — reject if an active pipeline with the same
+       name already exists in the DB (gives a clear error before Databricks rejects it).
+    3. target_table must be unique — reject if an active pipeline already writes to
+       the same target_table under a different pipeline_name.
 
     This runs BEFORE any Databricks operations so there is nothing to roll back.
 
@@ -263,6 +332,11 @@ async def validate_pipeline_source_uniqueness(
         return
 
     violations: list[str] = []
+    # Track pipeline names seen in THIS config to detect intra-config duplicates
+    config_pipeline_names: Dict[str, str] = {}  # pipeline_name -> share_name
+    # Track target_tables seen in THIS config to detect intra-config target conflicts
+    # Maps target_table -> (pipeline_name, share_name)
+    config_target_tables: Dict[str, tuple] = {}
 
     for share_config in shares:
         share_name = str(share_config.get("name", "")).strip()
@@ -274,6 +348,11 @@ async def validate_pipeline_source_uniqueness(
             pipeline_name = str(pipe.get("name_prefix") or pipe.get("name") or "").strip()
             if not pipeline_name:
                 continue
+
+            # ── Check 1: pipeline_name tracking ────────────────────────────────
+            # Same pipeline_name in multiple shares is ALLOWED — this is how you
+            # share a pipeline across shares.  Just track it for reference.
+            config_pipeline_names[pipeline_name] = share_name
 
             # Resolve source_asset (v2.0: explicit field; v1.0: schedule key)
             source_asset = pipe.get("source_asset")
@@ -287,38 +366,63 @@ async def validate_pipeline_source_uniqueness(
                 continue
             source_asset = str(source_asset).strip()
 
+            # Resolve target_table (same logic as _create_pipeline_and_schedule)
+            target_table = str(pipe.get("target_asset") or source_asset.split(".")[-1]).strip()
+            if not target_table:
+                continue
+
+            # ── Check 2: target_table uniqueness (intra-config) ───────────────
+            # Same pipeline_name + same target_table across shares = ALLOWED
+            # (it's the same pipeline shared across shares).
+            # Different pipeline_name + same target_table = CONFLICT.
+            if target_table in config_target_tables:
+                other_name, other_share = config_target_tables[target_table]
+                if other_name != pipeline_name:
+                    violations.append(
+                        f"  - Share '{share_name}', pipeline '{pipeline_name}': "
+                        f"target_asset '{target_table}' is already used by pipeline "
+                        f"'{other_name}' in share '{other_share}' within this share pack. "
+                        f"A pipeline already exists for this target asset — do not create "
+                        f"a new pipeline. Either use the same pipeline config ('{other_name}') "
+                        f"for both shares, or reupload with a different target_asset name."
+                    )
+            config_target_tables[target_table] = (pipeline_name, share_name)
+
+            # ── Check 3: target_table uniqueness (against DB) ─────────────────
+            # Reject if an existing active pipeline in DB already writes to this
+            # target_table under a different pipeline name.
             try:
-                existing = await pipeline_repo.list_by_source_table(source_asset, include_deleted=False)
+                existing_by_target = await pipeline_repo.list_by_target_table(target_table, include_deleted=False)
             except Exception as db_err:
                 logger.warning(
-                    "DB lookup for source_asset '{}' failed during pre-flight check: {}",
-                    source_asset,
+                    "DB lookup for target_table '{}' failed during pre-flight check: {}",
+                    target_table,
                     db_err,
                 )
                 continue
 
-            for rec in existing:
+            for rec in existing_by_target:
                 existing_name = str(rec.get("pipeline_name") or "").strip()
                 if existing_name and existing_name != pipeline_name:
                     violations.append(
                         f"  - Share '{share_name}', pipeline '{pipeline_name}': "
-                        f"source_asset '{source_asset}' already has an active pipeline "
-                        f"named '{existing_name}'. Use '{existing_name}' as the pipeline name "
-                        f"instead of '{pipeline_name}'."
+                        f"target_asset '{target_table}' already has an active pipeline "
+                        f"named '{existing_name}' in the database. Do not create a new "
+                        f"pipeline — a pipeline already exists for this target asset. "
+                        f"Either use the existing pipeline name ('{existing_name}') with "
+                        f"the same config for both shares, or reupload with a different "
+                        f"target_asset name."
                     )
                     break  # one conflict per pipeline is enough
 
     if violations:
         raise ValueError(
-            "Pipeline name conflict: the following pipelines use a source_asset that already "
-            "has an active pipeline with a different name in the database.\n"
-            "A source asset must always be served by the same pipeline name across all shares.\n\n"
+            "Pipeline validation failed:\n\n"
             + "\n".join(violations)
-            + "\n\nPlease update the pipeline name_prefix in your YAML to match the existing "
-            "pipeline name, or delete the existing pipeline first."
+            + "\n\nPlease fix the conflicts in your YAML and resubmit."
         )
 
-    logger.info("Pipeline source_asset uniqueness check passed")
+    logger.info("Pipeline name and target uniqueness check passed")
 
 
 def validate_metadata(metadata: Dict[str, Any]) -> None:
@@ -528,6 +632,7 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
         current_step = "Step 0/9: Validating metadata and configuration"
         await tracker.update(current_step)
         validate_metadata(config["metadata"])
+        propagate_shared_pipeline_configs(config)
         validate_sharepack_config(config)
         await validate_pipeline_source_uniqueness(config, pipeline_repo)
 

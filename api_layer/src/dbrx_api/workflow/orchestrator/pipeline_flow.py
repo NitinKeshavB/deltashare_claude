@@ -726,31 +726,42 @@ async def _delete_single_pipeline(
 ) -> None:
     """Delete schedule + pipeline for one pipeline; appends name to deleted on success.
 
-    Cross-share protection: checks if any OTHER active share has the same
-    source_table in its share_assets.  The pipeline DB uses SCD2 with a single
-    active row per pipeline_name, so list_by_databricks_pipeline_id alone cannot
-    detect cross-share usage.  share_assets is the authoritative source.
-    """
-    # ── Cross-share protection via share_assets ─────────────────────────────
-    if share_repo is not None and source_table:
-        try:
-            all_shares = await share_repo.list_all(include_deleted=False)
-            for s in all_shares:
-                if current_share_name and s.get("share_name") == current_share_name:
-                    continue  # skip the share being updated
-                assets = s.get("share_assets") or []
-                if isinstance(assets, str):
-                    import json as _json
+    Cross-share protection: checks if any OTHER active DB record references the
+    same databricks_pipeline_id.  If so, the Databricks pipeline is kept alive
+    and only the current share's DB record is soft-deleted.
 
-                    assets = _json.loads(assets) if assets else []
-                if source_table in assets:
-                    logger.info(
-                        f"Pipeline '{pipeline_name}': source_asset '{source_table}' is still referenced "
-                        f"by share '{s.get('share_name')}'. "
-                        "Keeping in Databricks (cross-share protection). "
-                        "DB record cleanup is handled by cleanup_orphaned_pipelines."
-                    )
-                    return
+    Both paths (cross-share protected AND full delete) always soft-delete the
+    DB record for the current share.
+    """
+    # ── Cross-share protection (databricks_pipeline_id-based) ────────────────
+    if pipeline_repo is not None and pipeline_id:
+        try:
+            all_records = await pipeline_repo.list_by_databricks_pipeline_id(pipeline_id, include_deleted=False)
+            # Records belonging to OTHER shares (not the one being updated)
+            other_share_records = [rec for rec in all_records if rec.get("pipeline_id") != current_pipeline_db_id]
+            if other_share_records:
+                logger.info(
+                    f"Pipeline '{pipeline_name}': databricks_pipeline_id '{pipeline_id}' "
+                    f"is referenced by {len(other_share_records)} other active DB record(s). "
+                    "Keeping in Databricks (cross-share protection). "
+                    "Soft-deleting DB record for this share only."
+                )
+                # Soft-delete the current share's DB record
+                if current_pipeline_db_id:
+                    try:
+                        await pipeline_repo.soft_delete(
+                            entity_id=current_pipeline_db_id,
+                            deleted_by="orchestrator",
+                            deletion_reason=f"Asset removed from share '{current_share_name}'",
+                            request_source="share_pack",
+                        )
+                        logger.info(
+                            f"Soft-deleted DB record for pipeline '{pipeline_name}' " f"(share '{current_share_name}')"
+                        )
+                    except Exception as sd_err:
+                        logger.warning(f"Failed to soft-delete DB record for pipeline '{pipeline_name}': {sd_err}")
+                deleted.append(pipeline_name)
+                return
         except Exception as check_err:
             logger.warning(
                 f"Cross-share check failed for pipeline '{pipeline_name}': {check_err}. "
@@ -773,6 +784,19 @@ async def _delete_single_pipeline(
             deleted.append(pipeline_name)
     except Exception as e:
         logger.error(f"Failed to delete pipeline '{pipeline_name}': {e}")
+
+    # Soft-delete the DB record for this share after Databricks deletion
+    if pipeline_repo is not None and current_pipeline_db_id:
+        try:
+            await pipeline_repo.soft_delete(
+                entity_id=current_pipeline_db_id,
+                deleted_by="orchestrator",
+                deletion_reason=f"Pipeline deleted from share '{current_share_name}'",
+                request_source="share_pack",
+            )
+            logger.info(f"Soft-deleted DB record for pipeline '{pipeline_name}' " f"(share '{current_share_name}')")
+        except Exception as sd_err:
+            logger.warning(f"Failed to soft-delete DB record for pipeline '{pipeline_name}': {sd_err}")
 
 
 async def check_and_sync_pipelines_for_added_assets(

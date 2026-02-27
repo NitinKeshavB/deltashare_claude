@@ -1,0 +1,1147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Delta Share API - Operations & Troubleshooting</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 20px;
+            line-height: 1.6;
+            color: #333;
+        }
+        h1 { color: #2563eb; border-bottom: 3px solid #2563eb; padding-bottom: 10px; }
+        h2 { color: #1e40af; border-bottom: 1px solid #e5e7eb; padding-bottom: 5px; margin-top: 30px; }
+        h3 { color: #1d4ed8; margin-top: 25px; }
+        h4 { color: #3730a3; margin-top: 20px; }
+        .toc { background: #f8fafc; padding: 20px; border-left: 4px solid #2563eb; margin: 20px 0; }
+        .toc ul { margin: 0; }
+        .info-box { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 6px; padding: 15px; margin: 15px 0; }
+        .warning-box { background: #fefce8; border: 1px solid #fde047; border-radius: 6px; padding: 15px; margin: 15px 0; }
+        .success-box { background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 6px; padding: 15px; margin: 15px 0; }
+        .error-box { background: #fef2f2; border: 1px solid #fecaca; border-radius: 6px; padding: 15px; margin: 15px 0; }
+        .critical-box { background: #fef2f2; border: 2px solid #ef4444; border-radius: 6px; padding: 20px; margin: 20px 0; }
+        table { width: 100%; border-collapse: collapse; margin: 20px 0; }
+        th, td { border: 1px solid #e5e7eb; padding: 12px; text-align: left; }
+        th { background: #f8fafc; font-weight: 600; }
+        tr:nth-child(even) { background: #f9fafb; }
+        code { background: #f1f5f9; padding: 2px 4px; border-radius: 3px; font-family: 'SF Mono', Monaco, monospace; font-size: 14px; }
+        pre { background: #1e293b; color: #e2e8f0; padding: 20px; border-radius: 8px; overflow-x: auto; margin: 15px 0; }
+        pre code { background: none; color: inherit; padding: 0; }
+        .troubleshoot-card { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 20px; margin: 20px 0; }
+        .severity-critical { border-left: 4px solid #ef4444; }
+        .severity-high { border-left: 4px solid #f59e0b; }
+        .severity-medium { border-left: 4px solid #eab308; }
+        .severity-low { border-left: 4px solid #10b981; }
+        .checklist { list-style: none; padding-left: 0; }
+        .checklist li { margin: 10px 0; padding-left: 30px; position: relative; }
+        .checklist li:before { content: "✓"; position: absolute; left: 0; color: #10b981; font-weight: bold; }
+        .severity-badge { padding: 4px 8px; border-radius: 12px; color: white; font-size: 12px; font-weight: bold; }
+        .critical { background: #ef4444; }
+        .high { background: #f59e0b; }
+        .medium { background: #eab308; }
+        .low { background: #10b981; }
+        .ops-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px; margin: 20px 0; }
+        .ops-card { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 20px; }
+        .command-block { background: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 6px; padding: 15px; margin: 10px 0; }
+        .runbook-step { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 6px; padding: 15px; margin: 15px 0; position: relative; }
+        .step-number { position: absolute; top: -10px; left: 15px; background: #2563eb; color: white; border-radius: 50%; width: 25px; height: 25px; display: flex; align-items: center; justify-content: center; font-weight: bold; font-size: 12px; }
+    </style>
+</head>
+<body>
+    <h1>Delta Share API - Operations & Troubleshooting</h1>
+    
+    <div class="toc">
+        <h3>Table of Contents</h3>
+        <ul>
+            <li><a href="#overview">Operations Overview</a></li>
+            <li><a href="#monitoring">System Monitoring</a></li>
+            <li><a href="#health-checks">Health Checks & Diagnostics</a></li>
+            <li><a href="#common-issues">Common Issues & Solutions</a></li>
+            <li><a href="#performance-troubleshooting">Performance Troubleshooting</a></li>
+            <li><a href="#security-incidents">Security Incident Response</a></li>
+            <li><a href="#databricks-issues">Databricks-Specific Issues</a></li>
+            <li><a href="#azure-issues">Azure Service Issues</a></li>
+            <li><a href="#logging-analysis">Log Analysis & Debugging</a></li>
+            <li><a href="#maintenance">Maintenance Procedures</a></li>
+            <li><a href="#capacity-planning">Capacity Planning</a></li>
+            <li><a href="#emergency-procedures">Emergency Procedures</a></li>
+            <li><a href="#runbooks">Operational Runbooks</a></li>
+            <li><a href="#knowledge-base">Knowledge Base</a></li>
+        </ul>
+    </div>
+
+    <h2 id="overview">Operations Overview</h2>
+    
+    <p>This guide provides comprehensive operational procedures for maintaining, monitoring, and troubleshooting the Delta Share API in production environments. It serves as the primary reference for operations teams, SREs, and on-call engineers.</p>
+
+    <div class="critical-box">
+        <h3>🚨 Emergency Contacts</h3>
+        <table>
+            <thead>
+                <tr>
+                    <th>Role</th>
+                    <th>Contact</th>
+                    <th>Availability</th>
+                    <th>Escalation Level</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><strong>Primary Developer</strong></td>
+                    <td><a href="mailto:nitinkeshav.bolla@jll.com">nitinkeshav.bolla@jll.com</a></td>
+                    <td>9 AM - 6 PM EST</td>
+                    <td>Level 1</td>
+                </tr>
+                <tr>
+                    <td><strong>DevOps Team</strong></td>
+                    <td><a href="mailto:devops@company.com">devops@company.com</a></td>
+                    <td>24/7</td>
+                    <td>Level 1</td>
+                </tr>
+                <tr>
+                    <td><strong>Security Team</strong></td>
+                    <td><a href="mailto:security@company.com">security@company.com</a></td>
+                    <td>24/7</td>
+                    <td>Security Incidents</td>
+                </tr>
+                <tr>
+                    <td><strong>Management</strong></td>
+                    <td><a href="mailto:manager@company.com">manager@company.com</a></td>
+                    <td>Business Hours</td>
+                    <td>Level 3</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+
+    <h2 id="monitoring">System Monitoring</h2>
+
+    <div class="success-box">
+        <h3>📊 Monitoring Stack Overview</h3>
+        <p>The API is monitored through multiple layers providing comprehensive visibility into system health and performance.</p>
+    </div>
+
+    <div class="ops-grid">
+        <div class="ops-card">
+            <h3>🔍 Application Monitoring</h3>
+            <ul>
+                <li><strong>Azure Application Insights:</strong> APM and error tracking</li>
+                <li><strong>Custom Metrics:</strong> Business and technical KPIs</li>
+                <li><strong>Health Endpoints:</strong> Automated health checks</li>
+                <li><strong>Log Aggregation:</strong> Centralized structured logging</li>
+            </ul>
+        </div>
+
+        <div class="ops-card">
+            <h3>☁️ Infrastructure Monitoring</h3>
+            <ul>
+                <li><strong>Azure Monitor:</strong> Resource utilization</li>
+                <li><strong>App Service Metrics:</strong> Performance counters</li>
+                <li><strong>Database Monitoring:</strong> PostgreSQL metrics</li>
+                <li><strong>Network Monitoring:</strong> Latency and throughput</li>
+            </ul>
+        </div>
+
+        <div class="ops-card">
+            <h3>📈 Business Monitoring</h3>
+            <ul>
+                <li><strong>API Usage:</strong> Request volumes and patterns</li>
+                <li><strong>Share Activity:</strong> Creation and usage metrics</li>
+                <li><strong>Recipient Analytics:</strong> Access patterns</li>
+                <li><strong>Data Transfer:</strong> Volume and performance</li>
+            </ul>
+        </div>
+
+        <div class="ops-card">
+            <h3>🛡️ Security Monitoring</h3>
+            <ul>
+                <li><strong>Authentication Events:</strong> Success/failure rates</li>
+                <li><strong>Authorization Violations:</strong> Access denials</li>
+                <li><strong>Anomaly Detection:</strong> Unusual patterns</li>
+                <li><strong>Threat Intelligence:</strong> Security alerts</li>
+            </ul>
+        </div>
+    </div>
+
+    <h3>Key Performance Indicators (KPIs)</h3>
+    <table>
+        <thead>
+            <tr>
+                <th>Metric</th>
+                <th>Target</th>
+                <th>Warning Threshold</th>
+                <th>Critical Threshold</th>
+                <th>Action Required</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr>
+                <td><strong>Availability</strong></td>
+                <td>99.9%</td>
+                <td>&lt; 99.5%</td>
+                <td>&lt; 99%</td>
+                <td>Immediate investigation</td>
+            </tr>
+            <tr>
+                <td><strong>Response Time (P95)</strong></td>
+                <td>&lt; 500ms</td>
+                <td>&gt; 1000ms</td>
+                <td>&gt; 2000ms</td>
+                <td>Performance optimization</td>
+            </tr>
+            <tr>
+                <td><strong>Error Rate</strong></td>
+                <td>&lt; 0.1%</td>
+                <td>&gt; 1%</td>
+                <td>&gt; 5%</td>
+                <td>Root cause analysis</td>
+            </tr>
+            <tr>
+                <td><strong>CPU Utilization</strong></td>
+                <td>&lt; 70%</td>
+                <td>&gt; 80%</td>
+                <td>&gt; 90%</td>
+                <td>Scale out or optimize</td>
+            </tr>
+            <tr>
+                <td><strong>Memory Usage</strong></td>
+                <td>&lt; 80%</td>
+                <td>&gt; 85%</td>
+                <td>&gt; 95%</td>
+                <td>Memory leak investigation</td>
+            </tr>
+        </tbody>
+    </table>
+
+    <h2 id="health-checks">Health Checks & Diagnostics</h2>
+
+    <div class="info-box">
+        <h3>🩺 Comprehensive Health Monitoring</h3>
+        <p>The API provides multiple levels of health checks for different operational needs.</p>
+    </div>
+
+    <h3>Health Check Endpoints</h3>
+    <div class="command-block">
+        <pre><code># Basic health check
+curl https://api.deltashare.company.com/api/health
+
+# Detailed health check with dependency status
+curl https://api.deltashare.company.com/api/health?detailed=true
+
+# Component-specific health checks
+curl https://api.deltashare.company.com/api/health/databricks
+curl https://api.deltashare.company.com/api/health/database
+curl https://api.deltashare.company.com/api/health/storage</code></pre>
+    </div>
+
+    <h3>Health Check Interpretation</h3>
+    <table>
+        <thead>
+            <tr>
+                <th>Status</th>
+                <th>HTTP Code</th>
+                <th>Meaning</th>
+                <th>Action Required</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr>
+                <td><strong>Healthy</strong></td>
+                <td>200</td>
+                <td>All systems operational</td>
+                <td>None</td>
+            </tr>
+            <tr>
+                <td><strong>Degraded</strong></td>
+                <td>200</td>
+                <td>Minor issues, service functional</td>
+                <td>Monitor closely</td>
+            </tr>
+            <tr>
+                <td><strong>Unhealthy</strong></td>
+                <td>503</td>
+                <td>Critical dependencies unavailable</td>
+                <td>Immediate investigation</td>
+            </tr>
+            <tr>
+                <td><strong>Unknown</strong></td>
+                <td>500</td>
+                <td>Health check system failure</td>
+                <td>Check application logs</td>
+            </tr>
+        </tbody>
+    </table>
+
+    <h3>Diagnostic Commands</h3>
+    <div class="command-block">
+        <pre><code># Azure App Service diagnostics
+az webapp log show --name webapp-deltashare-prod --resource-group rg-deltashare-prod
+
+# Database connectivity test
+python -c "
+import asyncpg
+import asyncio
+async def test_db():
+    conn = await asyncpg.connect('postgresql://...')
+    result = await conn.fetchval('SELECT 1')
+    print(f'Database test result: {result}')
+    await conn.close()
+asyncio.run(test_db())
+"
+
+# Databricks connectivity test  
+python -c "
+from dbrx_api.dbrx_auth.token_gen import get_auth_token
+from databricks.sdk import WorkspaceClient
+from datetime import datetime, timezone
+
+try:
+    token = get_auth_token(datetime.now(timezone.utc))[0]
+    client = WorkspaceClient(host='https://adb-prod.azuredatabricks.net', token=token)
+    shares = client.shares.list_shares()
+    print(f'✅ Databricks connectivity successful. Found {len(shares)} shares.')
+except Exception as e:
+    print(f'❌ Databricks connectivity failed: {e}')
+"</code></pre>
+    </div>
+
+    <h2 id="common-issues">Common Issues & Solutions</h2>
+
+    <div class="troubleshoot-card severity-critical">
+        <h3><span class="severity-badge critical">CRITICAL</span> Service Unavailable (503 Errors)</h3>
+        
+        <h4>Symptoms:</h4>
+        <ul>
+            <li>API returns 503 Service Unavailable</li>
+            <li>Health checks failing</li>
+            <li>High error rate alerts</li>
+        </ul>
+        
+        <h4>Likely Causes:</h4>
+        <ul>
+            <li>Databricks workspace unreachable</li>
+            <li>Service Principal authentication failure</li>
+            <li>Database connection pool exhaustion</li>
+            <li>App Service resource exhaustion</li>
+        </ul>
+        
+        <h4>Resolution Steps:</h4>
+        <ol>
+            <li>Check health endpoint with detailed flag</li>
+            <li>Verify Databricks workspace status</li>
+            <li>Check Service Principal token generation</li>
+            <li>Review App Service metrics (CPU, memory)</li>
+            <li>Check database connection status</li>
+            <li>Restart App Service if necessary</li>
+        </ol>
+        
+        <div class="command-block">
+            <pre><code># Quick diagnostics
+az webapp show --name webapp-deltashare-prod --resource-group rg-deltashare-prod --query "state"
+curl -v https://api.deltashare.company.com/api/health?detailed=true
+
+# App Service restart (if needed)
+az webapp restart --name webapp-deltashare-prod --resource-group rg-deltashare-prod</code></pre>
+        </div>
+    </div>
+
+    <div class="troubleshoot-card severity-high">
+        <h3><span class="severity-badge high">HIGH</span> Authentication Failures (401 Errors)</h3>
+        
+        <h4>Symptoms:</h4>
+        <ul>
+            <li>401 Unauthorized responses</li>
+            <li>Databricks API authentication failures</li>
+            <li>Token generation errors in logs</li>
+        </ul>
+        
+        <h4>Likely Causes:</h4>
+        <ul>
+            <li>Service Principal credentials expired/invalid</li>
+            <li>Service Principal lacks workspace permissions</li>
+            <li>Azure AD authentication service issues</li>
+            <li>Clock skew between services</li>
+        </ul>
+        
+        <h4>Resolution Steps:</h4>
+        <ol>
+            <li>Verify Service Principal credentials in Azure portal</li>
+            <li>Check Service Principal permissions in Databricks</li>
+            <li>Test token generation manually</li>
+            <li>Rotate Service Principal secret if needed</li>
+            <li>Check Azure AD service health</li>
+        </ol>
+        
+        <div class="command-block">
+            <pre><code># Test Service Principal authentication
+az login --service-principal \
+    --username "$CLIENT_ID" \
+    --password "$CLIENT_SECRET" \
+    --tenant "$TENANT_ID"
+
+# Check Databricks workspace access
+curl -H "Authorization: Bearer $TOKEN" \
+    "https://adb-prod.azuredatabricks.net/api/2.1/unity-catalog/shares"</code></pre>
+        </div>
+    </div>
+
+    <div class="troubleshoot-card severity-medium">
+        <h3><span class="severity-badge medium">MEDIUM</span> High Response Times</h3>
+        
+        <h4>Symptoms:</h4>
+        <ul>
+            <li>API response times > 2 seconds</li>
+            <li>Timeout errors from clients</li>
+            <li>Performance degradation alerts</li>
+        </ul>
+        
+        <h4>Likely Causes:</h4>
+        <ul>
+            <li>High load on App Service instances</li>
+            <li>Databricks API throttling</li>
+            <li>Database query performance issues</li>
+            <li>Network latency to dependencies</li>
+        </ul>
+        
+        <h4>Resolution Steps:</h4>
+        <ol>
+            <li>Check App Service CPU and memory metrics</li>
+            <li>Review slow query logs in database</li>
+            <li>Analyze Databricks API response times</li>
+            <li>Consider scaling out App Service</li>
+            <li>Implement caching if appropriate</li>
+        </ol>
+    </div>
+
+    <div class="troubleshoot-card severity-low">
+        <h3><span class="severity-badge low">LOW</span> Intermittent Connection Issues</h3>
+        
+        <h4>Symptoms:</h4>
+        <ul>
+            <li>Occasional connection timeouts</li>
+            <li>Sporadic 502 Bad Gateway errors</li>
+            <li>Successful retry attempts</li>
+        </ul>
+        
+        <h4>Likely Causes:</h4>
+        <ul>
+            <li>Network connectivity blips</li>
+            <li>Load balancer health check issues</li>
+            <li>Temporary Azure service degradation</li>
+            <li>Cold start delays</li>
+        </ul>
+        
+        <h4>Resolution Steps:</h4>
+        <ol>
+            <li>Monitor error patterns over time</li>
+            <li>Check Azure service health dashboard</li>
+            <li>Review network connectivity metrics</li>
+            <li>Configure appropriate retry policies</li>
+            <li>Consider keeping instances warm</li>
+        </ol>
+    </div>
+
+    <h2 id="performance-troubleshooting">Performance Troubleshooting</h2>
+
+    <div class="warning-box">
+        <h3>⚡ Performance Investigation Framework</h3>
+        <p>Systematic approach to diagnosing and resolving performance issues.</p>
+    </div>
+
+    <h3>Performance Analysis Checklist</h3>
+    <div class="runbook-step">
+        <div class="step-number">1</div>
+        <h4>Identify Performance Bottlenecks</h4>
+        <div class="command-block">
+            <pre><code># Check App Service metrics
+az monitor metrics list \
+    --resource "/subscriptions/{sub}/resourceGroups/rg-deltashare-prod/providers/Microsoft.Web/sites/webapp-deltashare-prod" \
+    --metric CpuPercentage,MemoryPercentage,HttpResponseTime
+
+# Analyze Application Insights performance
+az monitor app-insights query \
+    --app appinsights-deltashare-prod \
+    --analytics-query "
+        requests 
+        | where timestamp > ago(1h)
+        | summarize avg_duration=avg(duration), count() by name
+        | order by avg_duration desc"</code></pre>
+        </div>
+    </div>
+
+    <div class="runbook-step">
+        <div class="step-number">2</div>
+        <h4>Database Performance Analysis</h4>
+        <div class="command-block">
+            <pre><code># Check PostgreSQL slow queries
+az postgres flexible-server log list \
+    --resource-group rg-deltashare-prod \
+    --server-name postgres-deltashare-prod
+
+# Analyze database connections
+psql -h postgres-deltashare-prod.postgres.database.azure.com \
+     -U dbadmin -d deltashare_workflow \
+     -c "SELECT state, count(*) FROM pg_stat_activity GROUP BY state;"</code></pre>
+        </div>
+    </div>
+
+    <div class="runbook-step">
+        <div class="step-number">3</div>
+        <h4>Databricks API Performance</h4>
+        <div class="command-block">
+            <pre><code># Analyze Databricks API response times
+python -c "
+import time
+import requests
+from dbrx_api.dbrx_auth.token_gen import get_auth_token
+from datetime import datetime, timezone
+
+token = get_auth_token(datetime.now(timezone.utc))[0]
+headers = {'Authorization': f'Bearer {token}'}
+
+# Test various endpoints
+endpoints = ['/api/2.1/unity-catalog/shares', '/api/2.1/unity-catalog/recipients']
+for endpoint in endpoints:
+    start_time = time.time()
+    response = requests.get(f'https://adb-prod.azuredatabricks.net{endpoint}', headers=headers)
+    duration = time.time() - start_time
+    print(f'{endpoint}: {duration:.2f}s ({response.status_code})')
+"</code></pre>
+        </div>
+    </div>
+
+    <h3>Performance Optimization Strategies</h3>
+    <table>
+        <thead>
+            <tr>
+                <th>Issue</th>
+                <th>Symptoms</th>
+                <th>Optimization</th>
+                <th>Expected Impact</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr>
+                <td><strong>High CPU Usage</strong></td>
+                <td>&gt; 80% CPU utilization</td>
+                <td>Scale out App Service instances</td>
+                <td>50-70% reduction in CPU per instance</td>
+            </tr>
+            <tr>
+                <td><strong>Memory Leaks</strong></td>
+                <td>Growing memory usage over time</td>
+                <td>Restart App Service, investigate code</td>
+                <td>Reset to baseline memory usage</td>
+            </tr>
+            <tr>
+                <td><strong>Database Bottlenecks</strong></td>
+                <td>High database response times</td>
+                <td>Optimize queries, add indexes</td>
+                <td>30-50% faster query execution</td>
+            </tr>
+            <tr>
+                <td><strong>Cold Start Delays</strong></td>
+                <td>First request slow after idle</td>
+                <td>Always On setting, warm-up requests</td>
+                <td>Eliminate cold start delays</td>
+            </tr>
+        </tbody>
+    </table>
+
+    <h2 id="security-incidents">Security Incident Response</h2>
+
+    <div class="critical-box">
+        <h3>🚨 Security Incident Classification</h3>
+        <table>
+            <thead>
+                <tr>
+                    <th>Severity</th>
+                    <th>Examples</th>
+                    <th>Response Time</th>
+                    <th>Escalation</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><span class="severity-badge critical">P1 - Critical</span></td>
+                    <td>Data breach, credential compromise</td>
+                    <td>15 minutes</td>
+                    <td>Immediate, all hands</td>
+                </tr>
+                <tr>
+                    <td><span class="severity-badge high">P2 - High</span></td>
+                    <td>Unauthorized access attempts</td>
+                    <td>1 hour</td>
+                    <td>Security team + manager</td>
+                </tr>
+                <tr>
+                    <td><span class="severity-badge medium">P3 - Medium</span></td>
+                    <td>Suspicious activity patterns</td>
+                    <td>4 hours</td>
+                    <td>Security team</td>
+                </tr>
+                <tr>
+                    <td><span class="severity-badge low">P4 - Low</span></td>
+                    <td>Policy violations</td>
+                    <td>24 hours</td>
+                    <td>Standard process</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+
+    <h3>Security Response Procedures</h3>
+    <div class="runbook-step">
+        <div class="step-number">1</div>
+        <h4>Immediate Response (0-15 minutes)</h4>
+        <ul class="checklist">
+            <li>Identify and isolate affected systems</li>
+            <li>Preserve evidence and logs</li>
+            <li>Notify security team and management</li>
+            <li>Document incident timeline</li>
+        </ul>
+        <div class="command-block">
+            <pre><code># Emergency credential rotation
+az ad sp credential reset --name "deltashare-api-sp"
+
+# Disable compromised API keys
+az apim subscription update \
+    --service-name apim-deltashare-prod \
+    --resource-group rg-deltashare-prod \
+    --subscription-id compromised-subscription \
+    --state suspended
+
+# Export logs for analysis
+az monitor activity-log list \
+    --start-time 2024-02-25T00:00:00Z \
+    --end-time 2024-02-25T23:59:59Z \
+    --output table > security-incident-logs.txt</code></pre>
+        </div>
+    </div>
+
+    <h2 id="databricks-issues">Databricks-Specific Issues</h2>
+
+    <div class="troubleshoot-card severity-high">
+        <h3>🧱 Databricks Workspace Connection Issues</h3>
+        
+        <h4>Common Scenarios:</h4>
+        <ul>
+            <li><strong>Workspace Suspended:</strong> Billing or compliance issues</li>
+            <li><strong>Network Connectivity:</strong> VPN or firewall changes</li>
+            <li><strong>Unity Catalog Changes:</strong> Metastore configuration</li>
+            <li><strong>Permission Changes:</strong> Service Principal access modified</li>
+        </ul>
+        
+        <h4>Diagnostic Steps:</h4>
+        <div class="command-block">
+            <pre><code># Test workspace reachability
+curl -I https://adb-prod.azuredatabricks.net/
+nslookup adb-prod.azuredatabricks.net
+
+# Verify Service Principal permissions
+az ad sp show --id "$CLIENT_ID" --query "appRoles"
+
+# Test Unity Catalog connectivity
+python -c "
+from databricks.sdk import WorkspaceClient
+client = WorkspaceClient(host='https://adb-prod.azuredatabricks.net', token='$TOKEN')
+try:
+    metastores = client.metastores.list()
+    print(f'✅ Unity Catalog accessible: {len(metastores)} metastores')
+except Exception as e:
+    print(f'❌ Unity Catalog error: {e}')
+"</code></pre>
+        </div>
+    </div>
+
+    <div class="troubleshoot-card severity-medium">
+        <h3>📊 Share and Recipient Management Issues</h3>
+        
+        <h4>Common Problems:</h4>
+        <ul>
+            <li><strong>Share Creation Failures:</strong> Naming conflicts or permissions</li>
+            <li><strong>Recipient Token Issues:</strong> Generation or rotation failures</li>
+            <li><strong>Data Object Access:</strong> Permission or schema issues</li>
+            <li><strong>IP Access List Problems:</strong> Network configuration</li>
+        </ul>
+        
+        <h4>Resolution Commands:</h4>
+        <div class="command-block">
+            <pre><code># Debug share creation
+curl -X POST "https://api.deltashare.company.com/api/shares/debug_share" \
+    -H "Ocp-Apim-Subscription-Key: $SUBSCRIPTION_KEY" \
+    -H "X-Workspace-URL: https://adb-prod.azuredatabricks.net" \
+    -v
+
+# Test recipient token generation
+curl -X POST "https://api.deltashare.company.com/api/recipients/d2o/debug_recipient" \
+    -H "Ocp-Apim-Subscription-Key: $SUBSCRIPTION_KEY" \
+    -H "X-Workspace-URL: https://adb-prod.azuredatabricks.net" \
+    -H "Content-Type: application/json" \
+    -v</code></pre>
+        </div>
+    </div>
+
+    <h2 id="azure-issues">Azure Service Issues</h2>
+
+    <div class="ops-grid">
+        <div class="ops-card">
+            <h3>🌐 App Service Issues</h3>
+            <ul>
+                <li><strong>Deployment Failures:</strong> Check deployment logs</li>
+                <li><strong>Configuration Issues:</strong> Environment variables</li>
+                <li><strong>Scaling Problems:</strong> Resource constraints</li>
+                <li><strong>Cold Start Issues:</strong> Always On setting</li>
+            </ul>
+            <div class="command-block">
+                <pre><code># App Service diagnostics
+az webapp log show --name webapp-deltashare-prod --resource-group rg-deltashare-prod
+az webapp config show --name webapp-deltashare-prod --resource-group rg-deltashare-prod</code></pre>
+            </div>
+        </div>
+
+        <div class="ops-card">
+            <h3>🗄️ Database Issues</h3>
+            <ul>
+                <li><strong>Connection Pool Exhaustion:</strong> Too many connections</li>
+                <li><strong>Query Performance:</strong> Slow or blocking queries</li>
+                <li><strong>Storage Issues:</strong> Disk space or IOPS limits</li>
+                <li><strong>Backup Failures:</strong> Scheduled backup issues</li>
+            </ul>
+            <div class="command-block">
+                <pre><code># PostgreSQL diagnostics
+az postgres flexible-server show --name postgres-deltashare-prod --resource-group rg-deltashare-prod
+az postgres flexible-server list-backups --name postgres-deltashare-prod --resource-group rg-deltashare-prod</code></pre>
+            </div>
+        </div>
+
+        <div class="ops-card">
+            <h3>🔐 API Management Issues</h3>
+            <ul>
+                <li><strong>Rate Limiting:</strong> Quota exhaustion</li>
+                <li><strong>Subscription Key Issues:</strong> Invalid or expired keys</li>
+                <li><strong>Policy Failures:</strong> Transformation errors</li>
+                <li><strong>Backend Connectivity:</strong> Upstream service issues</li>
+            </ul>
+            <div class="command-block">
+                <pre><code># APIM diagnostics
+az apim show --name apim-deltashare-prod --resource-group rg-deltashare-prod
+az apim api list --service-name apim-deltashare-prod --resource-group rg-deltashare-prod</code></pre>
+            </div>
+        </div>
+
+        <div class="ops-card">
+            <h3>💾 Storage Issues</h3>
+            <ul>
+                <li><strong>Blob Storage Access:</strong> Connectivity or permissions</li>
+                <li><strong>Queue Processing:</strong> Message processing failures</li>
+                <li><strong>Storage Metrics:</strong> Performance degradation</li>
+                <li><strong>Capacity Issues:</strong> Storage limits reached</li>
+            </ul>
+            <div class="command-block">
+                <pre><code># Storage diagnostics
+az storage account show --name storagedeltalogs --resource-group rg-deltashare-prod
+az storage metrics show --account-name storagedeltalogs --services b</code></pre>
+            </div>
+        </div>
+    </div>
+
+    <h2 id="logging-analysis">Log Analysis & Debugging</h2>
+
+    <div class="info-box">
+        <h3>📋 Structured Log Analysis</h3>
+        <p>The API generates structured JSON logs that can be efficiently searched and analyzed.</p>
+    </div>
+
+    <h3>Log Sources and Locations</h3>
+    <table>
+        <thead>
+            <tr>
+                <th>Log Source</th>
+                <th>Location</th>
+                <th>Retention</th>
+                <th>Use Case</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr>
+                <td><strong>Application Logs</strong></td>
+                <td>Azure Application Insights</td>
+                <td>90 days</td>
+                <td>Error tracking, performance analysis</td>
+            </tr>
+            <tr>
+                <td><strong>Access Logs</strong></td>
+                <td>Azure Blob Storage</td>
+                <td>7 years</td>
+                <td>Audit, compliance, security analysis</td>
+            </tr>
+            <tr>
+                <td><strong>Database Logs</strong></td>
+                <td>PostgreSQL audit table</td>
+                <td>7 years</td>
+                <td>Data access audit, compliance</td>
+            </tr>
+            <tr>
+                <td><strong>System Logs</strong></td>
+                <td>Azure Monitor</td>
+                <td>30 days</td>
+                <td>Infrastructure monitoring</td>
+            </tr>
+        </tbody>
+    </table>
+
+    <h3>Common Log Analysis Queries</h3>
+    <div class="command-block">
+        <pre><code># Application Insights queries
+# Find errors in the last hour
+traces
+| where timestamp > ago(1h)
+| where severityLevel >= 3
+| order by timestamp desc
+
+# Analyze performance by endpoint
+requests
+| where timestamp > ago(24h)
+| summarize 
+    avg_duration = avg(duration),
+    p95_duration = percentile(duration, 95),
+    request_count = count()
+    by name
+| order by p95_duration desc
+
+# Authentication failure analysis
+traces
+| where timestamp > ago(1h)
+| where message contains "authentication" and severityLevel >= 2
+| extend user_agent = tostring(customDimensions.user_agent)
+| extend client_ip = tostring(customDimensions.client_ip)
+| summarize count() by user_agent, client_ip</code></pre>
+    </div>
+
+    <h3>Debug Mode Activation</h3>
+    <div class="warning-box">
+        <p><strong>⚠️ Debug Mode:</strong> Only enable in non-production environments or during critical incidents with management approval.</p>
+    </div>
+    <div class="command-block">
+        <pre><code># Enable debug logging (temporary)
+az webapp config appsettings set \
+    --name webapp-deltashare-prod \
+    --resource-group rg-deltashare-prod \
+    --settings LOG_LEVEL=DEBUG
+
+# Monitor logs in real-time
+az webapp log tail --name webapp-deltashare-prod --resource-group rg-deltashare-prod
+
+# Disable debug logging after investigation
+az webapp config appsettings set \
+    --name webapp-deltashare-prod \
+    --resource-group rg-deltashare-prod \
+    --settings LOG_LEVEL=INFO</code></pre>
+    </div>
+
+    <h2 id="maintenance">Maintenance Procedures</h2>
+
+    <div class="success-box">
+        <h3>🔧 Scheduled Maintenance Windows</h3>
+        <p><strong>Standard Window:</strong> Sundays 2:00 AM - 4:00 AM EST (low usage period)</p>
+        <p><strong>Emergency Maintenance:</strong> As needed with stakeholder notification</p>
+    </div>
+
+    <h3>Regular Maintenance Tasks</h3>
+    <table>
+        <thead>
+            <tr>
+                <th>Task</th>
+                <th>Frequency</th>
+                <th>Owner</th>
+                <th>Estimated Duration</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr>
+                <td><strong>Service Principal Rotation</strong></td>
+                <td>90 days</td>
+                <td>Security Team</td>
+                <td>30 minutes</td>
+            </tr>
+            <tr>
+                <td><strong>Database Maintenance</strong></td>
+                <td>Weekly</td>
+                <td>Database Admin</td>
+                <td>1 hour</td>
+            </tr>
+            <tr>
+                <td><strong>Log Cleanup</strong></td>
+                <td>Daily</td>
+                <td>Automated</td>
+                <td>5 minutes</td>
+            </tr>
+            <tr>
+                <td><strong>Performance Review</strong></td>
+                <td>Monthly</td>
+                <td>DevOps Team</td>
+                <td>2 hours</td>
+            </tr>
+            <tr>
+                <td><strong>Security Review</strong></td>
+                <td>Monthly</td>
+                <td>Security Team</td>
+                <td>4 hours</td>
+            </tr>
+            <tr>
+                <td><strong>Disaster Recovery Test</strong></td>
+                <td>Quarterly</td>
+                <td>DevOps Team</td>
+                <td>4 hours</td>
+            </tr>
+        </tbody>
+    </table>
+
+    <h3>Maintenance Checklist</h3>
+    <ul class="checklist">
+        <li>Notify stakeholders 48 hours in advance</li>
+        <li>Create maintenance window in monitoring systems</li>
+        <li>Backup critical data before changes</li>
+        <li>Test changes in staging environment first</li>
+        <li>Have rollback plan ready</li>
+        <li>Document all changes performed</li>
+        <li>Verify system functionality post-maintenance</li>
+        <li>Close maintenance window and notify completion</li>
+    </ul>
+
+    <h2 id="capacity-planning">Capacity Planning</h2>
+
+    <div class="info-box">
+        <h3>📈 Growth Projections and Scaling</h3>
+        <p>Regular capacity planning ensures the system can handle business growth without performance degradation.</p>
+    </div>
+
+    <h3>Current Capacity Metrics</h3>
+    <table>
+        <thead>
+            <tr>
+                <th>Resource</th>
+                <th>Current Usage</th>
+                <th>Max Capacity</th>
+                <th>Utilization %</th>
+                <th>Next Review</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr>
+                <td><strong>App Service Instances</strong></td>
+                <td>2 instances</td>
+                <td>20 instances</td>
+                <td>10%</td>
+                <td>Monthly</td>
+            </tr>
+            <tr>
+                <td><strong>Database Connections</strong></td>
+                <td>~15 connections</td>
+                <td>100 connections</td>
+                <td>15%</td>
+                <td>Weekly</td>
+            </tr>
+            <tr>
+                <td><strong>API Requests/min</strong></td>
+                <td>~50 requests/min</td>
+                <td>1000 requests/min</td>
+                <td>5%</td>
+                <td>Daily</td>
+            </tr>
+            <tr>
+                <td><strong>Storage (Logs)</strong></td>
+                <td>2GB</td>
+                <td>1TB</td>
+                <td>0.2%</td>
+                <td>Monthly</td>
+            </tr>
+        </tbody>
+    </table>
+
+    <h3>Scaling Triggers</h3>
+    <div class="command-block">
+        <pre><code># Monitor scaling metrics
+az monitor metrics list \
+    --resource "/subscriptions/{sub}/resourceGroups/rg-deltashare-prod/providers/Microsoft.Web/sites/webapp-deltashare-prod" \
+    --metric CpuPercentage,HttpResponseTime,RequestsInApplicationQueue
+
+# Check auto-scale history
+az monitor autoscale show \
+    --resource-group rg-deltashare-prod \
+    --name deltashare-autoscale</code></pre>
+    </div>
+
+    <h2 id="emergency-procedures">Emergency Procedures</h2>
+
+    <div class="critical-box">
+        <h3>🚨 Emergency Response Plan</h3>
+        <p>Critical procedures for handling system emergencies that require immediate action.</p>
+    </div>
+
+    <h3>Emergency Scenarios</h3>
+    <div class="ops-grid">
+        <div class="ops-card severity-critical">
+            <h4>🔥 Complete System Outage</h4>
+            <p><strong>RTO:</strong> 15 minutes | <strong>RPO:</strong> 1 hour</p>
+            <ol>
+                <li>Activate incident response team</li>
+                <li>Switch to disaster recovery region</li>
+                <li>Notify all stakeholders</li>
+                <li>Begin root cause analysis</li>
+            </ol>
+        </div>
+
+        <div class="ops-card severity-high">
+            <h4>🛡️ Security Breach</h4>
+            <p><strong>Response Time:</strong> 15 minutes</p>
+            <ol>
+                <li>Isolate affected systems</li>
+                <li>Rotate all credentials</li>
+                <li>Preserve forensic evidence</li>
+                <li>Notify security team and legal</li>
+            </ol>
+        </div>
+
+        <div class="ops-card severity-high">
+            <h4>📊 Data Corruption</h4>
+            <p><strong>Recovery Time:</strong> 2 hours</p>
+            <ol>
+                <li>Stop all write operations</li>
+                <li>Assess corruption scope</li>
+                <li>Restore from backups</li>
+                <li>Validate data integrity</li>
+            </ol>
+        </div>
+
+        <div class="ops-card severity-medium">
+            <h4>⚡ Performance Degradation</h4>
+            <p><strong>Response Time:</strong> 30 minutes</p>
+            <ol>
+                <li>Scale out App Service instances</li>
+                <li>Identify performance bottlenecks</li>
+                <li>Apply temporary mitigations</li>
+                <li>Plan permanent solutions</li>
+            </ol>
+        </div>
+    </div>
+
+    <h2 id="runbooks">Operational Runbooks</h2>
+
+    <div class="runbook-step">
+        <div class="step-number">📖</div>
+        <h3>Daily Operations Runbook</h3>
+        <ul class="checklist">
+            <li>Check system health dashboard</li>
+            <li>Review overnight alerts and errors</li>
+            <li>Verify backup completion</li>
+            <li>Monitor key performance metrics</li>
+            <li>Review security events</li>
+            <li>Update on-call team if needed</li>
+        </ul>
+    </div>
+
+    <div class="runbook-step">
+        <div class="step-number">📊</div>
+        <h3>Weekly Operations Review</h3>
+        <ul class="checklist">
+            <li>Analyze weekly performance trends</li>
+            <li>Review capacity utilization</li>
+            <li>Check for security vulnerabilities</li>
+            <li>Validate backup and recovery procedures</li>
+            <li>Update documentation as needed</li>
+            <li>Plan upcoming maintenance activities</li>
+        </ul>
+    </div>
+
+    <div class="runbook-step">
+        <div class="step-number">🏗️</div>
+        <h3>Deployment Runbook</h3>
+        <ul class="checklist">
+            <li>Validate all pre-deployment checks</li>
+            <li>Execute blue-green deployment</li>
+            <li>Run post-deployment verification</li>
+            <li>Monitor system metrics for 1 hour</li>
+            <li>Document any issues or changes</li>
+            <li>Notify stakeholders of completion</li>
+        </ul>
+    </div>
+
+    <h2 id="knowledge-base">Knowledge Base</h2>
+
+    <div class="info-box">
+        <h3>📚 Additional Resources</h3>
+        <ul>
+            <li><strong>Architecture Documentation:</strong> <code>/docs/architecture/</code></li>
+            <li><strong>API Documentation:</strong> <code>https://api.deltashare.company.com/docs</code></li>
+            <li><strong>Monitoring Dashboard:</strong> Azure Application Insights</li>
+            <li><strong>Code Repository:</strong> <code>https://github.com/JLLT-Apps/JLLT-EDP-DeltaShare</code></li>
+            <li><strong>Infrastructure Code:</strong> <code>/infrastructure/</code> directory</li>
+        </ul>
+    </div>
+
+    <h3>Frequently Asked Questions</h3>
+    <table>
+        <thead>
+            <tr>
+                <th>Question</th>
+                <th>Answer</th>
+                <th>Reference</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr>
+                <td><strong>How do I add a new workspace?</strong></td>
+                <td>Use X-Workspace-URL header, no config changes needed</td>
+                <td>API Documentation</td>
+            </tr>
+            <tr>
+                <td><strong>How often should credentials be rotated?</strong></td>
+                <td>Service Principal secrets every 90 days</td>
+                <td>Security Guide</td>
+            </tr>
+            <tr>
+                <td><strong>What's the maximum API rate limit?</strong></td>
+                <td>100 requests/minute per subscription key</td>
+                <td>APIM Configuration</td>
+            </tr>
+            <tr>
+                <td><strong>How do I enable debug logging?</strong></td>
+                <td>Set LOG_LEVEL=DEBUG in App Settings (temporary)</td>
+                <td>Configuration Guide</td>
+            </tr>
+            <tr>
+                <td><strong>Where are audit logs stored?</strong></td>
+                <td>Azure Blob Storage, 7-year retention</td>
+                <td>Compliance Documentation</td>
+            </tr>
+        </tbody>
+    </table>
+
+    <div class="success-box">
+        <h3>✅ Operations Maturity Checklist</h3>
+        <ul class="checklist">
+            <li>Comprehensive monitoring and alerting in place</li>
+            <li>Automated deployment pipeline operational</li>
+            <li>Disaster recovery tested and documented</li>
+            <li>Security incident response procedures defined</li>
+            <li>Performance baselines established</li>
+            <li>Capacity planning process active</li>
+            <li>On-call procedures documented and tested</li>
+            <li>Regular operational reviews scheduled</li>
+        </ul>
+    </div>
+
+    <hr style="margin: 40px 0;">
+    <div style="text-align: center; color: #6b7280; font-size: 14px;">
+        <p><strong>Document Version:</strong> 1.0 | <strong>Last Updated:</strong> 2024-02-25 | <strong>Next Review:</strong> 2024-03-25</p>
+        <p>Operations Support: <a href="mailto:nitinkeshav.bolla@jll.com">nitinkeshav.bolla@jll.com</a> | Emergency: <a href="mailto:oncall@company.com">oncall@company.com</a></p>
+        <p><strong>24/7 On-Call:</strong> +1-555-DELTASHARE | <strong>Incident Slack:</strong> #deltashare-incidents</p>
+    </div>
+</body>
+</html>

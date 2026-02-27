@@ -1,0 +1,744 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Delta Share API - Configuration Management</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 20px;
+            line-height: 1.6;
+            color: #333;
+        }
+        h1 { color: #2563eb; border-bottom: 3px solid #2563eb; padding-bottom: 10px; }
+        h2 { color: #1e40af; border-bottom: 1px solid #e5e7eb; padding-bottom: 5px; margin-top: 30px; }
+        h3 { color: #1d4ed8; margin-top: 25px; }
+        h4 { color: #3730a3; margin-top: 20px; }
+        .toc { background: #f8fafc; padding: 20px; border-left: 4px solid #2563eb; margin: 20px 0; }
+        .toc ul { margin: 0; }
+        .info-box { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 6px; padding: 15px; margin: 15px 0; }
+        .warning-box { background: #fefce8; border: 1px solid #fde047; border-radius: 6px; padding: 15px; margin: 15px 0; }
+        .success-box { background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 6px; padding: 15px; margin: 15px 0; }
+        .error-box { background: #fef2f2; border: 1px solid #fecaca; border-radius: 6px; padding: 15px; margin: 15px 0; }
+        table { width: 100%; border-collapse: collapse; margin: 20px 0; }
+        th, td { border: 1px solid #e5e7eb; padding: 12px; text-align: left; }
+        th { background: #f8fafc; font-weight: 600; }
+        tr:nth-child(even) { background: #f9fafb; }
+        code { background: #f1f5f9; padding: 2px 4px; border-radius: 3px; font-family: 'SF Mono', Monaco, monospace; font-size: 14px; }
+        pre { background: #1e293b; color: #e2e8f0; padding: 20px; border-radius: 8px; overflow-x: auto; margin: 15px 0; }
+        pre code { background: none; color: inherit; padding: 0; }
+        .env-section { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 20px; margin: 20px 0; }
+        .env-var { background: #f0f9ff; border-left: 4px solid #0ea5e9; padding: 15px; margin: 10px 0; border-radius: 0 6px 6px 0; }
+        .config-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px; margin: 20px 0; }
+        .config-card { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 20px; }
+        .priority-high { border-left: 4px solid #ef4444; }
+        .priority-medium { border-left: 4px solid #f59e0b; }
+        .priority-low { border-left: 4px solid #10b981; }
+        .checklist { list-style: none; padding-left: 0; }
+        .checklist li { margin: 10px 0; padding-left: 30px; position: relative; }
+        .checklist li:before { content: "✓"; position: absolute; left: 0; color: #10b981; font-weight: bold; }
+        .deployment-badge { padding: 4px 8px; border-radius: 12px; color: white; font-size: 12px; font-weight: bold; }
+        .badge-local { background: #10b981; }
+        .badge-dev { background: #f59e0b; }
+        .badge-prod { background: #ef4444; }
+    </style>
+</head>
+<body>
+    <h1>Delta Share API - Configuration Management</h1>
+    
+    <div class="toc">
+        <h3>Table of Contents</h3>
+        <ul>
+            <li><a href="#overview">Configuration Overview</a></li>
+            <li><a href="#environment-detection">Environment Detection</a></li>
+            <li><a href="#core-settings">Core Configuration Settings</a></li>
+            <li><a href="#databricks-config">Databricks Configuration</a></li>
+            <li><a href="#azure-config">Azure Services Configuration</a></li>
+            <li><a href="#logging-config">Logging Configuration</a></li>
+            <li><a href="#workflow-config">Workflow Configuration</a></li>
+            <li><a href="#monitoring-config">Monitoring Configuration</a></li>
+            <li><a href="#environment-specific">Environment-Specific Settings</a></li>
+            <li><a href="#validation">Configuration Validation</a></li>
+            <li><a href="#best-practices">Best Practices</a></li>
+        </ul>
+    </div>
+
+    <h2 id="overview">Configuration Overview</h2>
+    
+    <p>The Delta Share API uses a hierarchical configuration system built on <strong>pydantic-settings</strong> that automatically detects the deployment environment and loads configuration from the appropriate source. The system prioritizes security, flexibility, and ease of deployment across different environments.</p>
+
+    <div class="info-box">
+        <h4>Configuration Hierarchy (Priority Order)</h4>
+        <ol>
+            <li><strong>Environment Variables</strong> (highest priority)</li>
+            <li><strong>Azure App Settings</strong> (Azure deployment)</li>
+            <li><strong>.env File</strong> (local development)</li>
+            <li><strong>Default Values</strong> (lowest priority)</li>
+        </ol>
+    </div>
+
+    <h2 id="environment-detection">Environment Detection</h2>
+
+    <p>The application automatically detects its runtime environment using the following logic:</p>
+
+    <div class="config-grid">
+        <div class="config-card">
+            <h3><span class="deployment-badge badge-prod">PRODUCTION</span> Azure Web App</h3>
+            <p><strong>Detection:</strong> <code>WEBSITE_INSTANCE_ID</code> environment variable exists</p>
+            <p><strong>Config Source:</strong> Azure App Settings (Application settings in portal)</p>
+            <p><strong>Characteristics:</strong></p>
+            <ul>
+                <li>Highest security requirements</li>
+                <li>All secrets in Azure configuration</li>
+                <li>No .env file present or used</li>
+                <li>Full monitoring enabled</li>
+            </ul>
+        </div>
+
+        <div class="config-card">
+            <h3><span class="deployment-badge badge-dev">DEVELOPMENT</span> Local with .env</h3>
+            <p><strong>Detection:</strong> <code>.env</code> file exists in <code>api_layer/</code></p>
+            <p><strong>Config Source:</strong> .env file + environment variables</p>
+            <p><strong>Characteristics:</strong></p>
+            <ul>
+                <li>Developer-friendly setup</li>
+                <li>Secrets in local .env file</li>
+                <li>Optional services disabled by default</li>
+                <li>Detailed logging to console</li>
+            </ul>
+        </div>
+
+        <div class="config-card">
+            <h3><span class="deployment-badge badge-local">LOCAL</span> Environment Variables</h3>
+            <p><strong>Detection:</strong> Neither Azure nor .env detected</p>
+            <p><strong>Config Source:</strong> Shell environment variables only</p>
+            <p><strong>Characteristics:</strong></p>
+            <ul>
+                <li>Container/CI deployment</li>
+                <li>All config via shell environment</li>
+                <li>Minimal dependencies</li>
+                <li>Configurable services</li>
+            </ul>
+        </div>
+    </div>
+
+    <h2 id="core-settings">Core Configuration Settings</h2>
+
+    <div class="env-section priority-high">
+        <h3>🔑 Required Settings</h3>
+        <p>These settings are <strong>mandatory</strong> for the API to function:</p>
+
+        <div class="env-var">
+            <h4>Databricks Authentication</h4>
+            <pre><code># Azure Service Principal Credentials (Required)
+CLIENT_ID=12345678-1234-1234-1234-123456789012
+CLIENT_SECRET=your-service-principal-secret-value  
+ACCOUNT_ID=87654321-4321-4321-4321-210987654321
+
+# Description:
+# - CLIENT_ID: Azure AD Application (Service Principal) ID
+# - CLIENT_SECRET: Service Principal secret/password  
+# - ACCOUNT_ID: Databricks Account ID (from account console URL)</code></pre>
+        </div>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>Setting</th>
+                    <th>Type</th>
+                    <th>Required</th>
+                    <th>Description</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><code>CLIENT_ID</code></td>
+                    <td>UUID</td>
+                    <td>✅ Yes</td>
+                    <td>Azure Service Principal Application ID</td>
+                </tr>
+                <tr>
+                    <td><code>CLIENT_SECRET</code></td>
+                    <td>String</td>
+                    <td>✅ Yes</td>
+                    <td>Azure Service Principal Secret</td>
+                </tr>
+                <tr>
+                    <td><code>ACCOUNT_ID</code></td>
+                    <td>UUID</td>
+                    <td>✅ Yes</td>
+                    <td>Databricks Account ID</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+
+    <div class="env-section priority-medium">
+        <h3>⚙️ Optional Core Settings</h3>
+
+        <div class="env-var">
+            <h4>Workspace Configuration</h4>
+            <pre><code># Default Workspace URL (Optional - overridden by X-Workspace-URL header)
+DLTSHR_WORKSPACE_URL=https://adb-1234567890123456.12.azuredatabricks.net
+
+# API Configuration
+API_TITLE="Delta Share API"
+API_VERSION="1.0.0"
+API_DESCRIPTION="Databricks Delta Share API for enterprise data sharing"
+
+# Server Configuration  
+HOST=0.0.0.0
+PORT=8000
+RELOAD=false</code></pre>
+        </div>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>Setting</th>
+                    <th>Default</th>
+                    <th>Description</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><code>DLTSHR_WORKSPACE_URL</code></td>
+                    <td><em>None</em></td>
+                    <td>Default workspace (deprecated - use X-Workspace-URL header)</td>
+                </tr>
+                <tr>
+                    <td><code>API_TITLE</code></td>
+                    <td>"Delta Share API"</td>
+                    <td>OpenAPI documentation title</td>
+                </tr>
+                <tr>
+                    <td><code>API_VERSION</code></td>
+                    <td>From version.txt</td>
+                    <td>API version number</td>
+                </tr>
+                <tr>
+                    <td><code>HOST</code></td>
+                    <td>"0.0.0.0"</td>
+                    <td>Server bind address</td>
+                </tr>
+                <tr>
+                    <td><code>PORT</code></td>
+                    <td>8000</td>
+                    <td>Server port number</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+
+    <h2 id="databricks-config">Databricks Configuration</h2>
+
+    <div class="info-box">
+        <p><strong>Multi-Workspace Support:</strong> The API supports connecting to multiple Databricks workspaces through the <code>X-Workspace-URL</code> header, eliminating the need for workspace-specific deployments.</p>
+    </div>
+
+    <h3>Workspace URL Patterns</h3>
+    <table>
+        <thead>
+            <tr>
+                <th>Cloud Provider</th>
+                <th>URL Pattern</th>
+                <th>Example</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr>
+                <td><strong>Azure</strong></td>
+                <td><code>https://adb-*.azuredatabricks.net</code></td>
+                <td><code>https://adb-1234567890123456.12.azuredatabricks.net</code></td>
+            </tr>
+            <tr>
+                <td><strong>AWS</strong></td>
+                <td><code>https://*.cloud.databricks.com</code></td>
+                <td><code>https://dbc-12345678-abcd.cloud.databricks.com</code></td>
+            </tr>
+            <tr>
+                <td><strong>GCP</strong></td>
+                <td><code>https://*.gcp.databricks.com</code></td>
+                <td><code>https://123456789012.gcp.databricks.com</code></td>
+            </tr>
+        </tbody>
+    </table>
+
+    <h3>Authentication Token Management</h3>
+    <div class="env-var">
+        <pre><code># Token Cache Configuration (Advanced)
+TOKEN_CACHE_TTL=3600                    # Token cache duration (seconds)
+TOKEN_REFRESH_BUFFER=300                # Refresh buffer before expiry (seconds)
+TOKEN_CACHE_ENABLED=true                # Enable token caching
+TOKEN_CACHE_TYPE=memory                 # Cache type: memory, file, redis
+
+# OAuth2 Configuration
+OAUTH_SCOPE="sql/admin"                 # OAuth scope for Databricks API
+OAUTH_AUDIENCE="2ff814a6-3304-4ab8-85cb-cd0e6f879c1d"  # Databricks resource ID</code></pre>
+    </div>
+
+    <h2 id="azure-config">Azure Services Configuration</h2>
+
+    <div class="env-section priority-low">
+        <h3>☁️ Azure Integration Settings</h3>
+
+        <div class="env-var">
+            <h4>Azure Blob Storage (Log Archiving)</h4>
+            <pre><code># Enable/Disable Blob Logging
+ENABLE_BLOB_LOGGING=false
+
+# Storage Account Configuration
+AZURE_STORAGE_ACCOUNT_URL=https://yourstorageaccount.blob.core.windows.net
+AZURE_STORAGE_SAS_URL=https://yourstorageaccount.blob.core.windows.net/logs?sp=rwl&st=...
+AZURE_STORAGE_LOGS_CONTAINER=deltashare-logs
+
+# Authentication Method (choose one)
+AZURE_STORAGE_CONNECTION_STRING=DefaultEndpointsProtocol=https;AccountName=...
+# OR use Managed Identity (recommended for Azure deployment)
+USE_MANAGED_IDENTITY=true</code></pre>
+        </div>
+
+        <div class="env-var">
+            <h4>Azure Key Vault (Secret Management)</h4>
+            <pre><code># Key Vault Configuration
+AZURE_KEY_VAULT_URL=https://your-keyvault.vault.azure.net/
+AZURE_KEY_VAULT_SECRET_PREFIX=deltashare-
+
+# Secrets to retrieve from Key Vault
+KEYVAULT_CLIENT_SECRET_NAME=client-secret
+KEYVAULT_DATABRICKS_TOKEN_NAME=databricks-token</code></pre>
+        </div>
+
+        <div class="env-var">
+            <h4>Azure PostgreSQL (Workflow Database)</h4>
+            <pre><code># PostgreSQL Configuration
+ENABLE_POSTGRESQL_LOGGING=false
+POSTGRESQL_CONNECTION_STRING=postgresql://username:password@hostname:5432/database
+POSTGRESQL_LOG_TABLE=application_logs
+POSTGRESQL_MIN_LOG_LEVEL=WARNING
+POSTGRESQL_SSL_MODE=require</code></pre>
+        </div>
+    </div>
+
+    <h2 id="logging-config">Logging Configuration</h2>
+
+    <div class="success-box">
+        <p><strong>Multi-Sink Logging:</strong> The application supports simultaneous logging to multiple destinations for comprehensive observability and compliance.</p>
+    </div>
+
+    <div class="config-grid">
+        <div class="config-card">
+            <h3>📝 Console Logging</h3>
+            <pre><code># Console Output (Always Enabled)
+LOG_LEVEL=INFO                    # DEBUG, INFO, WARNING, ERROR
+LOG_FORMAT=json                   # json, text, colored
+CONSOLE_LOG_ENABLED=true
+CONSOLE_LOG_COLORS=true</code></pre>
+        </div>
+
+        <div class="config-card">
+            <h3>📦 Azure Blob Logging</h3>
+            <pre><code># Blob Storage Archival
+ENABLE_BLOB_LOGGING=true
+BLOB_LOG_LEVEL=INFO
+BLOB_LOG_ROTATION=daily
+BLOB_LOG_RETENTION_DAYS=90
+BLOB_LOG_COMPRESSION=gzip</code></pre>
+        </div>
+
+        <div class="config-card">
+            <h3>🗃️ PostgreSQL Logging</h3>
+            <pre><code># Database Logging
+ENABLE_POSTGRESQL_LOGGING=true
+POSTGRESQL_MIN_LOG_LEVEL=WARNING
+POSTGRESQL_BATCH_SIZE=100
+POSTGRESQL_FLUSH_INTERVAL=60</code></pre>
+        </div>
+
+        <div class="config-card">
+            <h3>🐕 Datadog Logging</h3>
+            <pre><code># Datadog APM
+ENABLE_DATADOG_LOGGING=true
+DD_API_KEY=your-datadog-api-key
+DD_SERVICE=deltashare-api
+DD_ENV=production
+DD_VERSION=1.0.0</code></pre>
+        </div>
+    </div>
+
+    <h3>Structured Logging Configuration</h3>
+    <div class="env-var">
+        <pre><code># Request Context Configuration
+REQUEST_ID_HEADER=X-Request-ID           # Request ID header name
+GENERATE_REQUEST_ID=true                 # Auto-generate if missing
+REQUEST_CONTEXT_ENABLED=true             # Include request context in logs
+
+# Log Enrichment
+INCLUDE_PROCESS_INFO=true                # Include process/thread info
+INCLUDE_PERFORMANCE_METRICS=true         # Include timing metrics
+MASK_SENSITIVE_DATA=true                 # Mask secrets in logs
+
+# Log Sampling (for high-volume environments)
+LOG_SAMPLING_ENABLED=false               # Enable log sampling
+LOG_SAMPLING_RATE=0.1                    # Sample 10% of logs</code></pre>
+    </div>
+
+    <h2 id="workflow-config">Workflow Configuration</h2>
+
+    <div class="env-section priority-medium">
+        <h3>🔄 Async Workflow System</h3>
+        <p>Configuration for bulk operations and background job processing:</p>
+
+        <div class="env-var">
+            <h4>Workflow System</h4>
+            <pre><code># Enable Workflow System
+ENABLE_WORKFLOW=false
+
+# Database Configuration
+DOMAIN_DB_CONNECTION_STRING=postgresql://user:pass@host:5432/workflow_db
+DOMAIN_DB_POOL_SIZE=10
+DOMAIN_DB_MAX_OVERFLOW=20
+
+# Azure Queue Configuration  
+AZURE_QUEUE_CONNECTION_STRING=DefaultEndpointsProtocol=https;AccountName=...
+AZURE_QUEUE_NAME=sharepack-processing
+AZURE_QUEUE_VISIBILITY_TIMEOUT=30
+AZURE_QUEUE_MESSAGE_TTL=86400
+
+# Processing Configuration
+WORKFLOW_WORKER_COUNT=4
+WORKFLOW_BATCH_SIZE=10
+WORKFLOW_MAX_RETRIES=3
+WORKFLOW_RETRY_DELAY=60</code></pre>
+        </div>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>Component</th>
+                    <th>Purpose</th>
+                    <th>Required For</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>PostgreSQL Database</td>
+                    <td>Workflow state management</td>
+                    <td>Bulk operations, job tracking</td>
+                </tr>
+                <tr>
+                    <td>Azure Storage Queue</td>
+                    <td>Asynchronous job processing</td>
+                    <td>Background tasks, retry logic</td>
+                </tr>
+                <tr>
+                    <td>Worker Processes</td>
+                    <td>Concurrent job execution</td>
+                    <td>Performance, scalability</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+
+    <h2 id="monitoring-config">Monitoring Configuration</h2>
+
+    <div class="env-section priority-low">
+        <h3>📊 Application Performance Monitoring</h3>
+
+        <div class="env-var">
+            <h4>Datadog Integration</h4>
+            <pre><code># Datadog Configuration
+ENABLE_DATADOG_LOGGING=true
+DD_API_KEY=your-datadog-api-key
+DD_APP_KEY=your-datadog-app-key        # Optional, for advanced features
+DD_SERVICE=deltashare-api
+DD_ENV=production                       # production, staging, development
+DD_VERSION=1.0.0
+DD_SITE=datadoghq.com                  # Or datadoghq.eu for EU
+
+# Trace Configuration
+DD_TRACE_ENABLED=true
+DD_TRACE_SAMPLE_RATE=1.0               # 100% sampling (adjust for volume)
+DD_TRACE_DEBUG=false
+
+# Custom Metrics
+DD_CUSTOM_METRICS_ENABLED=true
+DD_METRIC_PREFIX=deltashare.api.</code></pre>
+        </div>
+
+        <div class="env-var">
+            <h4>Health Check Configuration</h4>
+            <pre><code># Health Check Settings
+HEALTH_CHECK_ENABLED=true
+HEALTH_CHECK_DETAILED=false             # Include dependency status by default
+HEALTH_CHECK_TIMEOUT=30                 # Dependency check timeout (seconds)
+
+# Dependency Checks
+CHECK_DATABRICKS_CONNECTIVITY=true
+CHECK_DATABASE_CONNECTIVITY=true
+CHECK_AZURE_SERVICES=true
+CHECK_EXTERNAL_APIS=false</code></pre>
+        </div>
+
+        <div class="env-var">
+            <h4>Performance Monitoring</h4>
+            <pre><code># Request Metrics
+ENABLE_REQUEST_METRICS=true
+REQUEST_TIMEOUT=300                     # Request timeout (seconds)
+SLOW_REQUEST_THRESHOLD=5.0             # Log slow requests (seconds)
+
+# Resource Monitoring
+ENABLE_RESOURCE_MONITORING=true
+MEMORY_WARNING_THRESHOLD=0.8           # Warn at 80% memory usage
+CPU_WARNING_THRESHOLD=0.8              # Warn at 80% CPU usage
+DISK_WARNING_THRESHOLD=0.9             # Warn at 90% disk usage</code></pre>
+        </div>
+    </div>
+
+    <h2 id="environment-specific">Environment-Specific Settings</h2>
+
+    <h3>Local Development (.env file)</h3>
+    <div class="env-var">
+        <pre><code># Local Development Configuration
+# Save as: api_layer/.env
+
+# Required - Databricks Authentication  
+CLIENT_ID=your-dev-service-principal-id
+CLIENT_SECRET=your-dev-service-principal-secret
+ACCOUNT_ID=your-databricks-account-id
+
+# Optional - Default workspace for testing
+DLTSHR_WORKSPACE_URL=https://adb-dev.azuredatabricks.net
+
+# Development Settings
+LOG_LEVEL=DEBUG
+RELOAD=true
+ENABLE_DATADOG_LOGGING=false
+ENABLE_BLOB_LOGGING=false
+ENABLE_POSTGRESQL_LOGGING=false
+ENABLE_WORKFLOW=false
+
+# Test Database (optional)
+# POSTGRESQL_CONNECTION_STRING=postgresql://localhost:5432/deltashare_test</code></pre>
+    </div>
+
+    <h3>Azure Production (App Settings)</h3>
+    <div class="env-var">
+        <pre><code># Azure App Service Configuration
+# Set via: Azure Portal > App Service > Configuration > Application settings
+
+CLIENT_ID=prod-service-principal-id
+CLIENT_SECRET=prod-service-principal-secret  
+ACCOUNT_ID=prod-databricks-account-id
+
+# Production Features
+ENABLE_DATADOG_LOGGING=true
+DD_API_KEY=prod-datadog-api-key
+DD_SERVICE=deltashare-api-prod
+DD_ENV=production
+
+ENABLE_BLOB_LOGGING=true
+AZURE_STORAGE_ACCOUNT_URL=https://prodstorageaccount.blob.core.windows.net
+AZURE_STORAGE_LOGS_CONTAINER=deltashare-logs
+
+ENABLE_POSTGRESQL_LOGGING=true
+POSTGRESQL_CONNECTION_STRING=postgresql://produser:prodpass@prodhost:5432/proddb
+
+ENABLE_WORKFLOW=true
+DOMAIN_DB_CONNECTION_STRING=postgresql://workflowuser:workflowpass@workflowhost:5432/workflow
+AZURE_QUEUE_CONNECTION_STRING=DefaultEndpointsProtocol=https;AccountName=prodqueue...
+
+# Performance Settings
+LOG_LEVEL=INFO
+WORKFLOW_WORKER_COUNT=8
+POSTGRESQL_BATCH_SIZE=500</code></pre>
+    </div>
+
+    <h3>Docker/Container Deployment</h3>
+    <div class="env-var">
+        <pre><code># Docker Environment Variables
+# Set via docker run -e or docker-compose environment section
+
+CLIENT_ID=${DATABRICKS_CLIENT_ID}
+CLIENT_SECRET=${DATABRICKS_CLIENT_SECRET}
+ACCOUNT_ID=${DATABRICKS_ACCOUNT_ID}
+
+# Container Settings
+HOST=0.0.0.0
+PORT=8000
+LOG_LEVEL=INFO
+LOG_FORMAT=json
+
+# Optional Services (configure as needed)
+ENABLE_DATADOG_LOGGING=${ENABLE_MONITORING:-false}
+DD_API_KEY=${DATADOG_API_KEY:-}
+DD_SERVICE=${SERVICE_NAME:-deltashare-api}
+DD_ENV=${DEPLOYMENT_ENV:-container}</code></pre>
+    </div>
+
+    <h2 id="validation">Configuration Validation</h2>
+
+    <div class="success-box">
+        <h3>✅ Built-in Validation</h3>
+        <p>The application performs comprehensive configuration validation on startup:</p>
+    </div>
+
+    <h3>Validation Categories</h3>
+    <div class="config-grid">
+        <div class="config-card priority-high">
+            <h4>🔒 Security Validation</h4>
+            <ul class="checklist">
+                <li>Required credentials are present</li>
+                <li>Workspace URLs use HTTPS protocol</li>
+                <li>Service principal credentials are valid UUIDs</li>
+                <li>No secrets are logged or exposed</li>
+            </ul>
+        </div>
+
+        <div class="config-card priority-medium">
+            <h4>🌐 Connectivity Validation</h4>
+            <ul class="checklist">
+                <li>Workspace URLs resolve via DNS</li>
+                <li>Databricks workspaces are reachable</li>
+                <li>Database connections can be established</li>
+                <li>Azure services are accessible</li>
+            </ul>
+        </div>
+
+        <div class="config-card priority-low">
+            <h4>📋 Format Validation</h4>
+            <ul class="checklist">
+                <li>URL formats match expected patterns</li>
+                <li>Numeric values are within valid ranges</li>
+                <li>Boolean settings are properly parsed</li>
+                <li>Connection strings are well-formed</li>
+            </ul>
+        </div>
+    </div>
+
+    <h3>Validation Commands</h3>
+    <div class="env-var">
+        <pre><code># Validate configuration manually
+python -c "
+from dbrx_api.settings import Settings
+try:
+    settings = Settings()
+    print('✅ Configuration loaded successfully')
+    print(f'Environment: {settings.environment}')
+    print(f'Features enabled: {settings.enabled_features}')
+except Exception as e:
+    print(f'❌ Configuration error: {e}')
+"
+
+# Test Databricks connectivity
+python -c "
+from dbrx_api.dbrx_auth.token_gen import get_auth_token
+from datetime import datetime, timezone
+try:
+    token = get_auth_token(datetime.now(timezone.utc))[0]
+    print('✅ Databricks authentication successful')
+except Exception as e:
+    print(f'❌ Databricks authentication failed: {e}')
+"</code></pre>
+    </div>
+
+    <h2 id="best-practices">Configuration Best Practices</h2>
+
+    <div class="warning-box">
+        <h3>🔐 Security Best Practices</h3>
+        <ul class="checklist">
+            <li><strong>Never commit secrets:</strong> Use .gitignore for .env files</li>
+            <li><strong>Rotate credentials regularly:</strong> Especially service principal secrets</li>
+            <li><strong>Use least privilege:</strong> Service principals should have minimum required permissions</li>
+            <li><strong>Azure Key Vault:</strong> Store production secrets in Key Vault</li>
+            <li><strong>Environment isolation:</strong> Separate credentials for dev/staging/production</li>
+        </ul>
+    </div>
+
+    <div class="info-box">
+        <h3>⚡ Performance Best Practices</h3>
+        <ul class="checklist">
+            <li><strong>Token caching:</strong> Enable and tune token cache settings</li>
+            <li><strong>Connection pooling:</strong> Configure database pool sizes appropriately</li>
+            <li><strong>Log levels:</strong> Use INFO or WARNING in production</li>
+            <li><strong>Sampling:</strong> Enable log sampling for high-volume environments</li>
+            <li><strong>Worker tuning:</strong> Adjust workflow worker count based on load</li>
+        </ul>
+    </div>
+
+    <div class="success-box">
+        <h3>🚀 Deployment Best Practices</h3>
+        <ul class="checklist">
+            <li><strong>Configuration as Code:</strong> Use Infrastructure as Code for Azure resources</li>
+            <li><strong>Environment parity:</strong> Keep dev/staging/prod configurations similar</li>
+            <li><strong>Automated validation:</strong> Include config validation in CI/CD pipelines</li>
+            <li><strong>Backup configurations:</strong> Store configuration templates in version control</li>
+            <li><strong>Documentation:</strong> Document all custom configuration changes</li>
+        </ul>
+    </div>
+
+    <h3>Environment Variables Checklist</h3>
+    <table>
+        <thead>
+            <tr>
+                <th>Category</th>
+                <th>Local Dev</th>
+                <th>Azure Staging</th>
+                <th>Azure Production</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr>
+                <td><strong>Authentication</strong></td>
+                <td>✅ Required</td>
+                <td>✅ Required</td>
+                <td>✅ Required</td>
+            </tr>
+            <tr>
+                <td><strong>Datadog Monitoring</strong></td>
+                <td>❌ Disabled</td>
+                <td>✅ Enabled</td>
+                <td>✅ Enabled</td>
+            </tr>
+            <tr>
+                <td><strong>Blob Logging</strong></td>
+                <td>❌ Disabled</td>
+                <td>✅ Enabled</td>
+                <td>✅ Enabled</td>
+            </tr>
+            <tr>
+                <td><strong>PostgreSQL Logging</strong></td>
+                <td>❌ Optional</td>
+                <td>✅ Enabled</td>
+                <td>✅ Enabled</td>
+            </tr>
+            <tr>
+                <td><strong>Workflow System</strong></td>
+                <td>❌ Disabled</td>
+                <td>🟡 Optional</td>
+                <td>✅ Enabled</td>
+            </tr>
+        </tbody>
+    </table>
+
+    <div class="error-box">
+        <h3>⚠️ Common Configuration Mistakes</h3>
+        <ul>
+            <li><strong>Wrong workspace URLs:</strong> Ensure URLs match the exact Databricks patterns</li>
+            <li><strong>Service principal permissions:</strong> Must have admin access to workspace</li>
+            <li><strong>Case sensitivity:</strong> Environment variable names are case-insensitive but values may be case-sensitive</li>
+            <li><strong>Connection strings:</strong> Include all required parameters and escaping</li>
+            <li><strong>Azure region mismatch:</strong> Ensure all Azure services are in the same region for performance</li>
+        </ul>
+    </div>
+
+    <hr style="margin: 40px 0;">
+    <div style="text-align: center; color: #6b7280; font-size: 14px;">
+        <p><strong>Document Version:</strong> 1.0 | <strong>Last Updated:</strong> 2024-02-25 | <strong>Configuration Template:</strong> Available in repository</p>
+        <p>Configuration support: <a href="mailto:nitinkeshav.bolla@jll.com">nitinkeshav.bolla@jll.com</a></p>
+    </div>
+</body>
+</html>
