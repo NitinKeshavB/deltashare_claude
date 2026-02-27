@@ -47,7 +47,7 @@
 </head>
 <body>
     <h1>Delta Share API - Deployment Guide</h1>
-    
+
     <div class="toc">
         <h3>Table of Contents</h3>
         <ul>
@@ -68,7 +68,7 @@
     </div>
 
     <h2 id="overview">Deployment Overview</h2>
-    
+
     <p>The Delta Share API follows a cloud-native deployment strategy optimized for Azure environments. This guide covers the complete deployment process from infrastructure provisioning to production readiness, including CI/CD automation and operational procedures.</p>
 
     <div class="info-box">
@@ -147,7 +147,7 @@
         <div class="command-block">
             <pre><code># Create resource groups
 az group create --name "rg-deltashare-dev" --location "East US"
-az group create --name "rg-deltashare-staging" --location "East US"  
+az group create --name "rg-deltashare-staging" --location "East US"
 az group create --name "rg-deltashare-prod" --location "East US"
 
 # Optional: Create secondary region for DR
@@ -193,7 +193,7 @@ for env in "${environments[@]}"; do
         --resource-group "rg-deltashare-${env}" \
         --plan "asp-deltashare-${env}" \
         --runtime "PYTHON|3.12"
-    
+
     # Configure startup command
     az webapp config set \
         --name "webapp-deltashare-${env}" \
@@ -343,26 +343,26 @@ env:
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
-    
+
     steps:
     - uses: actions/checkout@v3
-    
+
     - name: Set up Python
       uses: actions/setup-python@v4
       with:
         python-version: ${{ env.PYTHON_VERSION }}
-    
+
     - name: Install dependencies
       run: |
         cd api_layer
         python -m pip install --upgrade pip
         pip install -e ".[dbrx,api,azure,workflow,datadog]"
-    
+
     - name: Run tests
       run: |
         cd api_layer
         python -m pytest tests/ -v --cov=dbrx_api
-    
+
     - name: Deploy to Azure Web App
       uses: azure/webapps-deploy@v2
       with:
@@ -401,7 +401,7 @@ stages:
       inputs:
         versionSpec: '$(pythonVersion)'
       displayName: 'Use Python $(pythonVersion)'
-    
+
     - script: |
         cd $(projectRoot)
         python -m venv antenv
@@ -409,13 +409,13 @@ stages:
         python -m pip install --upgrade pip
         pip install -e ".[dbrx,api,azure,workflow,datadog]"
       displayName: "Install dependencies"
-    
+
     - script: |
         cd $(projectRoot)
         source antenv/bin/activate
         python -m pytest tests/ --junitxml=junit/test-results.xml --cov=dbrx_api --cov-report=xml
       displayName: 'Run tests'
-    
+
     - task: ArchiveFiles@2
       displayName: 'Archive files'
       inputs:
@@ -424,7 +424,7 @@ stages:
         archiveType: zip
         archiveFile: $(Build.ArtifactStagingDirectory)/$(Build.BuildId).zip
         replaceExistingArchive: true
-    
+
     - upload: $(Build.ArtifactStagingDirectory)/$(Build.BuildId).zip
       displayName: 'Upload package'
       artifact: drop
@@ -516,9 +516,9 @@ cat > rate-limit-policy.xml << 'EOF'
 <policies>
     <inbound>
         <base />
-        <rate-limit-by-key calls="100" renewal-period="60" 
+        <rate-limit-by-key calls="100" renewal-period="60"
                           counter-key="@(context.Request.Headers.GetValueOrDefault('Ocp-Apim-Subscription-Key'))" />
-        <quota-by-key calls="10000" renewal-period="86400" 
+        <quota-by-key calls="10000" renewal-period="86400"
                      counter-key="@(context.Request.Headers.GetValueOrDefault('Ocp-Apim-Subscription-Key'))" />
     </inbound>
     <backend>
@@ -739,7 +739,7 @@ az monitor metrics alert create \
     --window-size "5m" \
     --severity 2
 
-# High response time alert  
+# High response time alert
 az monitor metrics alert create \
     --name "HighResponseTime" \
     --resource-group "rg-deltashare-prod" \
@@ -1060,7 +1060,7 @@ for i in {1..5}; do
         "${BASE_URL}/api/health" \
         -H "X-Workspace-URL: ${WORKSPACE_URL}" \
         -H "Ocp-Apim-Subscription-Key: ${SUBSCRIPTION_KEY}")
-    
+
     if (( $(echo "$response_time > 2.0" | bc -l) )); then
         echo "❌ Response time too slow: ${response_time}s"
         exit 1

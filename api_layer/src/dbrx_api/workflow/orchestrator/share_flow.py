@@ -130,11 +130,18 @@ async def ensure_shares(
     created_resources: Optional[Dict[str, List]] = None,
     removed_assets_per_share: Optional[List[Dict[str, Any]]] = None,
     added_assets_per_share: Optional[List[Dict[str, Any]]] = None,
+    defer_asset_additions: bool = False,
+    pending_asset_additions: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
     """
     Ensure all shares exist with desired objects and recipients (strategy-agnostic).
     Databricks operations only — no DB writes. Populates mutable rollback_list and db_entries.
     On failure, raises without rollback — the orchestrator handles all rollback.
+
+    When ``defer_asset_additions=True``, asset *additions* are NOT applied to
+    the Databricks share.  Instead they are recorded in ``pending_asset_additions``
+    so the caller can attach TARGET assets later (after pipeline refresh).
+    Asset *removals* are still applied immediately.
 
     Raises:
         Exception: On first share create/update failure (orchestrator handles rollback).
@@ -265,15 +272,36 @@ async def ensure_shares(
                 created_resources["shares"].append(share_name)
                 logger.success(f"Created share: {share_name}")
 
-                objects_dict = _assets_to_objects_dict(desired_share_assets)
-                if objects_dict.get("tables") or objects_dict.get("schemas"):
-                    add_result = add_data_object_to_share(
-                        dltshr_workspace_url=workspace_url,
-                        share_name=share_name,
-                        objects_to_add=objects_dict,
-                    )
-                    if isinstance(add_result, str) and "already" not in add_result.lower():
-                        raise RuntimeError(f"Failed to add data objects to share {share_name}: {add_result}")
+                # When deferring asset additions, create the share empty (no data
+                # objects).  The orchestrator will attach TARGET assets later,
+                # after pipeline refresh materialises the target tables.
+                if not defer_asset_additions:
+                    objects_dict = _assets_to_objects_dict(desired_share_assets)
+                    if objects_dict.get("tables") or objects_dict.get("schemas"):
+                        add_result = add_data_object_to_share(
+                            dltshr_workspace_url=workspace_url,
+                            share_name=share_name,
+                            objects_to_add=objects_dict,
+                        )
+                        if isinstance(add_result, str) and "already" not in add_result.lower():
+                            raise RuntimeError(f"Failed to add data objects to share {share_name}: {add_result}")
+                else:
+                    if desired_share_assets:
+                        logger.info(
+                            f"Share '{share_name}': deferring asset additions "
+                            f"({len(desired_share_assets)} source assets) until after pipeline refresh"
+                        )
+                    # Record pending additions for the orchestrator
+                    if desired_share_assets and pending_asset_additions is not None:
+                        pending_asset_additions.append(
+                            {
+                                "share_name": share_name,
+                                "source_assets": list(desired_share_assets),
+                                "ext_catalog_name": ext_catalog_name,
+                                "ext_schema_name": ext_schema_name,
+                            }
+                        )
+
                 for recipient_name in desired_recipients:
                     add_rec_result = add_recipients_to_share(
                         dltshr_workspace_url=workspace_url,
@@ -286,6 +314,9 @@ async def ensure_shares(
                         )
 
                 share_id = uuid4()
+                # When deferring, share starts empty — share_assets populated
+                # later by refresh_and_attach_pipeline_targets().
+                recorded_share_assets = [] if defer_asset_additions else desired_share_assets
                 db_entries.append(
                     {
                         "action": "created",
@@ -294,7 +325,7 @@ async def ensure_shares(
                         "databricks_share_id": result.name if hasattr(result, "name") else share_name,
                         "description": desc,
                         "storage_root": "",
-                        "share_assets": desired_share_assets,
+                        "share_assets": recorded_share_assets,
                         "recipients_attached": desired_recipients,
                         "ext_catalog_name": ext_catalog_name,
                         "ext_schema_name": ext_schema_name,
@@ -408,11 +439,14 @@ async def ensure_shares(
             created_resources["shares"].append(f"{share_name} (already matching)")
             continue
 
+        # When deferring asset additions, the rollback tuple should record
+        # objects_added as empty (nothing was actually added to Databricks yet).
+        rollback_objects_added = {"tables": [], "views": [], "schemas": []} if defer_asset_additions else objects_added
         rollback_list.append(
             (
                 "updated",
                 share_name,
-                objects_added,
+                rollback_objects_added,
                 objects_removed,
                 recipients_added,
                 recipients_removed,
@@ -430,14 +464,36 @@ async def ensure_shares(
             if desc_result is not None:
                 logger.warning(f"Share description update for '{share_name}': {desc_result}")
 
-        if objects_added.get("tables") or objects_added.get("views") or objects_added.get("schemas"):
-            add_result = add_data_object_to_share(
-                dltshr_workspace_url=workspace_url,
-                share_name=share_name,
-                objects_to_add=objects_added,
+        # Asset additions: apply immediately or defer for pipeline-first flow
+        if not defer_asset_additions:
+            if objects_added.get("tables") or objects_added.get("views") or objects_added.get("schemas"):
+                add_result = add_data_object_to_share(
+                    dltshr_workspace_url=workspace_url,
+                    share_name=share_name,
+                    objects_to_add=objects_added,
+                )
+                if isinstance(add_result, str) and "already" not in add_result.lower():
+                    raise RuntimeError(f"Failed to add data objects to share {share_name}: {add_result}")
+        else:
+            # Record pending additions — orchestrator attaches targets after pipeline refresh
+            all_pending = (
+                objects_added.get("tables", []) + objects_added.get("views", []) + objects_added.get("schemas", [])
             )
-            if isinstance(add_result, str) and "already" not in add_result.lower():
-                raise RuntimeError(f"Failed to add data objects to share {share_name}: {add_result}")
+            if all_pending:
+                logger.info(
+                    f"Share '{share_name}': deferring {len(all_pending)} asset addition(s) "
+                    "until after pipeline refresh"
+                )
+                if pending_asset_additions is not None:
+                    pending_asset_additions.append(
+                        {
+                            "share_name": share_name,
+                            "source_assets": all_pending,
+                            "ext_catalog_name": ext_catalog_name,
+                            "ext_schema_name": ext_schema_name,
+                        }
+                    )
+
         for rec in recipients_added:
             add_rec_result = add_recipients_to_share(
                 dltshr_workspace_url=workspace_url,
@@ -446,6 +502,8 @@ async def ensure_shares(
             )
             if isinstance(add_rec_result, str) and "already" not in add_rec_result.lower():
                 raise RuntimeError(f"Failed to add recipient {rec} to share {share_name}: {add_rec_result}")
+
+        # Asset removals always apply immediately (even when deferring additions)
         if objects_removed.get("tables") or objects_removed.get("views") or objects_removed.get("schemas"):
             revoke_result = revoke_data_object_from_share(
                 dltshr_workspace_url=workspace_url,

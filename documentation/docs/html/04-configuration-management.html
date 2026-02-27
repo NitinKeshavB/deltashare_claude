@@ -48,7 +48,7 @@
 </head>
 <body>
     <h1>Delta Share API - Configuration Management</h1>
-    
+
     <div class="toc">
         <h3>Table of Contents</h3>
         <ul>
@@ -67,7 +67,7 @@
     </div>
 
     <h2 id="overview">Configuration Overview</h2>
-    
+
     <p>The Delta Share API uses a hierarchical configuration system built on <strong>pydantic-settings</strong> that automatically detects the deployment environment and loads configuration from the appropriate source. The system prioritizes security, flexibility, and ease of deployment across different environments.</p>
 
     <div class="info-box">
@@ -135,12 +135,12 @@
             <h4>Databricks Authentication</h4>
             <pre><code># Azure Service Principal Credentials (Required)
 CLIENT_ID=12345678-1234-1234-1234-123456789012
-CLIENT_SECRET=your-service-principal-secret-value  
+CLIENT_SECRET=your-service-principal-secret-value
 ACCOUNT_ID=87654321-4321-4321-4321-210987654321
 
 # Description:
 # - CLIENT_ID: Azure AD Application (Service Principal) ID
-# - CLIENT_SECRET: Service Principal secret/password  
+# - CLIENT_SECRET: Service Principal secret/password
 # - ACCOUNT_ID: Databricks Account ID (from account console URL)</code></pre>
         </div>
 
@@ -189,7 +189,7 @@ API_TITLE="Delta Share API"
 API_VERSION="1.0.0"
 API_DESCRIPTION="Databricks Delta Share API for enterprise data sharing"
 
-# Server Configuration  
+# Server Configuration
 HOST=0.0.0.0
 PORT=8000
 RELOAD=false</code></pre>
@@ -402,7 +402,7 @@ DOMAIN_DB_CONNECTION_STRING=postgresql://user:pass@host:5432/workflow_db
 DOMAIN_DB_POOL_SIZE=10
 DOMAIN_DB_MAX_OVERFLOW=20
 
-# Azure Queue Configuration  
+# Azure Queue Configuration
 AZURE_QUEUE_CONNECTION_STRING=DefaultEndpointsProtocol=https;AccountName=...
 AZURE_QUEUE_NAME=sharepack-processing
 AZURE_QUEUE_VISIBILITY_TIMEOUT=30
@@ -505,7 +505,7 @@ DISK_WARNING_THRESHOLD=0.9             # Warn at 90% disk usage</code></pre>
         <pre><code># Local Development Configuration
 # Save as: api_layer/.env
 
-# Required - Databricks Authentication  
+# Required - Databricks Authentication
 CLIENT_ID=your-dev-service-principal-id
 CLIENT_SECRET=your-dev-service-principal-secret
 ACCOUNT_ID=your-databricks-account-id
@@ -531,7 +531,7 @@ ENABLE_WORKFLOW=false
 # Set via: Azure Portal > App Service > Configuration > Application settings
 
 CLIENT_ID=prod-service-principal-id
-CLIENT_SECRET=prod-service-principal-secret  
+CLIENT_SECRET=prod-service-principal-secret
 ACCOUNT_ID=prod-databricks-account-id
 
 # Production Features
