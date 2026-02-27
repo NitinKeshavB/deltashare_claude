@@ -3,6 +3,8 @@
 import time
 from datetime import datetime
 from datetime import timezone
+from typing import Any
+from typing import Dict
 from typing import List
 from typing import Optional
 
@@ -1254,6 +1256,126 @@ def pipeline_full_refresh(
 
     except Exception as e:
         return _handle_pipeline_error(e, "pipeline_full_refresh", pipeline_name)
+
+
+def trigger_and_wait_pipeline_refresh(
+    dltshr_workspace_url: str,
+    pipeline_id: str,
+    pipeline_name: str,
+    poll_interval_seconds: int = 30,
+    timeout_seconds: int = 1800,
+) -> Dict[str, Any]:
+    """
+    Trigger a full refresh of a DLT pipeline and poll until completion.
+
+    Unlike ``pipeline_full_refresh`` (fire-and-forget), this function waits
+    for the pipeline run to finish and reports the outcome.
+
+    Args:
+        dltshr_workspace_url: Databricks workspace URL
+        pipeline_id: Databricks pipeline ID (already known from creation)
+        pipeline_name: Pipeline name (for logging / reporting)
+        poll_interval_seconds: Seconds between state polls (default 30)
+        timeout_seconds: Max total wait time in seconds (default 1800 = 30 min)
+
+    Returns:
+        Dict with keys ``success`` (bool), ``pipeline_name``, ``pipeline_id``,
+        ``message`` (human-readable), ``final_state`` (e.g. IDLE / FAILED / TIMEOUT).
+    """
+    if not DATABRICKS_SDK_AVAILABLE:
+        return {
+            "success": False,
+            "pipeline_name": pipeline_name,
+            "pipeline_id": pipeline_id,
+            "message": "Databricks SDK is not available",
+            "final_state": "SDK_UNAVAILABLE",
+        }
+
+    def _result(success: bool, message: str, state: str) -> Dict[str, Any]:
+        return {
+            "success": success,
+            "pipeline_name": pipeline_name,
+            "pipeline_id": pipeline_id,
+            "message": message,
+            "final_state": state,
+        }
+
+    try:
+        session_token = get_auth_token(datetime.now(timezone.utc))[0]
+        w_client = WorkspaceClient(host=dltshr_workspace_url, token=session_token)
+
+        # ── 1. Ensure pipeline is in a startable state ──────────────────────
+        full_pipeline = w_client.pipelines.get(pipeline_id=pipeline_id)
+        state = full_pipeline.state
+
+        if state in [PipelineState.RUNNING, PipelineState.STARTING, PipelineState.STOPPING]:
+            logger.info(f"Pipeline '{pipeline_name}' is {state}, stopping before refresh...")
+            w_client.pipelines.stop(pipeline_id=pipeline_id)
+            # Poll until stopped (up to 10 minutes)
+            stop_elapsed = 0
+            while stop_elapsed < 600:
+                time.sleep(30)
+                stop_elapsed += 30
+                state = w_client.pipelines.get(pipeline_id=pipeline_id).state
+                if state in [PipelineState.IDLE, PipelineState.FAILED]:
+                    break
+            if state not in [PipelineState.IDLE, PipelineState.FAILED]:
+                return _result(
+                    False,
+                    f"Pipeline '{pipeline_name}' did not stop within 600s. State: {state}",
+                    str(state),
+                )
+
+        # ── 2. Trigger full refresh ─────────────────────────────────────────
+        logger.info(f"Starting full refresh for pipeline '{pipeline_name}' (id={pipeline_id})")
+        w_client.pipelines.start_update(pipeline_id=pipeline_id, full_refresh=True)
+
+        # ── 3. Poll until IDLE / FAILED / timeout ───────────────────────────
+        elapsed = 0
+        token_refresh_counter = 0
+        while elapsed < timeout_seconds:
+            time.sleep(poll_interval_seconds)
+            elapsed += poll_interval_seconds
+            token_refresh_counter += poll_interval_seconds
+
+            # Refresh auth token every 5 minutes to avoid expiry
+            if token_refresh_counter >= 300:
+                token_refresh_counter = 0
+                try:
+                    session_token = get_auth_token(datetime.now(timezone.utc))[0]
+                    w_client = WorkspaceClient(host=dltshr_workspace_url, token=session_token)
+                except Exception as tok_err:
+                    logger.warning(f"Token refresh failed during poll: {tok_err}")
+
+            state = w_client.pipelines.get(pipeline_id=pipeline_id).state
+
+            if state == PipelineState.IDLE:
+                logger.success(f"Pipeline '{pipeline_name}' refresh completed successfully " f"after {elapsed}s")
+                return _result(True, f"Refresh completed in {elapsed}s", "IDLE")
+
+            if state == PipelineState.FAILED:
+                logger.error(f"Pipeline '{pipeline_name}' refresh FAILED after {elapsed}s")
+                return _result(
+                    False,
+                    f"Pipeline '{pipeline_name}' refresh failed after {elapsed}s",
+                    "FAILED",
+                )
+
+            logger.debug(f"Pipeline '{pipeline_name}' state={state}, " f"elapsed={elapsed}s/{timeout_seconds}s")
+
+        # Timeout reached
+        logger.warning(
+            f"Pipeline '{pipeline_name}' refresh timed out after {timeout_seconds}s. " f"Last state: {state}"
+        )
+        return _result(
+            False,
+            f"Pipeline '{pipeline_name}' refresh timed out after {timeout_seconds}s. " f"Last state: {state}",
+            "TIMEOUT",
+        )
+
+    except Exception as e:
+        logger.error(f"trigger_and_wait_pipeline_refresh failed for '{pipeline_name}': {e}")
+        return _result(False, f"Error: {str(e)}", "ERROR")
 
 
 def _handle_pipeline_error(error: Exception, operation: str, pipeline_name: str) -> str:

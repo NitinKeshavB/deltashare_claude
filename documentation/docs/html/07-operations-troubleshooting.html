@@ -53,7 +53,7 @@
 </head>
 <body>
     <h1>Delta Share API - Operations & Troubleshooting</h1>
-    
+
     <div class="toc">
         <h3>Table of Contents</h3>
         <ul>
@@ -75,7 +75,7 @@
     </div>
 
     <h2 id="overview">Operations Overview</h2>
-    
+
     <p>This guide provides comprehensive operational procedures for maintaining, monitoring, and troubleshooting the Delta Share API in production environments. It serves as the primary reference for operations teams, SREs, and on-call engineers.</p>
 
     <div class="critical-box">
@@ -293,7 +293,7 @@ async def test_db():
 asyncio.run(test_db())
 "
 
-# Databricks connectivity test  
+# Databricks connectivity test
 python -c "
 from dbrx_api.dbrx_auth.token_gen import get_auth_token
 from databricks.sdk import WorkspaceClient
@@ -313,14 +313,14 @@ except Exception as e:
 
     <div class="troubleshoot-card severity-critical">
         <h3><span class="severity-badge critical">CRITICAL</span> Service Unavailable (503 Errors)</h3>
-        
+
         <h4>Symptoms:</h4>
         <ul>
             <li>API returns 503 Service Unavailable</li>
             <li>Health checks failing</li>
             <li>High error rate alerts</li>
         </ul>
-        
+
         <h4>Likely Causes:</h4>
         <ul>
             <li>Databricks workspace unreachable</li>
@@ -328,7 +328,7 @@ except Exception as e:
             <li>Database connection pool exhaustion</li>
             <li>App Service resource exhaustion</li>
         </ul>
-        
+
         <h4>Resolution Steps:</h4>
         <ol>
             <li>Check health endpoint with detailed flag</li>
@@ -338,7 +338,7 @@ except Exception as e:
             <li>Check database connection status</li>
             <li>Restart App Service if necessary</li>
         </ol>
-        
+
         <div class="command-block">
             <pre><code># Quick diagnostics
 az webapp show --name webapp-deltashare-prod --resource-group rg-deltashare-prod --query "state"
@@ -351,14 +351,14 @@ az webapp restart --name webapp-deltashare-prod --resource-group rg-deltashare-p
 
     <div class="troubleshoot-card severity-high">
         <h3><span class="severity-badge high">HIGH</span> Authentication Failures (401 Errors)</h3>
-        
+
         <h4>Symptoms:</h4>
         <ul>
             <li>401 Unauthorized responses</li>
             <li>Databricks API authentication failures</li>
             <li>Token generation errors in logs</li>
         </ul>
-        
+
         <h4>Likely Causes:</h4>
         <ul>
             <li>Service Principal credentials expired/invalid</li>
@@ -366,7 +366,7 @@ az webapp restart --name webapp-deltashare-prod --resource-group rg-deltashare-p
             <li>Azure AD authentication service issues</li>
             <li>Clock skew between services</li>
         </ul>
-        
+
         <h4>Resolution Steps:</h4>
         <ol>
             <li>Verify Service Principal credentials in Azure portal</li>
@@ -375,7 +375,7 @@ az webapp restart --name webapp-deltashare-prod --resource-group rg-deltashare-p
             <li>Rotate Service Principal secret if needed</li>
             <li>Check Azure AD service health</li>
         </ol>
-        
+
         <div class="command-block">
             <pre><code># Test Service Principal authentication
 az login --service-principal \
@@ -391,14 +391,14 @@ curl -H "Authorization: Bearer $TOKEN" \
 
     <div class="troubleshoot-card severity-medium">
         <h3><span class="severity-badge medium">MEDIUM</span> High Response Times</h3>
-        
+
         <h4>Symptoms:</h4>
         <ul>
             <li>API response times > 2 seconds</li>
             <li>Timeout errors from clients</li>
             <li>Performance degradation alerts</li>
         </ul>
-        
+
         <h4>Likely Causes:</h4>
         <ul>
             <li>High load on App Service instances</li>
@@ -406,7 +406,7 @@ curl -H "Authorization: Bearer $TOKEN" \
             <li>Database query performance issues</li>
             <li>Network latency to dependencies</li>
         </ul>
-        
+
         <h4>Resolution Steps:</h4>
         <ol>
             <li>Check App Service CPU and memory metrics</li>
@@ -419,14 +419,14 @@ curl -H "Authorization: Bearer $TOKEN" \
 
     <div class="troubleshoot-card severity-low">
         <h3><span class="severity-badge low">LOW</span> Intermittent Connection Issues</h3>
-        
+
         <h4>Symptoms:</h4>
         <ul>
             <li>Occasional connection timeouts</li>
             <li>Sporadic 502 Bad Gateway errors</li>
             <li>Successful retry attempts</li>
         </ul>
-        
+
         <h4>Likely Causes:</h4>
         <ul>
             <li>Network connectivity blips</li>
@@ -434,7 +434,7 @@ curl -H "Authorization: Bearer $TOKEN" \
             <li>Temporary Azure service degradation</li>
             <li>Cold start delays</li>
         </ul>
-        
+
         <h4>Resolution Steps:</h4>
         <ol>
             <li>Monitor error patterns over time</li>
@@ -466,7 +466,7 @@ az monitor metrics list \
 az monitor app-insights query \
     --app appinsights-deltashare-prod \
     --analytics-query "
-        requests 
+        requests
         | where timestamp > ago(1h)
         | summarize avg_duration=avg(duration), count() by name
         | order by avg_duration desc"</code></pre>
@@ -627,7 +627,7 @@ az monitor activity-log list \
 
     <div class="troubleshoot-card severity-high">
         <h3>🧱 Databricks Workspace Connection Issues</h3>
-        
+
         <h4>Common Scenarios:</h4>
         <ul>
             <li><strong>Workspace Suspended:</strong> Billing or compliance issues</li>
@@ -635,7 +635,7 @@ az monitor activity-log list \
             <li><strong>Unity Catalog Changes:</strong> Metastore configuration</li>
             <li><strong>Permission Changes:</strong> Service Principal access modified</li>
         </ul>
-        
+
         <h4>Diagnostic Steps:</h4>
         <div class="command-block">
             <pre><code># Test workspace reachability
@@ -660,7 +660,7 @@ except Exception as e:
 
     <div class="troubleshoot-card severity-medium">
         <h3>📊 Share and Recipient Management Issues</h3>
-        
+
         <h4>Common Problems:</h4>
         <ul>
             <li><strong>Share Creation Failures:</strong> Naming conflicts or permissions</li>
@@ -668,7 +668,7 @@ except Exception as e:
             <li><strong>Data Object Access:</strong> Permission or schema issues</li>
             <li><strong>IP Access List Problems:</strong> Network configuration</li>
         </ul>
-        
+
         <h4>Resolution Commands:</h4>
         <div class="command-block">
             <pre><code># Debug share creation
@@ -807,7 +807,7 @@ traces
 # Analyze performance by endpoint
 requests
 | where timestamp > ago(24h)
-| summarize 
+| summarize
     avg_duration = avg(duration),
     p95_duration = percentile(duration, 95),
     request_count = count()

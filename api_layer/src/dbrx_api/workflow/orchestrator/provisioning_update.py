@@ -32,9 +32,10 @@ from dbrx_api.workflow.orchestrator.db_persist import persist_shares_to_db
 from dbrx_api.workflow.orchestrator.db_persist import propagate_share_ids_to_pipelines
 from dbrx_api.workflow.orchestrator.pipeline_cleanup import cleanup_orphaned_pipelines
 from dbrx_api.workflow.orchestrator.pipeline_flow import _rollback_pipelines
-from dbrx_api.workflow.orchestrator.pipeline_flow import check_and_sync_pipelines_for_added_assets
 from dbrx_api.workflow.orchestrator.pipeline_flow import delete_pipelines_for_removed_assets
 from dbrx_api.workflow.orchestrator.pipeline_flow import ensure_pipelines
+from dbrx_api.workflow.orchestrator.pipeline_flow import refresh_and_attach_pipeline_targets
+from dbrx_api.workflow.orchestrator.provisioning import _build_retry_yaml_message
 from dbrx_api.workflow.orchestrator.provisioning import propagate_shared_pipeline_configs
 from dbrx_api.workflow.orchestrator.provisioning import validate_metadata
 from dbrx_api.workflow.orchestrator.provisioning import validate_pipeline_source_uniqueness
@@ -94,6 +95,9 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
     pipeline_db_entries = []
     removed_assets_per_share: list = []
     added_assets_per_share: list = []
+    pending_asset_additions: list = []
+    failed_refreshes: list = []
+    past_refresh_point = False
 
     try:
         import json
@@ -141,9 +145,10 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
             logger.info("No recipients section - skipping recipient updates")
             await tracker.update("Step 2/8: Skipping recipients (not in config)")
 
-        # Step 3: Ensure shares (Databricks only — no DB writes)
+        # Step 3: Ensure shares WITHOUT asset additions (Databricks only — no DB writes)
+        # Assets are deferred until after pipeline refresh (Step 4.5).
         if has_shares:
-            current_step = "Step 3/8: Creating/updating shares"
+            current_step = "Step 3/8: Creating/updating shares (without assets — pipeline-first)"
             await tracker.update(current_step)
             await ensure_shares(
                 workspace_url=workspace_url,
@@ -153,6 +158,8 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                 created_resources=updated_resources,
                 removed_assets_per_share=removed_assets_per_share,
                 added_assets_per_share=added_assets_per_share,
+                defer_asset_additions=True,
+                pending_asset_additions=pending_asset_additions,
             )
 
             # Step 3.5: Delete pipelines for removed assets (DB-first, Databricks fallback)
@@ -188,20 +195,22 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                 created_resources=updated_resources,
             )
 
-            # Step 4.5b: Verify every newly added share asset has a pipeline.
-            # Checks YAML config (pipeline_db_entries), DB, then Databricks API.
-            # If a pipeline exists in Databricks but not DB, adds a minimal DB entry.
-            # If no pipeline is found for any asset, raises ValueError → triggers rollback
-            # of all Databricks changes (pipelines, shares, recipients) made this run.
-            if added_assets_per_share:
-                current_step = "Step 4.5b/8: Verifying pipelines for newly added share assets"
+            # Step 4.5: Refresh newly created pipelines and attach TARGET assets to shares.
+            # NOTE: From this point onward, failures must NOT trigger rollback.
+            past_refresh_point = True
+            if pipeline_db_entries:
+                current_step = "Step 4.5/8: Refreshing pipelines and attaching target assets to shares"
                 await tracker.update(current_step)
-                await check_and_sync_pipelines_for_added_assets(
+                failed_refreshes = await refresh_and_attach_pipeline_targets(
                     workspace_url=workspace_url,
-                    added_assets_per_share=added_assets_per_share,
                     pipeline_db_entries=pipeline_db_entries,
-                    pipeline_repo=pipeline_repo,
+                    shares_config=config["share"],
+                    share_db_entries=share_db_entries,
+                    share_rollback_list=share_rollback_list,
                 )
+                if failed_refreshes:
+                    failed_names = [f["pipeline_name"] for f in failed_refreshes]
+                    logger.warning(f"Pipeline refresh failures (targets not attached): {failed_names}")
 
             # Step 5: Report schedule updates
             await tracker.update("Step 5/8: Pipeline schedules updated")
@@ -280,12 +289,36 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                 total_updated += 1
                 all_unchanged = False
 
-        # Mark as completed with appropriate message
+        # Mark as completed or failed with appropriate message
+        num_refresh_failures = len(failed_refreshes)
         if all_unchanged:
             completion_message = "Already up to date with share pack data"
             logger.info(f"Share pack {share_pack_id} is already up to date - no changes needed")
+            await tracker.complete(completion_message)
+        elif num_refresh_failures:
+            # Partial success: resources updated but some pipelines failed refresh/attachment.
+            # Mark as FAILED with detailed retry YAML so the user knows how to fix it.
+            retry_msg = _build_retry_yaml_message(failed_refreshes, config)
+            error_detail = (
+                f"Update partially completed for {share_pack_id}.\n"
+                f"{num_refresh_failures} pipeline(s) failed refresh/attachment.\n"
+                f"{total_created} created, {total_updated} updated.\n\n"
+                f"{retry_msg}"
+            )
+            logger.warning(f"Share pack {share_pack_id} partially completed with {num_refresh_failures} failure(s)")
+            logger.info(
+                f"Updated: {len(updated_resources['recipients'])} recipients, "
+                f"{len(updated_resources['shares'])} shares, "
+                f"{len(updated_resources['pipelines'])} pipelines, "
+                f"{len(updated_resources['schedules'])} schedules"
+            )
+            await tracker.fail(
+                error_detail,
+                f"Partial: {total_created} created, {total_updated} updated, "
+                f"{num_refresh_failures} pipeline refresh(es) failed",
+            )
         else:
-            completion_message = f"All steps completed successfully ({total_created} created, {total_updated} updated)"
+            completion_message = f"Completed ({total_created} created, {total_updated} updated)"
             logger.success(f"Share pack {share_pack_id} updated successfully")
             logger.info(
                 f"Updated: {len(updated_resources['recipients'])} recipients, "
@@ -293,10 +326,49 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                 f"{len(updated_resources['pipelines'])} pipelines, "
                 f"{len(updated_resources['schedules'])} schedules"
             )
-
-        await tracker.complete(completion_message)
+            await tracker.complete(completion_message)
 
     except Exception as e:
+        if past_refresh_point:
+            # ── POST-REFRESH FAILURE: Do NOT rollback ──────────────────────────
+            # Shares, recipients, and pipelines are valid Databricks resources.
+            # Persist what we have to the database, then mark as FAILED with
+            # detailed retry instructions.
+            logger.warning(
+                f"Failure after pipeline refresh step for {share_pack_id}: {e}. "
+                "Skipping rollback — persisting updated resources to database."
+            )
+            logger.error(f"Post-refresh failure detail: {e}", exc_info=True)
+            logger.warning(f"Resources updated before failure: {updated_resources}")
+
+            try:
+                configurator = config["metadata"]["configurator"]
+                if recipient_db_entries:
+                    await persist_recipients_to_db(recipient_db_entries, share_pack_id, configurator, recipient_repo)
+                share_name_to_id: Dict[str, Any] = {}
+                if share_db_entries:
+                    share_name_to_id = await persist_shares_to_db(share_db_entries, share_pack_id, share_repo)
+                if pipeline_db_entries:
+                    await persist_pipelines_to_db(
+                        pipeline_db_entries, share_pack_id, share_name_to_id, share_repo, pipeline_repo
+                    )
+                if share_name_to_id:
+                    await propagate_share_ids_to_pipelines(share_name_to_id, pipeline_repo)
+                logger.info("DB persistence after post-refresh failure completed successfully.")
+            except Exception as db_err:
+                logger.error(f"DB persistence after post-refresh failure also failed: {db_err}", exc_info=True)
+
+            retry_msg = _build_retry_yaml_message(failed_refreshes, config)
+            error_detail = (
+                f"Update partially completed for {share_pack_id}.\n"
+                f"Failure at: {current_step}\n"
+                f"Error: {e}\n\n"
+                f"{retry_msg}"
+            )
+            await tracker.fail(error_detail, current_step or "Post-refresh failure")
+            raise
+
+        # ── PRE-REFRESH FAILURE: Full rollback (existing behavior) ─────────
         await tracker.fail(str(e), current_step or "Provisioning failed")
         logger.error(f"Update failed for {share_pack_id}: {e}", exc_info=True)
         logger.warning(f"Resources updated before failure: {updated_resources}")

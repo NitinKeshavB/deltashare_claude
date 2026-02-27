@@ -48,7 +48,7 @@
 </head>
 <body>
     <h1>Delta Share API - Authentication & Security</h1>
-    
+
     <div class="toc">
         <h3>Table of Contents</h3>
         <ul>
@@ -70,7 +70,7 @@
     </div>
 
     <h2 id="overview">Security Overview</h2>
-    
+
     <p>The Delta Share API implements enterprise-grade security through a multi-layered defense strategy. Security is built into every component, from initial request authentication to data access authorization, with comprehensive audit trails and threat monitoring.</p>
 
     <div class="security-critical">
@@ -150,7 +150,7 @@
         <div class="layer-number">1</div>
         <h3>Azure API Management Authentication</h3>
         <p><strong>Purpose:</strong> First line of defense - client identification and basic access control</p>
-        
+
         <h4>Subscription Key Validation</h4>
         <table>
             <thead>
@@ -199,13 +199,13 @@ async def verify_subscription_key(request: Request):
         raise HTTPException(status_code=401, detail="Missing subscription key")
     return subscription_key
 
-@app.dependency  
+@app.dependency
 async def get_workspace_url(request: Request) -> str:
     """Validate and return workspace URL"""
-    workspace_url = request.headers.get("X-Workspace-URL") 
+    workspace_url = request.headers.get("X-Workspace-URL")
     if not workspace_url:
         raise HTTPException(status_code=400, detail="Missing X-Workspace-URL header")
-    
+
     # Validate URL format and accessibility
     validate_workspace_url(workspace_url)
     return workspace_url</code></pre>
@@ -383,28 +383,28 @@ async def get_workspace_url(request: Request) -> str:
     <h3>Validation Pipeline</h3>
     <pre><code>async def validate_workspace_url(workspace_url: str) -> None:
     """Comprehensive workspace URL validation"""
-    
+
     # 1. Protocol Validation
     if not workspace_url.startswith('https://'):
         raise ValueError("Workspace URL must use HTTPS")
-    
+
     # 2. Domain Pattern Validation
     valid_patterns = [
         r'https://adb-\d+\.\d+\.azuredatabricks\.net',      # Azure
-        r'https://[\w-]+\.cloud\.databricks\.com',          # AWS  
+        r'https://[\w-]+\.cloud\.databricks\.com',          # AWS
         r'https://\d+\.gcp\.databricks\.com'                # GCP
     ]
-    
+
     if not any(re.match(pattern, workspace_url) for pattern in valid_patterns):
         raise ValueError("Invalid workspace URL format")
-    
+
     # 3. DNS Resolution
     parsed = urlparse(workspace_url)
     try:
         socket.gethostbyname(parsed.hostname)
     except socket.gaierror:
         raise ValueError("Workspace URL cannot be resolved")
-    
+
     # 4. Connectivity Check
     try:
         async with httpx.AsyncClient() as client:
@@ -476,11 +476,11 @@ async def get_workspace_url(request: Request) -> str:
     <h3>Token Security Implementation</h3>
     <pre><code>class SecureTokenManager:
     """Secure token management with comprehensive security controls"""
-    
+
     def __init__(self):
         self._tokens: Dict[str, TokenInfo] = {}
         self._lock = asyncio.Lock()
-    
+
     async def get_token(self, workspace_url: str) -> str:
         """Get valid token with security checks"""
         async with self._lock:
@@ -492,7 +492,7 @@ async def get_workspace_url(request: Request) -> str:
                 else:
                     # Securely clear expired token
                     self._secure_clear_token(workspace_url)
-            
+
             # Acquire new token
             token = await self._acquire_new_token(workspace_url)
             self._tokens[workspace_url] = TokenInfo(
@@ -500,7 +500,7 @@ async def get_workspace_url(request: Request) -> str:
                 expires_at=datetime.utcnow() + timedelta(seconds=3300)  # 5min buffer
             )
             return token
-    
+
     def _secure_clear_token(self, workspace_url: str) -> None:
         """Securely clear token from memory"""
         if workspace_url in self._tokens:

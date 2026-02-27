@@ -6,6 +6,7 @@ Unified pipeline provisioning for workflow (strategy-agnostic).
 - On any failure: roll back all pipeline changes (delete created, restore updated) and raise.
 """
 
+import asyncio
 import copy
 from typing import Any
 from typing import Dict
@@ -14,11 +15,13 @@ from typing import Optional
 from typing import Tuple
 from uuid import uuid4
 
+from dbrx_api.dltshr.share import add_data_object_to_share
 from dbrx_api.jobs.dbrx_pipelines import create_pipeline
 from dbrx_api.jobs.dbrx_pipelines import delete_pipeline
 from dbrx_api.jobs.dbrx_pipelines import find_pipelines_by_source_and_target
 from dbrx_api.jobs.dbrx_pipelines import get_pipeline_by_name
 from dbrx_api.jobs.dbrx_pipelines import list_pipelines_with_search_criteria
+from dbrx_api.jobs.dbrx_pipelines import trigger_and_wait_pipeline_refresh
 from dbrx_api.jobs.dbrx_pipelines import update_pipeline_target_configuration
 from dbrx_api.jobs.dbrx_schedule import create_schedule_for_pipeline
 from dbrx_api.jobs.dbrx_schedule import delete_schedule_for_pipeline
@@ -26,6 +29,7 @@ from dbrx_api.jobs.dbrx_schedule import list_schedules
 from dbrx_api.jobs.dbrx_schedule import update_schedule_for_pipeline
 from dbrx_api.jobs.dbrx_schedule import update_timezone_for_schedule
 from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
+from dbrx_api.workflow.orchestrator.share_flow import _assets_to_objects_dict
 from loguru import logger
 
 
@@ -966,3 +970,191 @@ async def check_and_sync_pipelines_for_added_assets(
             "ext_schema_name set in the delta_share config for automatic detection).\n"
             "All share/recipient/pipeline changes from this run are being rolled back."
         )
+
+
+# ---------------------------------------------------------------------------
+# Pipeline-first flow: refresh new pipelines, then attach target assets
+# ---------------------------------------------------------------------------
+
+
+async def refresh_and_attach_pipeline_targets(
+    workspace_url: str,
+    pipeline_db_entries: List[Dict[str, Any]],
+    shares_config: List[Dict[str, Any]],
+    share_db_entries: List[Dict[str, Any]],
+    share_rollback_list: List[Tuple[str, ...]],
+    pipeline_refresh_timeout: int = 1800,
+    pipeline_poll_interval: int = 30,
+) -> List[Dict[str, Any]]:
+    """Refresh newly created pipelines, then attach their TARGET assets to shares.
+
+    For pipelines with ``action="created"``: triggers ``pipeline_full_refresh``
+    and waits for completion.  For already-existing pipelines (``action`` in
+    ``{"updated", "already_exists", "matching"}``): skips refresh (target
+    already exists from a previous run).
+
+    After successful refresh (or skip), computes the fully-qualified target
+    table name and calls ``add_data_object_to_share()`` to attach it.
+
+    Args:
+        workspace_url: Databricks workspace URL.
+        pipeline_db_entries: Mutable list of pipeline DB entries from ``ensure_pipelines()``.
+        shares_config: Original share configs from the YAML (for delta_share lookup).
+        share_db_entries: Mutable list of share DB entries (``share_assets`` will be updated).
+        share_rollback_list: Mutable rollback list for shares (appended on asset attachment).
+        pipeline_refresh_timeout: Max seconds to wait for each pipeline refresh.
+        pipeline_poll_interval: Seconds between state polls.
+
+    Returns:
+        List of failure dicts (one per failed pipeline).  Each dict has keys
+        ``pipeline_name``, ``share_name``, ``message``.
+    """
+    if not pipeline_db_entries:
+        return []
+
+    # ── 1. Build share config lookup ────────────────────────────────────────
+    share_config_lookup: Dict[str, Dict[str, Any]] = {}
+    for sc in shares_config:
+        share_config_lookup[sc["name"]] = sc
+
+    # ── 2. Classify entries ─────────────────────────────────────────────────
+    to_refresh: List[Dict[str, Any]] = []
+    skip_refresh: List[Dict[str, Any]] = []
+    for entry in pipeline_db_entries:
+        if entry.get("action") == "created":
+            to_refresh.append(entry)
+        else:
+            skip_refresh.append(entry)
+
+    logger.info(f"Pipeline refresh: {len(to_refresh)} to refresh, " f"{len(skip_refresh)} to skip (already exist)")
+
+    # ── 3. Trigger refreshes in parallel (bounded concurrency) ──────────────
+    failed_pipelines: List[Dict[str, Any]] = []
+    refresh_success_set: set = set()  # pipeline_names that refreshed OK
+
+    if to_refresh:
+        sem = asyncio.Semaphore(5)
+
+        async def _bounded_refresh(entry: Dict[str, Any]) -> Dict[str, Any]:
+            async with sem:
+                return await asyncio.to_thread(
+                    trigger_and_wait_pipeline_refresh,
+                    dltshr_workspace_url=workspace_url,
+                    pipeline_id=entry["databricks_pipeline_id"],
+                    pipeline_name=entry["pipeline_name"],
+                    poll_interval_seconds=pipeline_poll_interval,
+                    timeout_seconds=pipeline_refresh_timeout,
+                )
+
+        results = await asyncio.gather(
+            *[_bounded_refresh(e) for e in to_refresh],
+            return_exceptions=True,
+        )
+
+        for entry, result in zip(to_refresh, results):
+            if isinstance(result, Exception):
+                logger.error(f"Pipeline refresh raised exception for '{entry['pipeline_name']}': {result}")
+                failed_pipelines.append(
+                    {
+                        "pipeline_name": entry["pipeline_name"],
+                        "share_name": entry.get("share_name", ""),
+                        "source_table": entry.get("source_table", ""),
+                        "target_table": entry.get("target_table", ""),
+                        "message": str(result),
+                        "failure_type": "refresh",
+                    }
+                )
+            elif not result.get("success"):
+                logger.warning(
+                    f"Pipeline refresh failed for '{entry['pipeline_name']}': " f"{result.get('message', 'unknown')}"
+                )
+                failed_pipelines.append(
+                    {
+                        "pipeline_name": entry["pipeline_name"],
+                        "share_name": entry.get("share_name", ""),
+                        "source_table": entry.get("source_table", ""),
+                        "target_table": entry.get("target_table", ""),
+                        "message": result.get("message", "unknown"),
+                        "failure_type": "refresh",
+                    }
+                )
+            else:
+                refresh_success_set.add(entry["pipeline_name"])
+
+    # ── 4. Build list of "attachable" entries ───────────────────────────────
+    # Includes: skip_refresh entries + successfully refreshed entries
+    attachable: List[Dict[str, Any]] = list(skip_refresh)
+    for entry in to_refresh:
+        if entry["pipeline_name"] in refresh_success_set:
+            attachable.append(entry)
+
+    # ── 5. Group attachable entries by share_name ───────────────────────────
+    targets_per_share: Dict[str, List[str]] = {}
+    for entry in attachable:
+        share_name = entry.get("share_name", "")
+        if not share_name:
+            continue
+        sc = share_config_lookup.get(share_name, {})
+        delta_share = sc.get("delta_share") or {}
+
+        ext_cat = entry.get("ext_catalog_name") or delta_share.get("ext_catalog_name", "")
+        ext_sch = entry.get("ext_schema_name") or delta_share.get("ext_schema_name", "")
+        target_table = entry.get("target_table", "")
+
+        if not ext_cat or not ext_sch or not target_table:
+            logger.warning(
+                f"Skipping target attachment for pipeline '{entry.get('pipeline_name')}' "
+                f"in share '{share_name}': missing ext_catalog/ext_schema/target_table "
+                f"(cat={ext_cat}, sch={ext_sch}, tbl={target_table})"
+            )
+            continue
+
+        full_target = f"{ext_cat}.{ext_sch}.{target_table}"
+        targets_per_share.setdefault(share_name, []).append(full_target)
+
+    # ── 6. Attach targets to each share ─────────────────────────────────────
+    for share_name, target_tables in targets_per_share.items():
+        if not target_tables:
+            continue
+
+        logger.info(f"Attaching {len(target_tables)} target asset(s) to share '{share_name}': " f"{target_tables}")
+
+        objects_dict = _assets_to_objects_dict(target_tables)
+        add_result = add_data_object_to_share(
+            dltshr_workspace_url=workspace_url,
+            share_name=share_name,
+            objects_to_add=objects_dict,
+        )
+        if isinstance(add_result, str) and "already" not in add_result.lower():
+            # Don't raise — record as failure, continue with other shares.
+            # Post-refresh failures must NOT trigger rollback.
+            logger.error(f"Failed to attach target assets to share '{share_name}': {add_result}")
+            for entry in attachable:
+                if entry.get("share_name") == share_name:
+                    failed_pipelines.append(
+                        {
+                            "pipeline_name": entry["pipeline_name"],
+                            "share_name": share_name,
+                            "source_table": entry.get("source_table", ""),
+                            "target_table": entry.get("target_table", ""),
+                            "message": f"Asset attachment failed: {add_result}",
+                            "failure_type": "attachment",
+                        }
+                    )
+            continue
+
+        # Record rollback info so the orchestrator can revoke these objects on failure
+        share_rollback_list.append(
+            ("updated", share_name, objects_dict, {"tables": [], "views": [], "schemas": []}, [], [])
+        )
+
+        logger.success(f"Attached {len(target_tables)} target asset(s) to share '{share_name}'")
+
+    # ── 7. Update share_db_entries with actual target assets ────────────────
+    for sde in share_db_entries:
+        sn = sde.get("share_name", "")
+        if sn in targets_per_share:
+            existing_assets = sde.get("share_assets") or []
+            sde["share_assets"] = list(set(existing_assets) | set(targets_per_share[sn]))
+
+    return failed_pipelines

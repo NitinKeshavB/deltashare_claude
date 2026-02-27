@@ -43,7 +43,7 @@
 </head>
 <body>
     <h1>Delta Share API - Setup & Installation Guide</h1>
-    
+
     <div class="toc">
         <h3>Table of Contents</h3>
         <ul>
@@ -61,7 +61,7 @@
     </div>
 
     <h2 id="overview">Installation Overview</h2>
-    
+
     <p>This guide provides comprehensive instructions for setting up the Delta Share API in both local development and Azure production environments. The installation process is designed to be modular, allowing you to enable only the features you need.</p>
 
     <div class="info-box">
@@ -155,7 +155,7 @@
 
     <div class="step-card">
         <h3><span class="step-number">1</span>Repository Setup</h3>
-        
+
         <h4>Clone the Repository</h4>
         <div class="command-block">
             <pre><code># Clone the repository
@@ -179,7 +179,7 @@ ls -la</code></pre>
 
     <div class="step-card">
         <h3><span class="step-number">2</span>Python Environment Setup</h3>
-        
+
         <h4>Option A: Using venv (Recommended)</h4>
         <div class="command-block">
             <pre><code># Create virtual environment
@@ -188,7 +188,7 @@ python -m venv venv
 # Activate virtual environment
 # Windows
 venv\Scripts\activate
-# macOS/Linux  
+# macOS/Linux
 source venv/bin/activate
 
 # Upgrade pip
@@ -212,7 +212,7 @@ conda update -n base -c defaults conda</code></pre>
 
     <div class="step-card">
         <h3><span class="step-number">3</span>Dependency Installation</h3>
-        
+
         <h4>Quick Start (Minimal Dependencies)</h4>
         <div class="command-block">
             <pre><code># Navigate to API layer
@@ -255,7 +255,7 @@ pip install -e ".[dbrx,api,azure,workflow,datadog]"</code></pre>
 
     <div class="step-card">
         <h3><span class="step-number">4</span>Environment Configuration</h3>
-        
+
         <h4>Create Environment File</h4>
         <div class="command-block">
             <pre><code># Create .env file in api_layer directory
@@ -288,7 +288,7 @@ ENABLE_BLOB_LOGGING=false
 AZURE_STORAGE_ACCOUNT_URL=https://youraccount.blob.core.windows.net
 AZURE_STORAGE_LOGS_CONTAINER=deltashare-logs
 
-# PostgreSQL logging  
+# PostgreSQL logging
 ENABLE_POSTGRESQL_LOGGING=false
 POSTGRESQL_CONNECTION_STRING=postgresql://user:pass@host:5432/db
 POSTGRESQL_LOG_TABLE=application_logs
@@ -307,7 +307,7 @@ DD_SERVICE=deltashare-api</code></pre>
 
     <div class="step-card">
         <h3><span class="step-number">5</span>Development Server Launch</h3>
-        
+
         <h4>Quick Start</h4>
         <div class="command-block">
             <pre><code># Run development server
@@ -363,7 +363,7 @@ open http://localhost:8000</code></pre>
 
     <div class="step-card">
         <h3><span class="step-number">1</span>Create Azure Service Principal</h3>
-        
+
         <div class="command-block">
             <pre><code># Login to Azure
 az login
@@ -377,7 +377,7 @@ az ad sp create-for-rbac \
 # Note the output values:
 # {
 #   "appId": "12345678-1234-1234-1234-123456789012",     ← CLIENT_ID
-#   "password": "your-secret-value",                     ← CLIENT_SECRET  
+#   "password": "your-secret-value",                     ← CLIENT_SECRET
 #   "tenant": "87654321-4321-4321-4321-210987654321"
 # }</code></pre>
         </div>
@@ -385,7 +385,7 @@ az ad sp create-for-rbac \
 
     <div class="step-card">
         <h3><span class="step-number">2</span>Configure Databricks Access</h3>
-        
+
         <h4>Add Service Principal to Databricks Workspace</h4>
         <ul class="checklist">
             <li>Navigate to Databricks workspace admin console</li>
@@ -409,7 +409,7 @@ databricks workspace current</code></pre>
 
     <div class="step-card">
         <h3><span class="step-number">3</span>Test Authentication</h3>
-        
+
         <div class="command-block">
             <pre><code># Test service principal authentication
 python -c "
@@ -429,7 +429,7 @@ except Exception as e:
 
     <div class="step-card">
         <h3><span class="step-number">1</span>Install Test Dependencies</h3>
-        
+
         <div class="command-block">
             <pre><code># Install test dependencies
 pip install -e ".[test]"
@@ -441,7 +441,7 @@ pip install pytest pytest-cov httpx pytest-asyncio</code></pre>
 
     <div class="step-card">
         <h3><span class="step-number">2</span>Run Test Suite</h3>
-        
+
         <h4>Basic Test Execution</h4>
         <div class="command-block">
             <pre><code># Run all tests
@@ -475,7 +475,7 @@ python -m http.server 8080 --directory htmlcov</code></pre>
 
     <div class="step-card">
         <h3><span class="step-number">3</span>Test Configuration</h3>
-        
+
         <div class="command-block">
             <pre><code># Create test environment file
 cp .env tests/.env
@@ -488,7 +488,7 @@ nano tests/.env</code></pre>
             <h5>Test Environment Variables</h5>
             <pre><code># Use test/dev credentials
 CLIENT_ID=test-client-id
-CLIENT_SECRET=test-client-secret  
+CLIENT_SECRET=test-client-secret
 ACCOUNT_ID=test-account-id
 DLTSHR_WORKSPACE_URL=https://adb-test.azuredatabricks.net
 
@@ -503,7 +503,7 @@ ENABLE_DATADOG_LOGGING=false</code></pre>
 
     <div class="step-card">
         <h3><span class="step-number">1</span>Azure Resource Setup</h3>
-        
+
         <h4>Resource Group and App Service Plan</h4>
         <div class="command-block">
             <pre><code># Create resource group
@@ -532,7 +532,7 @@ az webapp create \
 
     <div class="step-card">
         <h3><span class="step-number">2</span>Application Deployment</h3>
-        
+
         <h4>ZIP Deployment (Recommended)</h4>
         <div class="command-block">
             <pre><code># Navigate to API layer
@@ -571,7 +571,7 @@ git push azure main:master</code></pre>
 
     <div class="step-card">
         <h3><span class="step-number">3</span>Azure Configuration</h3>
-        
+
         <h4>Application Settings</h4>
         <div class="command-block">
             <pre><code># Configure environment variables
@@ -607,7 +607,7 @@ az webapp config set \
 
     <div class="step-card">
         <h3><span class="step-number">1</span>Create APIM Instance</h3>
-        
+
         <div class="command-block">
             <pre><code># Create API Management service
 az apim create \
@@ -626,7 +626,7 @@ az apim create \
 
     <div class="step-card">
         <h3><span class="step-number">2</span>Import API Definition</h3>
-        
+
         <div class="command-block">
             <pre><code># Import OpenAPI specification
 az apim api import \
@@ -641,7 +641,7 @@ az apim api import \
 
     <div class="step-card">
         <h3><span class="step-number">3</span>Configure Security</h3>
-        
+
         <div class="command-block">
             <pre><code># Create subscription for API access
 az apim subscription create \
@@ -664,7 +664,7 @@ az apim subscription show \
 
     <div class="step-card">
         <h3><span class="step-number">1</span>Application Insights</h3>
-        
+
         <div class="command-block">
             <pre><code># Create Application Insights
 az monitor app-insights component create \
@@ -683,7 +683,7 @@ az monitor app-insights component show \
 
     <div class="step-card">
         <h3><span class="step-number">2</span>Configure Alerts</h3>
-        
+
         <div class="command-block">
             <pre><code># Create high error rate alert
 az monitor metrics alert create \
@@ -702,7 +702,7 @@ az monitor metrics alert create \
 
     <div class="step-card">
         <h3><span class="step-number">1</span>Health Check Verification</h3>
-        
+
         <h4>Local Environment</h4>
         <div class="command-block">
             <pre><code># Test local API
@@ -729,7 +729,7 @@ curl -X GET "https://webapp-deltashare-api-prod.azurewebsites.net/api/health" \
 
     <div class="step-card">
         <h3><span class="step-number">2</span>End-to-End Testing</h3>
-        
+
         <div class="command-block">
             <pre><code># Test share creation
 curl -X POST "https://apim-deltashare-prod.azure-api.net/api/shares/test_share" \
@@ -737,7 +737,7 @@ curl -X POST "https://apim-deltashare-prod.azure-api.net/api/shares/test_share" 
   -H "X-Workspace-URL: https://adb-prod.azuredatabricks.net" \
   -G -d "description=Test share for verification"
 
-# Test recipient creation  
+# Test recipient creation
 curl -X POST "https://apim-deltashare-prod.azure-api.net/api/recipients/d2o/test_recipient" \
   -H "Ocp-Apim-Subscription-Key: your-subscription-key" \
   -H "X-Workspace-URL: https://adb-prod.azuredatabricks.net" \
@@ -757,7 +757,7 @@ curl -X DELETE "https://apim-deltashare-prod.azure-api.net/api/shares/test_share
         <h3>Authentication Failures</h3>
         <h4>Symptom:</h4>
         <p><code>401 Unauthorized</code> responses from Databricks API</p>
-        
+
         <h4>Solutions:</h4>
         <ul class="checklist">
             <li>Verify service principal has admin access to Databricks workspace</li>
@@ -765,7 +765,7 @@ curl -X DELETE "https://apim-deltashare-prod.azure-api.net/api/shares/test_share
             <li>Ensure service principal is active (not deleted/expired)</li>
             <li>Verify workspace URL format and accessibility</li>
         </ul>
-        
+
         <div class="command-block">
             <pre><code># Debug authentication
 python -c "
@@ -782,7 +782,7 @@ print(f'Has secret: {bool(settings.client_secret)}')
         <h3>Module Import Errors</h3>
         <h4>Symptom:</h4>
         <p><code>ModuleNotFoundError: No module named 'databricks'</code></p>
-        
+
         <h4>Solutions:</h4>
         <ul class="checklist">
             <li>Install with [dbrx] extra: <code>pip install -e ".[dbrx]"</code></li>
@@ -796,7 +796,7 @@ print(f'Has secret: {bool(settings.client_secret)}')
         <h3>Azure Deployment Issues</h3>
         <h4>Symptom:</h4>
         <p>Application fails to start in Azure Web App</p>
-        
+
         <h4>Solutions:</h4>
         <ul class="checklist">
             <li>Check startup command: <code>python -m dbrx_api.main</code></li>
@@ -804,7 +804,7 @@ print(f'Has secret: {bool(settings.client_secret)}')
             <li>Review Azure Web App logs in Azure portal</li>
             <li>Ensure all required environment variables are set</li>
         </ul>
-        
+
         <div class="command-block">
             <pre><code># Get Azure Web App logs
 az webapp log tail \
