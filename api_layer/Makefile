@@ -7,7 +7,7 @@
 # Note: pyproject.toml is in the root directory (../pyproject.toml)
 #       Run make commands from this directory (api_layer/)
 
-.PHONY: build run-dev clean help install lint lint-ci publish-prod publish-test release-prod release-test serve-coverage-report test-ci test-quick test test-wheel-locally generate-openapi generate-openapi-dev generate-openapi-uat generate-openapi-prod generate-openapi-all
+.PHONY: build run-dev clean help install lint lint-ci publish-prod publish-test release-prod release-test serve-coverage-report test-ci test-quick test test-wheel-locally generate-openapi generate-openapi-dev generate-openapi-uat generate-openapi-prod generate-openapi-all generate-api-docs-html
 
 build:
 	bash run.sh build
@@ -71,3 +71,6 @@ generate-openapi-prod:
 
 generate-openapi-all:
 	bash run.sh generate-openapi:all
+
+generate-api-docs-html:
+	bash run.sh generate-api-docs-html

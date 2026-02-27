@@ -55,6 +55,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         enable_blob_logging=settings.enable_blob_logging,
         azure_storage_url=settings.azure_storage_account_url,
         azure_storage_sas_url=settings.azure_storage_sas_url,
+        azure_storage_connection_string=settings.azure_storage_connection_string,
         blob_container=settings.azure_storage_logs_container,
         enable_postgresql_logging=settings.enable_postgresql_logging,
         postgresql_connection_string=settings.postgresql_connection_string,

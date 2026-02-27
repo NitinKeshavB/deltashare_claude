@@ -209,6 +209,7 @@ Set variables in **Configuration > Application settings**. The app auto-detects 
 | `make generate-openapi-uat` | Generate for UAT environment |
 | `make generate-openapi-prod` | Generate for production environment |
 | `make generate-openapi-all` | Generate for all environments |
+| `make generate-api-docs-html` | Generate standalone ReDoc HTML (docs/html/api-docs.html) |
 
 ## Testing
 

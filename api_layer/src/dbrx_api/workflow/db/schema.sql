@@ -381,6 +381,8 @@ CREATE INDEX IF NOT EXISTS idx_pipelines_databricks_pipeline_id
     ON deltashare.pipelines(databricks_pipeline_id) WHERE is_current = true AND is_deleted = false;
 CREATE INDEX IF NOT EXISTS idx_pipelines_databricks_job_id
     ON deltashare.pipelines(databricks_job_id) WHERE is_current = true AND is_deleted = false;
+CREATE INDEX IF NOT EXISTS idx_pipelines_target_table
+    ON deltashare.pipelines(target_table) WHERE is_current = true AND is_deleted = false;
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- APPEND-ONLY TABLES (Immutable event logs)

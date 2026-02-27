@@ -1,0 +1,1752 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Delta Share API - API Reference Documentation</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 20px;
+            line-height: 1.6;
+            color: #333;
+        }
+        h1 { color: #2563eb; border-bottom: 3px solid #2563eb; padding-bottom: 10px; }
+        h2 { color: #1e40af; border-bottom: 1px solid #e5e7eb; padding-bottom: 5px; margin-top: 30px; }
+        h3 { color: #1d4ed8; margin-top: 25px; }
+        h4 { color: #3730a3; margin-top: 20px; }
+        .toc { background: #f8fafc; padding: 20px; border-left: 4px solid #2563eb; margin: 20px 0; }
+        .toc ul { margin: 0; }
+        .endpoint-card { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 20px; margin: 20px 0; }
+        .method-get { background: #ecfdf5; border-left: 4px solid #10b981; }
+        .method-post { background: #fef3c7; border-left: 4px solid #f59e0b; }
+        .method-put { background: #ede9fe; border-left: 4px solid #8b5cf6; }
+        .method-patch { background: #e0f2fe; border-left: 4px solid #0ea5e9; }
+        .method-delete { background: #fee2e2; border-left: 4px solid #ef4444; }
+        .http-method { font-weight: bold; padding: 4px 8px; border-radius: 4px; color: white; font-size: 12px; }
+        .get { background: #10b981; }
+        .post { background: #f59e0b; }
+        .put { background: #8b5cf6; }
+        .patch { background: #0ea5e9; }
+        .delete { background: #ef4444; }
+        .info-box { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 6px; padding: 15px; margin: 15px 0; }
+        .warning-box { background: #fefce8; border: 1px solid #fde047; border-radius: 6px; padding: 15px; margin: 15px 0; }
+        .error-box { background: #fef2f2; border: 1px solid #fecaca; border-radius: 6px; padding: 15px; margin: 15px 0; }
+        table { width: 100%; border-collapse: collapse; margin: 20px 0; }
+        th, td { border: 1px solid #e5e7eb; padding: 12px; text-align: left; }
+        th { background: #f8fafc; font-weight: 600; }
+        tr:nth-child(even) { background: #f9fafb; }
+        code { background: #f1f5f9; padding: 2px 4px; border-radius: 3px; font-family: 'SF Mono', Monaco, monospace; font-size: 14px; }
+        pre { background: #1e293b; color: #e2e8f0; padding: 20px; border-radius: 8px; overflow-x: auto; margin: 15px 0; }
+        pre code { background: none; color: inherit; padding: 0; }
+        .auth-header { background: #f0f9ff; border: 1px solid #0ea5e9; border-radius: 6px; padding: 15px; margin: 15px 0; }
+        .rate-limit { background: #fef7cd; border: 1px solid #f59e0b; border-radius: 6px; padding: 15px; margin: 15px 0; }
+        .response-example { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 15px; margin: 10px 0; }
+        .status-code { padding: 2px 6px; border-radius: 3px; color: white; font-weight: bold; font-size: 12px; }
+        .status-200 { background: #10b981; }
+        .status-201 { background: #059669; }
+        .status-202 { background: #0d9488; }
+        .status-400 { background: #f59e0b; }
+        .status-401 { background: #ef4444; }
+        .status-403 { background: #dc2626; }
+        .status-404 { background: #6b7280; }
+        .status-409 { background: #d97706; }
+        .status-500 { background: #7c2d12; }
+    </style>
+</head>
+<body>
+    <h1>Delta Share API - API Reference Documentation</h1>
+
+    <div class="toc">
+        <h3>Table of Contents</h3>
+        <ul>
+            <li><a href="#overview">API Overview</a></li>
+            <li><a href="#authentication">Authentication</a></li>
+            <li><a href="#base-url">Base URL &amp; Versioning</a></li>
+            <li><a href="#health">Health Check Endpoints</a></li>
+            <li><a href="#shares">Share Management API</a></li>
+            <li><a href="#recipients">Recipient Management API</a></li>
+            <li><a href="#pipelines">Pipeline Management API</a></li>
+            <li><a href="#schedules">Schedule Management API</a></li>
+            <li><a href="#metrics">Metrics API</a></li>
+            <li><a href="#catalogs">Catalog Management API</a></li>
+            <li><a href="#workflow">Workflow API (Share Packs)</a></li>
+            <li><a href="#errors">Error Handling</a></li>
+            <li><a href="#rate-limits">Rate Limiting</a></li>
+            <li><a href="#sdk-usage">SDK Usage Examples</a></li>
+        </ul>
+    </div>
+
+    <h2 id="overview">API Overview</h2>
+
+    <p>The Delta Share API provides RESTful endpoints for managing data shares, recipients, DLT pipelines, schedules, metrics, catalogs, and share pack workflows in Databricks environments. The API follows OpenAPI 3.0 specification and supports both D2D (Databricks-to-Databricks) and D2O (Databricks-to-Open) sharing patterns.</p>
+
+    <div class="info-box">
+        <h4>Key Features</h4>
+        <ul>
+            <li><strong>RESTful Design:</strong> Standard HTTP methods and status codes</li>
+            <li><strong>JSON Payloads:</strong> All requests and responses use JSON format</li>
+            <li><strong>OpenAPI Documentation:</strong> Interactive docs at <code>/docs</code></li>
+            <li><strong>Multi-Workspace Support:</strong> Per-request workspace specification</li>
+            <li><strong>Pipeline Management:</strong> Create, configure, and manage DLT pipelines</li>
+            <li><strong>Schedule Management:</strong> Cron-based scheduling for pipeline runs</li>
+            <li><strong>Metrics &amp; Observability:</strong> Pipeline and job run metrics extraction</li>
+            <li><strong>Share Pack Workflows:</strong> Upload YAML/Excel configs for bulk provisioning</li>
+            <li><strong>Comprehensive Error Handling:</strong> Detailed error messages and codes</li>
+        </ul>
+    </div>
+
+    <h2 id="authentication">Authentication</h2>
+
+    <div class="auth-header">
+        <h3>Required Headers</h3>
+        <p>All API requests require the following headers:</p>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>Header</th>
+                    <th>Description</th>
+                    <th>Example</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><code>Ocp-Apim-Subscription-Key</code></td>
+                    <td>Azure API Management subscription key</td>
+                    <td><code>abc123def456...</code></td>
+                </tr>
+                <tr>
+                    <td><code>X-Workspace-URL</code></td>
+                    <td>Target Databricks workspace URL</td>
+                    <td><code>https://adb-123.azuredatabricks.net</code></td>
+                </tr>
+                <tr>
+                    <td><code>Content-Type</code></td>
+                    <td>Request content type</td>
+                    <td><code>application/json</code></td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+
+    <div class="warning-box">
+        <h4>Workspace URL Validation</h4>
+        <p>The <code>X-Workspace-URL</code> header is validated for:</p>
+        <ul>
+            <li>HTTPS protocol requirement</li>
+            <li>Valid Databricks domain patterns (Azure: *.azuredatabricks.net, AWS: *.cloud.databricks.com, GCP: *.gcp.databricks.com)</li>
+            <li>DNS resolution and reachability</li>
+        </ul>
+    </div>
+
+    <h2 id="base-url">Base URL &amp; Versioning</h2>
+
+    <table>
+        <thead>
+            <tr>
+                <th>Environment</th>
+                <th>Base URL</th>
+                <th>Documentation</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr>
+                <td><strong>Production</strong></td>
+                <td><code>https://your-apim.azure-api.net/api</code></td>
+                <td><code>/docs</code></td>
+            </tr>
+            <tr>
+                <td><strong>Development</strong></td>
+                <td><code>http://localhost:8000/api</code></td>
+                <td><code>/docs</code></td>
+            </tr>
+        </tbody>
+    </table>
+
+    <div class="info-box">
+        <p><strong>API Versioning:</strong> The API currently uses path-based versioning. All endpoints are prefixed with <code>/api</code>. Future versions will follow semantic versioning (v2, v3, etc.).</p>
+    </div>
+
+    <!-- =========================================================================== -->
+    <!-- HEALTH CHECK ENDPOINTS                                                       -->
+    <!-- =========================================================================== -->
+
+    <h2 id="health">Health Check Endpoints</h2>
+
+    <div class="endpoint-card method-get">
+        <h3><span class="http-method get">GET</span> Health Check</h3>
+        <p><strong>Endpoint:</strong> <code>/api/health</code></p>
+        <p><strong>Description:</strong> Returns system health status and configuration information</p>
+
+        <h4>Parameters</h4>
+        <table>
+            <thead>
+                <tr>
+                    <th>Parameter</th>
+                    <th>Type</th>
+                    <th>Required</th>
+                    <th>Description</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><code>detailed</code></td>
+                    <td>boolean</td>
+                    <td>No</td>
+                    <td>Include detailed system information</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h4>Response Example</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span></p>
+            <pre><code>{
+  "status": "healthy",
+  "timestamp": "2024-02-25T10:30:00Z",
+  "version": "1.0.0",
+  "environment": "azure-web-app",
+  "features": {
+    "workflow_enabled": true,
+    "blob_logging": true,
+    "postgresql_logging": true,
+    "datadog_logging": true
+  },
+  "dependencies": {
+    "databricks_sdk": "available",
+    "azure_storage": "available",
+    "postgresql": "connected",
+    "datadog": "available"
+  }
+}</code></pre>
+        </div>
+    </div>
+
+    <!-- =========================================================================== -->
+    <!-- SHARE MANAGEMENT API                                                         -->
+    <!-- =========================================================================== -->
+
+    <h2 id="shares">Share Management API</h2>
+
+    <div class="endpoint-card method-get">
+        <h3><span class="http-method get">GET</span> List All Shares</h3>
+        <p><strong>Endpoint:</strong> <code>/api/shares</code></p>
+        <p><strong>Description:</strong> List all Delta Sharing shares with optional prefix filtering and pagination</p>
+
+        <h4>Query Parameters</h4>
+        <table>
+            <thead>
+                <tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr>
+            </thead>
+            <tbody>
+                <tr><td><code>prefix</code></td><td>string</td><td>No</td><td>Filter shares by name prefix</td></tr>
+                <tr><td><code>page_size</code></td><td>integer</td><td>No</td><td>Maximum number of results to return</td></tr>
+            </tbody>
+        </table>
+
+        <h4>Response Example</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span></p>
+            <pre><code>{
+  "Message": "Fetched 5 shares!",
+  "Share": [
+    {
+      "name": "customer_data_share",
+      "comment": "Customer analytics data for external partners",
+      "created_at": 1708857600000,
+      "created_by": "system@company.com",
+      "updated_at": 1708857600000,
+      "updated_by": "system@company.com"
+    }
+  ]
+}</code></pre>
+        </div>
+        <div class="response-example">
+            <p><span class="status-code status-200">204 No Content</span> &mdash; No shares found for search criteria</p>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-get">
+        <h3><span class="http-method get">GET</span> Get Share Details</h3>
+        <p><strong>Endpoint:</strong> <code>/api/shares/{share_name}</code></p>
+        <p><strong>Description:</strong> Retrieve detailed information for a specific Delta Sharing share by name</p>
+
+        <h4>Path Parameters</h4>
+        <table>
+            <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+            <tbody>
+                <tr><td><code>share_name</code></td><td>string</td><td>Yes</td><td>Name of the share to retrieve</td></tr>
+            </tbody>
+        </table>
+
+        <h4>Response Example</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span></p>
+            <pre><code>{
+  "name": "customer_data_share",
+  "comment": "Customer analytics data for external partners",
+  "created_at": 1708857600000,
+  "created_by": "system@company.com",
+  "owner": "admin@company.com",
+  "objects": [
+    {
+      "name": "main.customer_analytics.transactions",
+      "data_object_type": "TABLE",
+      "added_at": 1708857600000,
+      "added_by": "data.engineer@company.com"
+    }
+  ]
+}</code></pre>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-post">
+        <h3><span class="http-method post">POST</span> Create Share</h3>
+        <p><strong>Endpoint:</strong> <code>/api/shares/{share_name}</code></p>
+        <p><strong>Description:</strong> Create a new Delta Sharing share. Share names must contain only alphanumeric characters, underscores, and hyphens.</p>
+
+        <h4>Path Parameters</h4>
+        <table>
+            <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+            <tbody>
+                <tr><td><code>share_name</code></td><td>string</td><td>Yes</td><td>Name for the new share (alphanumeric, underscores, hyphens only)</td></tr>
+            </tbody>
+        </table>
+
+        <h4>Query Parameters</h4>
+        <table>
+            <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+            <tbody>
+                <tr><td><code>description</code></td><td>string</td><td>Yes</td><td>Description for the share</td></tr>
+                <tr><td><code>storage_root</code></td><td>string</td><td>No</td><td>Optional storage root URL. Leave empty to use default storage.</td></tr>
+            </tbody>
+        </table>
+
+        <h4>Response Example</h4>
+        <div class="response-example">
+            <p><span class="status-code status-201">201 Created</span></p>
+            <pre><code>{
+  "name": "new_customer_share",
+  "comment": "Analytics data for Q1",
+  "created_at": 1708857600000,
+  "created_by": "system@company.com",
+  "owner": "admin@company.com"
+}</code></pre>
+        </div>
+        <div class="response-example">
+            <p><span class="status-code status-409">409 Conflict</span> &mdash; Share already exists</p>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-put">
+        <h3><span class="http-method put">PUT</span> Add Data Objects to Share</h3>
+        <p><strong>Endpoint:</strong> <code>/api/shares/{share_name}/dataobject/add</code></p>
+        <p><strong>Description:</strong> Add data objects (tables, views, schemas) to an existing Delta Sharing share</p>
+
+        <h4>Request Body</h4>
+        <pre><code>{
+  "tables": ["catalog.schema.table1", "catalog.schema.table2"],
+  "views": ["catalog.schema.view1"],
+  "schemas": ["catalog.schema"]
+}</code></pre>
+
+        <h4>Response</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span> &mdash; Returns the updated ShareInfo object</p>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-put">
+        <h3><span class="http-method put">PUT</span> Revoke Data Objects from Share</h3>
+        <p><strong>Endpoint:</strong> <code>/api/shares/{share_name}/dataobject/revoke</code></p>
+        <p><strong>Description:</strong> Remove data objects (tables, views, schemas) from a Delta Sharing share</p>
+
+        <h4>Request Body</h4>
+        <pre><code>{
+  "tables": ["catalog.schema.table1"],
+  "views": ["catalog.schema.view1"],
+  "schemas": ["catalog.schema"]
+}</code></pre>
+
+        <h4>Response</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span> &mdash; Returns the updated ShareInfo object</p>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-put">
+        <h3><span class="http-method put">PUT</span> Add Recipient to Share</h3>
+        <p><strong>Endpoint:</strong> <code>/api/shares/{share_name}/recipients/add</code></p>
+        <p><strong>Description:</strong> Grant SELECT permission to a recipient for a Delta Sharing share</p>
+
+        <h4>Query Parameters</h4>
+        <table>
+            <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+            <tbody>
+                <tr><td><code>recipient_name</code></td><td>string</td><td>Yes</td><td>Name of the recipient to grant access to</td></tr>
+            </tbody>
+        </table>
+
+        <h4>Response</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span> &mdash; Returns UpdateSharePermissionsResponse</p>
+        </div>
+        <div class="response-example">
+            <p><span class="status-code status-409">409 Conflict</span> &mdash; Recipient already has access to share</p>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-put">
+        <h3><span class="http-method put">PUT</span> Remove Recipient from Share</h3>
+        <p><strong>Endpoint:</strong> <code>/api/shares/{share_name}/recipients/remove</code></p>
+        <p><strong>Description:</strong> Revoke SELECT permission from a recipient for a Delta Sharing share</p>
+
+        <h4>Query Parameters</h4>
+        <table>
+            <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+            <tbody>
+                <tr><td><code>recipient_name</code></td><td>string</td><td>Yes</td><td>Name of the recipient to remove</td></tr>
+            </tbody>
+        </table>
+
+        <h4>Response</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span> &mdash; Returns UpdateSharePermissionsResponse</p>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-delete">
+        <h3><span class="http-method delete">DELETE</span> Delete Share</h3>
+        <p><strong>Endpoint:</strong> <code>/api/shares/{share_name}</code></p>
+        <p><strong>Description:</strong> Permanently delete a Delta Sharing share and all its associated permissions</p>
+
+        <div class="warning-box">
+            <p><strong>Destructive Operation:</strong> This action cannot be undone. All recipients will lose access to the share immediately.</p>
+        </div>
+
+        <h4>Response Example</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span></p>
+            <pre><code>{
+  "message": "Deleted Share successfully!"
+}</code></pre>
+        </div>
+    </div>
+
+    <!-- =========================================================================== -->
+    <!-- RECIPIENT MANAGEMENT API                                                     -->
+    <!-- =========================================================================== -->
+
+    <h2 id="recipients">Recipient Management API</h2>
+
+    <div class="endpoint-card method-get">
+        <h3><span class="http-method get">GET</span> List All Recipients</h3>
+        <p><strong>Endpoint:</strong> <code>/api/recipients</code></p>
+        <p><strong>Description:</strong> List all recipients with optional prefix filtering</p>
+
+        <h4>Query Parameters</h4>
+        <table>
+            <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+            <tbody>
+                <tr><td><code>prefix</code></td><td>string</td><td>No</td><td>Filter recipients by name prefix</td></tr>
+                <tr><td><code>page_size</code></td><td>integer</td><td>No</td><td>Maximum number of results to return</td></tr>
+            </tbody>
+        </table>
+
+        <h4>Response Example</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span></p>
+            <pre><code>{
+  "Message": "Fetched 5 recipients!",
+  "Recipient": [
+    {
+      "name": "partner_company",
+      "comment": "External partner for Q1 analytics",
+      "authentication_type": "TOKEN",
+      "created_at": 1708857600000,
+      "created_by": "admin@company.com"
+    },
+    {
+      "name": "internal_team",
+      "comment": "Internal analytics team",
+      "authentication_type": "DATABRICKS",
+      "created_at": 1708857600000,
+      "created_by": "admin@company.com"
+    }
+  ]
+}</code></pre>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-get">
+        <h3><span class="http-method get">GET</span> Get Recipient by Name</h3>
+        <p><strong>Endpoint:</strong> <code>/api/recipients/{recipient_name}</code></p>
+        <p><strong>Description:</strong> Get a specific recipient by name</p>
+
+        <h4>Response</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span> &mdash; Returns the RecipientInfo object</p>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-post">
+        <h3><span class="http-method post">POST</span> Create D2O Recipient</h3>
+        <p><strong>Endpoint:</strong> <code>/api/recipients/d2o/{recipient_name}</code></p>
+        <p><strong>Description:</strong> Create a Databricks-to-Open recipient for external partners without Databricks. Uses TOKEN authentication.</p>
+
+        <h4>Query Parameters</h4>
+        <table>
+            <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+            <tbody>
+                <tr><td><code>description</code></td><td>string</td><td>Yes</td><td>Description for the recipient</td></tr>
+                <tr><td><code>ip_access_list</code></td><td>string</td><td>No</td><td>Comma-delimited list of IPs or CIDR blocks (e.g., <code>192.168.1.1,10.0.0.0/24</code>)</td></tr>
+            </tbody>
+        </table>
+
+        <h4>Response Example</h4>
+        <div class="response-example">
+            <p><span class="status-code status-201">201 Created</span> &mdash; Returns RecipientInfo with activation URL and bearer token</p>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-post">
+        <h3><span class="http-method post">POST</span> Create D2D Recipient</h3>
+        <p><strong>Endpoint:</strong> <code>/api/recipients/d2d/{recipient_name}</code></p>
+        <p><strong>Description:</strong> Create a Databricks-to-Databricks recipient. Uses DATABRICKS authentication.</p>
+
+        <h4>Query Parameters</h4>
+        <table>
+            <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+            <tbody>
+                <tr><td><code>description</code></td><td>string</td><td>Yes</td><td>Description for the recipient</td></tr>
+                <tr><td><code>recipient_identifier</code></td><td>string</td><td>Yes</td><td>Global metastore ID (format: <code>cloud:region:uuid</code>)</td></tr>
+                <tr><td><code>sharing_code</code></td><td>string</td><td>No</td><td>Optional sharing code for the recipient</td></tr>
+            </tbody>
+        </table>
+
+        <h4>Response Example</h4>
+        <div class="response-example">
+            <p><span class="status-code status-201">201 Created</span> &mdash; Returns RecipientInfo</p>
+            <pre><code>{
+  "name": "internal_subsidiary",
+  "comment": "Internal subsidiary access",
+  "authentication_type": "DATABRICKS",
+  "data_recipient_global_metastore_id": "azure:eastus:12345678-1234-1234-1234-123456789012",
+  "created_at": 1708857600000,
+  "owner": "admin@company.com"
+}</code></pre>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-put">
+        <h3><span class="http-method put">PUT</span> Rotate Recipient Token</h3>
+        <p><strong>Endpoint:</strong> <code>/api/recipients/{recipient_name}/tokens/rotate</code></p>
+        <p><strong>Description:</strong> Rotate the bearer token for a D2O (TOKEN) recipient</p>
+
+        <h4>Query Parameters</h4>
+        <table>
+            <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+            <tbody>
+                <tr><td><code>expire_in_seconds</code></td><td>integer</td><td>No</td><td>Token expiry time in seconds (default: 0 = no expiry)</td></tr>
+            </tbody>
+        </table>
+
+        <h4>Response</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span> &mdash; Returns updated RecipientInfo with new token</p>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-put">
+        <h3><span class="http-method put">PUT</span> Add IP Addresses to Recipient</h3>
+        <p><strong>Endpoint:</strong> <code>/api/recipients/{recipient_name}/ipaddress/add</code></p>
+        <p><strong>Description:</strong> Add IP addresses to the access list for a D2O recipient</p>
+
+        <div class="info-box">
+            <p><strong>Note:</strong> IP access lists are only supported for D2O (TOKEN) recipients. D2D recipients will receive a 400 error.</p>
+        </div>
+
+        <h4>Query Parameters</h4>
+        <table>
+            <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+            <tbody>
+                <tr><td><code>ip_access_list</code></td><td>string</td><td>Yes</td><td>Comma-delimited list of IPs or CIDR blocks (e.g., <code>192.168.1.1,10.0.0.0/24</code>)</td></tr>
+            </tbody>
+        </table>
+
+        <h4>Response</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span> &mdash; Returns updated RecipientInfo</p>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-put">
+        <h3><span class="http-method put">PUT</span> Revoke IP Addresses from Recipient</h3>
+        <p><strong>Endpoint:</strong> <code>/api/recipients/{recipient_name}/ipaddress/revoke</code></p>
+        <p><strong>Description:</strong> Remove IP addresses from the access list for a D2O recipient</p>
+
+        <h4>Query Parameters</h4>
+        <table>
+            <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+            <tbody>
+                <tr><td><code>ip_access_list</code></td><td>string</td><td>Yes</td><td>Comma-delimited list of IPs or CIDR blocks to remove</td></tr>
+            </tbody>
+        </table>
+
+        <h4>Response</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span> &mdash; Returns updated RecipientInfo</p>
+        </div>
+        <div class="response-example">
+            <p><span class="status-code status-404">404 Not Found</span> &mdash; Specified IPs not present in recipient's current access list</p>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-put">
+        <h3><span class="http-method put">PUT</span> Update Recipient Description</h3>
+        <p><strong>Endpoint:</strong> <code>/api/recipients/{recipient_name}/description/update</code></p>
+        <p><strong>Description:</strong> Update the description/comment for a recipient</p>
+
+        <h4>Query Parameters</h4>
+        <table>
+            <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+            <tbody>
+                <tr><td><code>description</code></td><td>string</td><td>Yes</td><td>New description (cannot be empty or whitespace only)</td></tr>
+            </tbody>
+        </table>
+
+        <h4>Response</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span> &mdash; Returns updated RecipientInfo</p>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-put">
+        <h3><span class="http-method put">PUT</span> Update Recipient Expiration Time</h3>
+        <p><strong>Endpoint:</strong> <code>/api/recipients/{recipient_name}/expiration_time/update</code></p>
+        <p><strong>Description:</strong> Set token expiration time for a D2O recipient (in days)</p>
+
+        <h4>Query Parameters</h4>
+        <table>
+            <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+            <tbody>
+                <tr><td><code>expiration_time_in_days</code></td><td>integer</td><td>Yes</td><td>Number of days until expiration (must be &gt; 0). D2D recipients not supported.</td></tr>
+            </tbody>
+        </table>
+
+        <h4>Response</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span> &mdash; Returns updated RecipientInfo</p>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-delete">
+        <h3><span class="http-method delete">DELETE</span> Delete Recipient</h3>
+        <p><strong>Endpoint:</strong> <code>/api/recipients/{recipient_name}</code></p>
+        <p><strong>Description:</strong> Delete a recipient from Databricks. Also soft-deletes in the workflow data model for audit trail.</p>
+
+        <h4>Response Example</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span></p>
+            <pre><code>{
+  "message": "Deleted Recipient successfully!"
+}</code></pre>
+        </div>
+    </div>
+
+    <!-- =========================================================================== -->
+    <!-- PIPELINE MANAGEMENT API                                                      -->
+    <!-- =========================================================================== -->
+
+    <h2 id="pipelines">Pipeline Management API</h2>
+
+    <p>Manage Databricks Delta Live Tables (DLT) pipelines. Pipelines process data from source tables to target tables using configurable SCD (Slowly Changing Dimension) logic.</p>
+
+    <div class="endpoint-card method-get">
+        <h3><span class="http-method get">GET</span> List All Pipelines</h3>
+        <p><strong>Endpoint:</strong> <code>/api/pipelines</code></p>
+        <p><strong>Description:</strong> List all pipelines or filter with a search string</p>
+
+        <h4>Query Parameters</h4>
+        <table>
+            <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+            <tbody>
+                <tr><td><code>page_size</code></td><td>integer</td><td>No</td><td>Maximum number of results to return</td></tr>
+                <tr><td><code>search_string</code></td><td>string</td><td>No</td><td>Filter pipelines by name search criteria</td></tr>
+            </tbody>
+        </table>
+
+        <h4>Response Example</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span></p>
+            <pre><code>{
+  "Message": "Fetched 5 pipelines!",
+  "Pipeline": [
+    {
+      "pipeline_id": "abc123-def456",
+      "name": "customer-data-pipeline",
+      "state": "IDLE",
+      "cluster_id": "cluster-123",
+      "creator_user_name": "admin@company.com"
+    }
+  ]
+}</code></pre>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-get">
+        <h3><span class="http-method get">GET</span> Get Pipeline by Name</h3>
+        <p><strong>Endpoint:</strong> <code>/api/pipelines/{pipeline_name}</code></p>
+        <p><strong>Description:</strong> Get a specific pipeline by name</p>
+
+        <h4>Path Parameters</h4>
+        <table>
+            <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+            <tbody>
+                <tr><td><code>pipeline_name</code></td><td>string</td><td>Yes</td><td>Name of the pipeline (no leading/trailing spaces)</td></tr>
+            </tbody>
+        </table>
+
+        <h4>Response</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span> &mdash; Returns GetPipelineResponse from Databricks SDK</p>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-post">
+        <h3><span class="http-method post">POST</span> Create Pipeline</h3>
+        <p><strong>Endpoint:</strong> <code>/api/pipelines/{pipeline_name}</code></p>
+        <p><strong>Description:</strong> Create a new DLT pipeline with validated configuration</p>
+
+        <h4>Request Body</h4>
+        <pre><code>{
+  "target_catalog_name": "my_catalog",
+  "target_schema_name": "my_schema",
+  "configuration": {
+    "pipelines.source_table": "source_catalog.source_schema.source_table",
+    "pipelines.target_table": "target_table_name",
+    "pipelines.keys": "id,timestamp",
+    "pipelines.scd_type": "2"
+  },
+  "notifications_list": ["alerts@company.com"],
+  "tags": {"team": "data-engineering", "env": "production"},
+  "serverless": true
+}</code></pre>
+
+        <h4>Configuration Fields</h4>
+        <table>
+            <thead><tr><th>Field</th><th>Required</th><th>Description</th></tr></thead>
+            <tbody>
+                <tr><td><code>pipelines.source_table</code></td><td>Yes</td><td>Fully qualified source table (catalog.schema.table)</td></tr>
+                <tr><td><code>pipelines.target_table</code></td><td>Yes</td><td>Target table name</td></tr>
+                <tr><td><code>pipelines.keys</code></td><td>Yes</td><td>Primary key column(s), comma-separated</td></tr>
+                <tr><td><code>pipelines.scd_type</code></td><td>Yes</td><td>SCD type: <code>1</code> or <code>2</code></td></tr>
+            </tbody>
+        </table>
+
+        <h4>Response</h4>
+        <div class="response-example">
+            <p><span class="status-code status-201">201 Created</span> &mdash; Returns CreatePipelineResponse with pipeline_id</p>
+        </div>
+        <div class="response-example">
+            <p><span class="status-code status-409">409 Conflict</span> &mdash; Pipeline already exists</p>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-delete">
+        <h3><span class="http-method delete">DELETE</span> Delete Pipeline</h3>
+        <p><strong>Endpoint:</strong> <code>/api/pipelines/{pipeline_name}</code></p>
+        <p><strong>Description:</strong> Delete a DLT pipeline by name. Also soft-deletes in the workflow data model.</p>
+
+        <h4>Response Example</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span></p>
+            <pre><code>{
+  "message": "Pipeline 'customer-data-pipeline' deleted successfully"
+}</code></pre>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-put">
+        <h3><span class="http-method put">PUT</span> Update Pipeline Configuration</h3>
+        <p><strong>Endpoint:</strong> <code>/api/pipelines/{pipeline_name}/configuration</code></p>
+        <p><strong>Description:</strong> Partial update of pipeline configuration. Only <code>pipelines.keys</code> and <code>pipelines.target_table</code> are updatable. Source table and SCD type are immutable after creation.</p>
+
+        <h4>Request Body</h4>
+        <pre><code>{
+  "pipelines.keys": "new_key_column,secondary_key",
+  "pipelines.target_table": "updated_table_name"
+}</code></pre>
+
+        <div class="info-box">
+            <p><strong>Key Validation:</strong> When updating <code>pipelines.keys</code>, the API validates that all specified key columns exist in the source table (case-insensitive). Invalid keys will cause the update to fail.</p>
+        </div>
+
+        <h4>Response</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span></p>
+            <pre><code>{
+  "message": "Pipeline configuration updated successfully",
+  "pipeline_name": "my-pipeline",
+  "pipeline_id": "abc123",
+  "updated_fields": ["pipelines.keys", "pipelines.target_table"]
+}</code></pre>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-put">
+        <h3><span class="http-method put">PUT</span> Update Pipeline Libraries</h3>
+        <p><strong>Endpoint:</strong> <code>/api/pipelines/{pipeline_name}/libraries</code></p>
+        <p><strong>Description:</strong> Update the notebook libraries associated with a pipeline</p>
+
+        <h4>Request Body</h4>
+        <pre><code>{
+  "notebook_path": "/Repos/team/project/notebooks/etl_pipeline"
+}</code></pre>
+
+        <h4>Response</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span> &mdash; Pipeline libraries updated</p>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-put">
+        <h3><span class="http-method put">PUT</span> Add Pipeline Notifications</h3>
+        <p><strong>Endpoint:</strong> <code>/api/pipelines/{pipeline_name}/notifications/add</code></p>
+        <p><strong>Description:</strong> Add email notification recipients to a pipeline</p>
+
+        <h4>Request Body</h4>
+        <pre><code>{
+  "email_recipients": ["alerts@company.com", "team@company.com"]
+}</code></pre>
+
+        <h4>Response</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span> &mdash; Notifications added</p>
+        </div>
+        <div class="response-example">
+            <p><span class="status-code status-409">409 Conflict</span> &mdash; Email already exists in notifications</p>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-put">
+        <h3><span class="http-method put">PUT</span> Remove Pipeline Notifications</h3>
+        <p><strong>Endpoint:</strong> <code>/api/pipelines/{pipeline_name}/notifications/remove</code></p>
+        <p><strong>Description:</strong> Remove email notification recipients from a pipeline</p>
+
+        <h4>Request Body</h4>
+        <pre><code>{
+  "email_recipients": ["alerts@company.com"]
+}</code></pre>
+
+        <h4>Response</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span> &mdash; Notifications removed</p>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-put">
+        <h3><span class="http-method put">PUT</span> Update Pipeline Continuous Mode</h3>
+        <p><strong>Endpoint:</strong> <code>/api/pipelines/{pipeline_name}/continuous</code></p>
+        <p><strong>Description:</strong> Enable or disable continuous mode for a pipeline</p>
+
+        <h4>Request Body</h4>
+        <pre><code>{
+  "continuous": true
+}</code></pre>
+
+        <h4>Response</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span> &mdash; Continuous mode updated</p>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-post">
+        <h3><span class="http-method post">POST</span> Trigger Pipeline Full Refresh</h3>
+        <p><strong>Endpoint:</strong> <code>/api/pipelines/{pipeline_name}/full-refresh</code></p>
+        <p><strong>Description:</strong> Trigger a full refresh of the pipeline. This will reprocess all data from source.</p>
+
+        <div class="warning-box">
+            <p><strong>Important:</strong> A full refresh reprocesses all source data. This can be time-consuming and resource-intensive for large datasets.</p>
+        </div>
+
+        <h4>Response</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span></p>
+            <pre><code>{
+  "message": "Full refresh triggered successfully",
+  "pipeline_name": "my-pipeline",
+  "pipeline_id": "abc123"
+}</code></pre>
+        </div>
+    </div>
+
+    <!-- =========================================================================== -->
+    <!-- SCHEDULE MANAGEMENT API                                                      -->
+    <!-- =========================================================================== -->
+
+    <h2 id="schedules">Schedule Management API</h2>
+
+    <p>Manage cron-based schedules for DLT pipeline runs. Schedules use Quartz cron expressions (6&ndash;7 fields: seconds minutes hours day-of-month month day-of-week [year]).</p>
+
+    <div class="info-box">
+        <h4>Quartz Cron Format</h4>
+        <p>Schedules use 6-field Quartz cron expressions: <code>seconds minutes hours day-of-month month day-of-week</code></p>
+        <ul>
+            <li><code>0 0 12 * * ?</code> &mdash; Daily at noon</li>
+            <li><code>0 30 9 ? * MON-FRI</code> &mdash; Weekdays at 9:30 AM</li>
+            <li><code>0 0 */2 * * ?</code> &mdash; Every 2 hours</li>
+        </ul>
+    </div>
+
+    <div class="endpoint-card method-get">
+        <h3><span class="http-method get">GET</span> List All Schedules</h3>
+        <p><strong>Endpoint:</strong> <code>/api/schedules</code></p>
+        <p><strong>Description:</strong> List all schedules across all pipelines. Auto-paginates internally.</p>
+
+        <h4>Query Parameters</h4>
+        <table>
+            <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+            <tbody>
+                <tr><td><code>page_size</code></td><td>integer</td><td>No</td><td>Results per internal API call (default: 100, max: 100)</td></tr>
+                <tr><td><code>pipeline_name_search_string</code></td><td>string</td><td>No</td><td>Filter to schedules for pipelines matching this name</td></tr>
+            </tbody>
+        </table>
+
+        <h4>Response Example</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span></p>
+            <pre><code>{
+  "total": 2,
+  "schedules": [
+    {
+      "job_id": "123",
+      "job_name": "daily-etl",
+      "cron_schedule": {
+        "cron_expression": "0 0 12 * * ?",
+        "timezone": "UTC"
+      }
+    },
+    {
+      "job_id": "456",
+      "job_name": "hourly-sync",
+      "cron_schedule": {
+        "cron_expression": "0 0 */1 * * ?",
+        "timezone": "America/New_York"
+      }
+    }
+  ]
+}</code></pre>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-get">
+        <h3><span class="http-method get">GET</span> List Schedules for Pipeline</h3>
+        <p><strong>Endpoint:</strong> <code>/api/schedules/pipeline/{pipeline_name}</code></p>
+        <p><strong>Description:</strong> List all schedules for a specific pipeline</p>
+
+        <h4>Response Example</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span></p>
+            <pre><code>{
+  "pipeline_name": "customer-data-pipeline",
+  "pipeline_id": "abc123",
+  "total": 1,
+  "schedules": [...]
+}</code></pre>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-post">
+        <h3><span class="http-method post">POST</span> Create Schedule for Pipeline</h3>
+        <p><strong>Endpoint:</strong> <code>/api/pipelines/{pipeline_name}/schedules</code></p>
+        <p><strong>Description:</strong> Create a scheduled job for a pipeline</p>
+
+        <h4>Request Body</h4>
+        <pre><code>{
+  "job_name": "daily-customer-etl",
+  "cron_expression": "0 0 12 * * ?",
+  "time_zone": "UTC",
+  "paused": false,
+  "email_notifications": ["alerts@company.com"],
+  "tags": {"team": "data-engineering"}
+}</code></pre>
+
+        <h4>Request Body Fields</h4>
+        <table>
+            <thead><tr><th>Field</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+            <tbody>
+                <tr><td><code>job_name</code></td><td>string</td><td>Yes</td><td>Name for the scheduled job (alphanumeric, hyphens, underscores, spaces, dots; max 256 chars)</td></tr>
+                <tr><td><code>cron_expression</code></td><td>string</td><td>Yes</td><td>Quartz cron expression (6 fields)</td></tr>
+                <tr><td><code>time_zone</code></td><td>string</td><td>No</td><td>Timezone for the schedule (default: UTC)</td></tr>
+                <tr><td><code>paused</code></td><td>boolean</td><td>No</td><td>Start schedule in paused state (default: false)</td></tr>
+                <tr><td><code>email_notifications</code></td><td>string[]</td><td>No</td><td>Email addresses for notifications</td></tr>
+                <tr><td><code>tags</code></td><td>object</td><td>No</td><td>Key-value tags for the job</td></tr>
+            </tbody>
+        </table>
+
+        <h4>Response Example</h4>
+        <div class="response-example">
+            <p><span class="status-code status-201">201 Created</span></p>
+            <pre><code>{
+  "message": "Schedule created successfully",
+  "pipeline_name": "customer-data-pipeline",
+  "pipeline_id": "abc123",
+  "job_name": "daily-customer-etl",
+  "cron_expression": "0 0 12 * * ?",
+  "time_zone": "UTC",
+  "paused": false
+}</code></pre>
+        </div>
+        <div class="response-example">
+            <p><span class="status-code status-409">409 Conflict</span> &mdash; Schedule with same cron expression already exists for this pipeline</p>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-patch">
+        <h3><span class="http-method patch">PATCH</span> Update Schedule Cron Expression</h3>
+        <p><strong>Endpoint:</strong> <code>/api/pipelines/{pipeline_name}/schedules/{job_name}/cron</code></p>
+        <p><strong>Description:</strong> Update the cron expression for an existing scheduled job</p>
+
+        <h4>Query Parameters</h4>
+        <table>
+            <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+            <tbody>
+                <tr><td><code>cron_expression</code></td><td>string</td><td>Yes</td><td>New Quartz cron expression</td></tr>
+            </tbody>
+        </table>
+
+        <h4>Response Example</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span></p>
+            <pre><code>{
+  "message": "Cron expression updated successfully",
+  "pipeline_name": "customer-data-pipeline",
+  "job_name": "daily-customer-etl",
+  "job_id": 12345,
+  "cron_expression": "0 30 9 ? * MON-FRI"
+}</code></pre>
+        </div>
+        <div class="response-example">
+            <p><span class="status-code status-409">409 Conflict</span> &mdash; Schedule already has this cron expression</p>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-patch">
+        <h3><span class="http-method patch">PATCH</span> Update Schedule Timezone</h3>
+        <p><strong>Endpoint:</strong> <code>/api/pipelines/{pipeline_name}/schedules/{job_name}/timezone</code></p>
+        <p><strong>Description:</strong> Update the timezone for an existing scheduled job</p>
+
+        <h4>Query Parameters</h4>
+        <table>
+            <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+            <tbody>
+                <tr><td><code>time_zone</code></td><td>string</td><td>No</td><td>New timezone (default: UTC). E.g., <code>America/New_York</code>, <code>Europe/London</code></td></tr>
+            </tbody>
+        </table>
+
+        <h4>Response Example</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span></p>
+            <pre><code>{
+  "message": "Timezone updated successfully",
+  "pipeline_name": "customer-data-pipeline",
+  "job_name": "daily-customer-etl",
+  "job_id": 12345,
+  "time_zone": "America/New_York"
+}</code></pre>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-delete">
+        <h3><span class="http-method delete">DELETE</span> Delete Schedule by Job Name</h3>
+        <p><strong>Endpoint:</strong> <code>/api/pipelines/{pipeline_name}/schedules/{job_name}</code></p>
+        <p><strong>Description:</strong> Delete a specific schedule for a pipeline by job name</p>
+
+        <h4>Response Example</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span></p>
+            <pre><code>{
+  "message": "Schedule 'daily-customer-etl' deleted successfully",
+  "pipeline_name": "customer-data-pipeline",
+  "pipeline_id": "abc123",
+  "job_name": "daily-customer-etl"
+}</code></pre>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-delete">
+        <h3><span class="http-method delete">DELETE</span> Delete All Schedules for Pipeline</h3>
+        <p><strong>Endpoint:</strong> <code>/api/pipelines/{pipeline_name}/schedules</code></p>
+        <p><strong>Description:</strong> Delete all schedules associated with a pipeline</p>
+
+        <h4>Response Example</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span></p>
+            <pre><code>{
+  "message": "Deleted 3 schedule(s)",
+  "pipeline_name": "customer-data-pipeline",
+  "pipeline_id": "abc123"
+}</code></pre>
+        </div>
+    </div>
+
+    <!-- =========================================================================== -->
+    <!-- METRICS API                                                                  -->
+    <!-- =========================================================================== -->
+
+    <h2 id="metrics">Metrics API</h2>
+
+    <p>Extract run metrics for DLT pipelines and their associated scheduled jobs. Useful for monitoring, alerting, and reporting on pipeline health.</p>
+
+    <div class="endpoint-card method-get">
+        <h3><span class="http-method get">GET</span> Get Pipeline Run Metrics</h3>
+        <p><strong>Endpoint:</strong> <code>/api/pipelines/{pipeline_name}/metrics</code></p>
+        <p><strong>Description:</strong> Extract pipeline update run metrics including status, timing, and error details</p>
+
+        <h4>Query Parameters</h4>
+        <table>
+            <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+            <tbody>
+                <tr><td><code>start_timestamp</code></td><td>string (ISO 8601)</td><td>No</td><td>Filter to runs from this timestamp onwards. If omitted, returns all runs. E.g., <code>2024-01-23T10:30:00Z</code></td></tr>
+            </tbody>
+        </table>
+
+        <h4>Response Example</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span></p>
+            <pre><code>{
+  "pipeline_name": "customer-data-pipeline",
+  "pipeline_id": "abc123",
+  "total_runs": 5,
+  "runs": [
+    {
+      "pipeline_id": "abc123",
+      "pipeline_name": "customer-data-pipeline",
+      "update_id": "12345",
+      "run_status": "COMPLETED",
+      "start_time": "2024-01-23T10:30:00Z",
+      "end_time": "2024-01-23T10:45:00Z",
+      "duration_seconds": 900
+    }
+  ]
+}</code></pre>
+        </div>
+        <div class="response-example">
+            <p><span class="status-code status-404">404 Not Found</span> &mdash; Pipeline not found or no runs found</p>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-get">
+        <h3><span class="http-method get">GET</span> Get Job Run Metrics</h3>
+        <p><strong>Endpoint:</strong> <code>/api/pipelines/{pipeline_name}/job-runs/metrics</code></p>
+        <p><strong>Description:</strong> Extract metrics for all scheduled job runs that trigger the specified pipeline, including job info, run details, timing, schedule, and error messages</p>
+
+        <h4>Query Parameters</h4>
+        <table>
+            <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+            <tbody>
+                <tr><td><code>start_timestamp</code></td><td>string (ISO 8601)</td><td>No</td><td>Filter to runs from this timestamp onwards. If omitted, returns all runs.</td></tr>
+            </tbody>
+        </table>
+
+        <h4>Response Example</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span></p>
+            <pre><code>{
+  "pipeline_name": "customer-data-pipeline",
+  "pipeline_id": "abc123",
+  "total_runs": 3,
+  "runs": [
+    {
+      "job_name": "daily-customer-etl",
+      "pipeline_name": "customer-data-pipeline",
+      "pipeline_id": "abc123",
+      "job_id": 12345,
+      "run_id": 67890,
+      "run_by": "SCHEDULED",
+      "start_time": "2024-01-23T10:30:00Z",
+      "end_time": "2024-01-23T10:45:00Z",
+      "duration_seconds": 900,
+      "job_schedule": "Cron: 0 0 12 * * ?",
+      "run_status": "TERMINATED",
+      "result_state": "SUCCESS",
+      "error_message": null
+    },
+    {
+      "job_name": "daily-customer-etl",
+      "pipeline_name": "customer-data-pipeline",
+      "pipeline_id": "abc123",
+      "job_id": 12345,
+      "run_id": 67891,
+      "run_by": "USER:user@example.com",
+      "start_time": "2024-01-23T11:30:00Z",
+      "end_time": "2024-01-23T11:35:00Z",
+      "duration_seconds": 300,
+      "job_schedule": "Cron: 0 0 12 * * ?",
+      "run_status": "TERMINATED",
+      "result_state": "FAILED",
+      "error_message": "Run failed: Pipeline update failed with error..."
+    }
+  ]
+}</code></pre>
+        </div>
+    </div>
+
+    <!-- =========================================================================== -->
+    <!-- CATALOG MANAGEMENT API                                                       -->
+    <!-- =========================================================================== -->
+
+    <h2 id="catalogs">Catalog Management API</h2>
+
+    <p>Manage Unity Catalogs in Databricks. Catalogs should be created before pipelines that reference them.</p>
+
+    <div class="endpoint-card method-get">
+        <h3><span class="http-method get">GET</span> List All Catalogs</h3>
+        <p><strong>Endpoint:</strong> <code>/api/catalogs</code></p>
+        <p><strong>Description:</strong> List all Unity Catalogs accessible to the service principal</p>
+
+        <h4>Response Example</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span></p>
+            <pre><code>{
+  "catalogs": [
+    {"name": "catalog1", "owner": "service_principal_id"},
+    {"name": "catalog2", "owner": "admin@company.com"}
+  ],
+  "count": 2
+}</code></pre>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-get">
+        <h3><span class="http-method get">GET</span> Get Catalog Details</h3>
+        <p><strong>Endpoint:</strong> <code>/api/catalogs/{catalog_name}</code></p>
+        <p><strong>Description:</strong> Check if a catalog exists and return its information</p>
+
+        <h4>Response Example</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span></p>
+            <pre><code>{
+  "catalog_name": "my_catalog",
+  "exists": true,
+  "owner": "service_principal_id"
+}</code></pre>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-post">
+        <h3><span class="http-method post">POST</span> Create Catalog</h3>
+        <p><strong>Endpoint:</strong> <code>/api/catalogs/{catalog_name}</code></p>
+        <p><strong>Description:</strong> Create a new Unity Catalog and grant ALL PRIVILEGES to the service principal</p>
+
+        <h4>Request Body (Optional)</h4>
+        <pre><code>{
+  "comment": "Custom catalog description",
+  "external_location": "abfss://container@storage.dfs.core.windows.net/path"
+}</code></pre>
+
+        <div class="info-box">
+            <p><strong>Prerequisites:</strong></p>
+            <ul>
+                <li>SQL Warehouse must be available in the workspace</li>
+                <li>Service principal must have CREATE CATALOG privilege</li>
+                <li>Unity Catalog must be enabled with default storage configured</li>
+            </ul>
+        </div>
+
+        <h4>Response Example</h4>
+        <div class="response-example">
+            <p><span class="status-code status-201">201 Created</span></p>
+            <pre><code>{
+  "message": "Catalog 'my_catalog' created successfully and privileges granted to service principal",
+  "catalog_name": "my_catalog",
+  "created": true
+}</code></pre>
+        </div>
+        <div class="response-example">
+            <p><span class="status-code status-409">409 Conflict</span> &mdash; Catalog already exists</p>
+        </div>
+    </div>
+
+    <!-- =========================================================================== -->
+    <!-- WORKFLOW API (SHARE PACKS)                                                   -->
+    <!-- =========================================================================== -->
+
+    <h2 id="workflow">Workflow API (Share Packs)</h2>
+
+    <p>Upload and manage share pack configurations for bulk provisioning of shares, recipients, and pipelines. Share packs are YAML or Excel files that define the desired state and are processed asynchronously.</p>
+
+    <div class="info-box">
+        <h4>Share Pack Strategies</h4>
+        <ul>
+            <li><strong>NEW</strong> &mdash; Create new shares, recipients, and pipelines</li>
+            <li><strong>UPDATE</strong> &mdash; Update existing resources</li>
+            <li><strong>DELETE</strong> &mdash; Delete specified resources</li>
+        </ul>
+        <p>The API auto-detects the optimal strategy based on existing resources (except for DELETE, which is always explicit).</p>
+    </div>
+
+    <div class="endpoint-card method-post">
+        <h3><span class="http-method post">POST</span> Upload and Validate Share Pack</h3>
+        <p><strong>Endpoint:</strong> <code>/api/workflow/sharepack/upload_and_validate</code></p>
+        <p><strong>Description:</strong> Upload a YAML or Excel share pack configuration file. The file is parsed, validated, and queued for asynchronous provisioning via Azure Storage Queue.</p>
+
+        <h4>Request</h4>
+        <p><strong>Content-Type:</strong> <code>multipart/form-data</code></p>
+        <table>
+            <thead><tr><th>Field</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+            <tbody>
+                <tr><td><code>file</code></td><td>file</td><td>Yes</td><td>YAML (<code>.yaml</code>, <code>.yml</code>) or Excel (<code>.xlsx</code>) share pack config</td></tr>
+            </tbody>
+        </table>
+
+        <h4>Response Example</h4>
+        <div class="response-example">
+            <p><span class="status-code status-202">202 Accepted</span></p>
+            <pre><code>{
+  "Message": "Share pack uploaded successfully and queued for provisioning",
+  "SharePackId": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+  "SharePackName": "SharePack_admin_Finance_Q1Report",
+  "Status": "IN_PROGRESS",
+  "ValidationErrors": [],
+  "ValidationWarnings": []
+}</code></pre>
+        </div>
+        <div class="response-example">
+            <p><span class="status-code status-400">400 Bad Request</span> &mdash; Invalid file format or validation error</p>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-get">
+        <h3><span class="http-method get">GET</span> Get Share Pack Status</h3>
+        <p><strong>Endpoint:</strong> <code>/api/workflow/sharepack/{share_pack_id}</code></p>
+        <p><strong>Description:</strong> Get the current provisioning status of a share pack</p>
+
+        <h4>Path Parameters</h4>
+        <table>
+            <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+            <tbody>
+                <tr><td><code>share_pack_id</code></td><td>string (UUID)</td><td>Yes</td><td>Share pack identifier returned from the upload endpoint</td></tr>
+            </tbody>
+        </table>
+
+        <h4>Response Example</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span></p>
+            <pre><code>{
+  "SharePackId": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+  "SharePackName": "SharePack_admin_Finance_Q1Report",
+  "Status": "COMPLETED",
+  "Strategy": "NEW",
+  "ProvisioningStatus": "All resources provisioned successfully",
+  "ErrorMessage": "",
+  "RequestedBy": "admin@company.com",
+  "CreatedAt": "2024-02-25T10:30:00Z",
+  "LastUpdated": "2024-02-25T10:35:00Z"
+}</code></pre>
+        </div>
+        <div class="response-example">
+            <p><span class="status-code status-404">404 Not Found</span> &mdash; Share pack not found</p>
+        </div>
+    </div>
+
+    <div class="endpoint-card method-get">
+        <h3><span class="http-method get">GET</span> Workflow Health Check</h3>
+        <p><strong>Endpoint:</strong> <code>/api/workflow/health</code></p>
+        <p><strong>Description:</strong> Check workflow system health including database, queue, and schema status</p>
+
+        <h4>Response Example</h4>
+        <div class="response-example">
+            <p><span class="status-code status-200">200 OK</span></p>
+            <pre><code>{
+  "Message": "Workflow system healthy",
+  "DatabaseConnected": true,
+  "QueueConnected": true,
+  "TablesCount": 12,
+  "QueueMessageCount": 3
+}</code></pre>
+        </div>
+        <div class="response-example">
+            <p><span class="status-code status-500">503 Service Unavailable</span> &mdash; Database or queue connection failed</p>
+        </div>
+    </div>
+
+    <!-- =========================================================================== -->
+    <!-- ERROR HANDLING                                                               -->
+    <!-- =========================================================================== -->
+
+    <h2 id="errors">Error Handling</h2>
+
+    <div class="error-box">
+        <h3>Standard Error Response Format</h3>
+        <pre><code>{
+  "detail": "Descriptive error message"
+}</code></pre>
+    </div>
+
+    <h3>HTTP Status Codes</h3>
+    <table>
+        <thead>
+            <tr>
+                <th>Status Code</th>
+                <th>Error Type</th>
+                <th>Description</th>
+                <th>Common Causes</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr>
+                <td><span class="status-code status-400">400</span></td>
+                <td>Bad Request</td>
+                <td>Invalid request parameters or payload</td>
+                <td>Missing required fields, invalid data formats, invalid names</td>
+            </tr>
+            <tr>
+                <td><span class="status-code status-401">401</span></td>
+                <td>Unauthorized</td>
+                <td>Authentication failed</td>
+                <td>Invalid subscription key, expired Databricks tokens</td>
+            </tr>
+            <tr>
+                <td><span class="status-code status-403">403</span></td>
+                <td>Forbidden</td>
+                <td>Permission denied</td>
+                <td>User is not owner of resource, insufficient privileges</td>
+            </tr>
+            <tr>
+                <td><span class="status-code status-404">404</span></td>
+                <td>Not Found</td>
+                <td>Resource does not exist</td>
+                <td>Invalid share/recipient/pipeline names, no runs found</td>
+            </tr>
+            <tr>
+                <td><span class="status-code status-409">409</span></td>
+                <td>Conflict</td>
+                <td>Resource already exists</td>
+                <td>Duplicate share/recipient/pipeline names, duplicate schedule cron</td>
+            </tr>
+            <tr>
+                <td><span class="status-code status-200">422</span></td>
+                <td>Unprocessable Entity</td>
+                <td>Validation error</td>
+                <td>Pydantic validation failures on request body</td>
+            </tr>
+            <tr>
+                <td><span class="status-code status-500">500</span></td>
+                <td>Internal Server Error</td>
+                <td>Unexpected server error</td>
+                <td>System failures, database issues</td>
+            </tr>
+            <tr>
+                <td><span class="status-code status-500">502</span></td>
+                <td>Bad Gateway</td>
+                <td>Databricks API error</td>
+                <td>Workspace connectivity, upstream permission issues</td>
+            </tr>
+        </tbody>
+    </table>
+
+    <h3>Common Error Examples</h3>
+
+    <div class="response-example">
+        <h4>Missing Subscription Key</h4>
+        <p><span class="status-code status-401">401 Unauthorized</span></p>
+        <pre><code>{
+  "detail": "Missing or invalid subscription key"
+}</code></pre>
+    </div>
+
+    <div class="response-example">
+        <h4>Invalid Workspace URL</h4>
+        <p><span class="status-code status-400">400 Bad Request</span></p>
+        <pre><code>{
+  "detail": "Invalid workspace URL format. Must be https:// and match Databricks patterns"
+}</code></pre>
+    </div>
+
+    <div class="response-example">
+        <h4>Resource Not Found</h4>
+        <p><span class="status-code status-404">404 Not Found</span></p>
+        <pre><code>{
+  "detail": "Share not found: nonexistent_share"
+}</code></pre>
+    </div>
+
+    <div class="response-example">
+        <h4>Permission Denied</h4>
+        <p><span class="status-code status-403">403 Forbidden</span></p>
+        <pre><code>{
+  "detail": "Permission denied to delete share as user is not the owner: my_share"
+}</code></pre>
+    </div>
+
+    <!-- =========================================================================== -->
+    <!-- RATE LIMITING                                                                -->
+    <!-- =========================================================================== -->
+
+    <h2 id="rate-limits">Rate Limiting</h2>
+
+    <div class="rate-limit">
+        <h3>Rate Limits</h3>
+        <p>The API implements the following rate limits to ensure fair usage:</p>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>Endpoint Category</th>
+                    <th>Limit</th>
+                    <th>Time Window</th>
+                    <th>Scope</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>Health Checks</td>
+                    <td>1000 requests</td>
+                    <td>Per minute</td>
+                    <td>Per subscription key</td>
+                </tr>
+                <tr>
+                    <td>Share Operations</td>
+                    <td>100 requests</td>
+                    <td>Per minute</td>
+                    <td>Per subscription key</td>
+                </tr>
+                <tr>
+                    <td>Recipient Operations</td>
+                    <td>100 requests</td>
+                    <td>Per minute</td>
+                    <td>Per subscription key</td>
+                </tr>
+                <tr>
+                    <td>Pipeline Operations</td>
+                    <td>100 requests</td>
+                    <td>Per minute</td>
+                    <td>Per subscription key</td>
+                </tr>
+                <tr>
+                    <td>Schedule Operations</td>
+                    <td>100 requests</td>
+                    <td>Per minute</td>
+                    <td>Per subscription key</td>
+                </tr>
+                <tr>
+                    <td>Workflow (Share Pack Upload)</td>
+                    <td>10 requests</td>
+                    <td>Per minute</td>
+                    <td>Per subscription key</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h4>Rate Limit Headers</h4>
+        <p>API responses include rate limit information in headers:</p>
+        <ul>
+            <li><code>X-RateLimit-Limit</code>: Request limit for the time window</li>
+            <li><code>X-RateLimit-Remaining</code>: Remaining requests in current window</li>
+            <li><code>X-RateLimit-Reset</code>: Unix timestamp when the window resets</li>
+        </ul>
+    </div>
+
+    <!-- =========================================================================== -->
+    <!-- SDK USAGE EXAMPLES                                                           -->
+    <!-- =========================================================================== -->
+
+    <h2 id="sdk-usage">SDK Usage Examples</h2>
+
+    <h3>Python SDK Example</h3>
+    <pre><code>import requests
+import json
+
+# Configuration
+base_url = "https://your-apim.azure-api.net/api"
+subscription_key = "your-subscription-key"
+workspace_url = "https://adb-123.azuredatabricks.net"
+
+headers = {
+    "Ocp-Apim-Subscription-Key": subscription_key,
+    "X-Workspace-URL": workspace_url,
+    "Content-Type": "application/json"
+}
+
+# ---- Share Operations ----
+
+# Create a share
+response = requests.post(
+    f"{base_url}/shares/analytics_share",
+    headers=headers,
+    params={"description": "Analytics data for Q1"}
+)
+print(f"Created share: {response.json()}")
+
+# Add data objects to share
+data_objects = {
+    "tables": ["main.sales.transactions", "main.sales.orders"],
+    "views": ["main.sales.summary_view"]
+}
+response = requests.put(
+    f"{base_url}/shares/analytics_share/dataobject/add",
+    headers=headers,
+    json=data_objects
+)
+print(f"Added objects: {response.json()}")
+
+# ---- Pipeline Operations ----
+
+# Create a pipeline
+pipeline_config = {
+    "target_catalog_name": "my_catalog",
+    "target_schema_name": "my_schema",
+    "configuration": {
+        "pipelines.source_table": "source_catalog.source_schema.customers",
+        "pipelines.target_table": "customers_scd2",
+        "pipelines.keys": "customer_id",
+        "pipelines.scd_type": "2"
+    },
+    "serverless": True
+}
+response = requests.post(
+    f"{base_url}/pipelines/customer-pipeline",
+    headers=headers,
+    json=pipeline_config
+)
+print(f"Created pipeline: {response.json()}")
+
+# ---- Schedule Operations ----
+
+# Create a schedule for the pipeline
+schedule_config = {
+    "job_name": "daily-customer-sync",
+    "cron_expression": "0 0 12 * * ?",
+    "time_zone": "UTC"
+}
+response = requests.post(
+    f"{base_url}/pipelines/customer-pipeline/schedules",
+    headers=headers,
+    json=schedule_config
+)
+print(f"Created schedule: {response.json()}")
+
+# ---- Metrics ----
+
+# Get pipeline run metrics
+response = requests.get(
+    f"{base_url}/pipelines/customer-pipeline/metrics",
+    headers=headers,
+    params={"start_timestamp": "2024-01-01T00:00:00Z"}
+)
+print(f"Pipeline metrics: {response.json()}")
+
+# Get job run metrics
+response = requests.get(
+    f"{base_url}/pipelines/customer-pipeline/job-runs/metrics",
+    headers=headers
+)
+print(f"Job run metrics: {response.json()}")
+</code></pre>
+
+    <h3>cURL Examples</h3>
+
+    <h4>Create a Pipeline</h4>
+    <pre><code>curl -X POST "https://your-apim.azure-api.net/api/pipelines/customer-pipeline" \
+  -H "Ocp-Apim-Subscription-Key: your-subscription-key" \
+  -H "X-Workspace-URL: https://adb-123.azuredatabricks.net" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "target_catalog_name": "my_catalog",
+    "target_schema_name": "my_schema",
+    "configuration": {
+      "pipelines.source_table": "source_catalog.schema.table",
+      "pipelines.target_table": "target_table",
+      "pipelines.keys": "id",
+      "pipelines.scd_type": "2"
+    },
+    "serverless": true
+  }'</code></pre>
+
+    <h4>Create a Schedule</h4>
+    <pre><code>curl -X POST "https://your-apim.azure-api.net/api/pipelines/customer-pipeline/schedules" \
+  -H "Ocp-Apim-Subscription-Key: your-subscription-key" \
+  -H "X-Workspace-URL: https://adb-123.azuredatabricks.net" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "job_name": "daily-sync",
+    "cron_expression": "0 0 12 * * ?",
+    "time_zone": "UTC"
+  }'</code></pre>
+
+    <h4>Upload a Share Pack</h4>
+    <pre><code>curl -X POST "https://your-apim.azure-api.net/api/workflow/sharepack/upload_and_validate" \
+  -H "Ocp-Apim-Subscription-Key: your-subscription-key" \
+  -H "X-Workspace-URL: https://adb-123.azuredatabricks.net" \
+  -F "file=@sharepack.yaml"</code></pre>
+
+    <h4>Get Pipeline Metrics</h4>
+    <pre><code>curl -X GET "https://your-apim.azure-api.net/api/pipelines/customer-pipeline/metrics?start_timestamp=2024-01-01T00:00:00Z" \
+  -H "Ocp-Apim-Subscription-Key: your-subscription-key" \
+  -H "X-Workspace-URL: https://adb-123.azuredatabricks.net"</code></pre>
+
+    <h4>List All Schedules</h4>
+    <pre><code>curl -X GET "https://your-apim.azure-api.net/api/schedules" \
+  -H "Ocp-Apim-Subscription-Key: your-subscription-key" \
+  -H "X-Workspace-URL: https://adb-123.azuredatabricks.net"</code></pre>
+
+    <h3>JavaScript/Node.js Example</h3>
+    <pre><code>const axios = require('axios');
+
+const apiClient = axios.create({
+  baseURL: 'https://your-apim.azure-api.net/api',
+  headers: {
+    'Ocp-Apim-Subscription-Key': 'your-subscription-key',
+    'X-Workspace-URL': 'https://adb-123.azuredatabricks.net',
+    'Content-Type': 'application/json'
+  }
+});
+
+async function provisionPipeline() {
+  try {
+    // Create pipeline
+    const pipelineResponse = await apiClient.post('/pipelines/customer-pipeline', {
+      target_catalog_name: 'my_catalog',
+      target_schema_name: 'my_schema',
+      configuration: {
+        'pipelines.source_table': 'source_catalog.schema.customers',
+        'pipelines.target_table': 'customers_scd2',
+        'pipelines.keys': 'customer_id',
+        'pipelines.scd_type': '2'
+      },
+      serverless: true
+    });
+    console.log('Pipeline created:', pipelineResponse.data);
+
+    // Create schedule
+    const scheduleResponse = await apiClient.post('/pipelines/customer-pipeline/schedules', {
+      job_name: 'daily-customer-sync',
+      cron_expression: '0 0 12 * * ?',
+      time_zone: 'UTC'
+    });
+    console.log('Schedule created:', scheduleResponse.data);
+
+    // Get metrics
+    const metricsResponse = await apiClient.get('/pipelines/customer-pipeline/metrics');
+    console.log('Metrics:', metricsResponse.data);
+
+  } catch (error) {
+    console.error('Error:', error.response?.data || error.message);
+  }
+}
+
+provisionPipeline();
+</code></pre>
+
+    <hr style="margin: 40px 0;">
+    <div style="text-align: center; color: #6b7280; font-size: 14px;">
+        <p><strong>Document Version:</strong> 2.0 | <strong>Last Updated:</strong> 2026-02-26 | <strong>API Sections:</strong> Health, Shares, Recipients, Pipelines, Schedules, Metrics, Catalogs, Workflow</p>
+        <p>Interactive API Documentation: <a href="/docs" target="_blank">/docs</a> | OpenAPI Spec: <a href="/openapi.json" target="_blank">/openapi.json</a></p>
+    </div>
+</body>
+</html>

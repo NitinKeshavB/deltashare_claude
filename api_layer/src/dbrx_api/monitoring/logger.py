@@ -40,6 +40,7 @@ def configure_logger(
     enable_blob_logging: bool = False,
     azure_storage_url: Optional[str] = None,
     azure_storage_sas_url: Optional[str] = None,
+    azure_storage_connection_string: Optional[str] = None,
     blob_container: str = "logging",
     enable_postgresql_logging: bool = False,
     postgresql_connection_string: Optional[str] = None,
@@ -57,6 +58,7 @@ def configure_logger(
         enable_blob_logging: Enable Azure Blob Storage logging
         azure_storage_url: Azure Storage Account URL
         azure_storage_sas_url: Azure Storage SAS URL for authentication
+        azure_storage_connection_string: Azure Storage connection string (fallback between SAS URL and managed identity)
         blob_container: Blob container name for logs
         enable_postgresql_logging: Enable PostgreSQL logging
         postgresql_connection_string: PostgreSQL connection string
@@ -85,7 +87,9 @@ def configure_logger(
     )
 
     # Add Azure Blob Storage handler if enabled
-    if enable_blob_logging and azure_storage_url and azure_storage_sas_url:
+    # Auth priority: SAS URL > connection string > managed identity (handled inside AzureBlobLogHandler)
+    has_blob_auth = azure_storage_sas_url or azure_storage_connection_string or azure_storage_url
+    if enable_blob_logging and has_blob_auth:
         try:
             if AzureBlobLogHandler is None:
                 logger.warning("AzureBlobLogHandler not available - blob logging disabled")
@@ -94,6 +98,7 @@ def configure_logger(
                     storage_account_url=azure_storage_url,
                     container_name=blob_container,
                     sas_url=azure_storage_sas_url,
+                    connection_string=azure_storage_connection_string,
                 )
                 logger.add(
                     sink=_azure_blob_handler.sink,
@@ -109,9 +114,10 @@ def configure_logger(
             logger.warning(f"Failed to initialize Azure Blob Storage logging: {e}")
     elif enable_blob_logging:
         logger.warning(
-            "Azure Blob Storage logging disabled: missing storage_url or sas_url",
+            "Azure Blob Storage logging disabled: missing storage_url, sas_url, or connection_string",
             storage_url_provided=bool(azure_storage_url),
             sas_url_provided=bool(azure_storage_sas_url),
+            connection_string_provided=bool(azure_storage_connection_string),
         )
 
     # Add PostgreSQL handler if enabled

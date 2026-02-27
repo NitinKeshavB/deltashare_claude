@@ -1,0 +1,844 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Delta Share API - Setup & Installation Guide</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 20px;
+            line-height: 1.6;
+            color: #333;
+        }
+        h1 { color: #2563eb; border-bottom: 3px solid #2563eb; padding-bottom: 10px; }
+        h2 { color: #1e40af; border-bottom: 1px solid #e5e7eb; padding-bottom: 5px; margin-top: 30px; }
+        h3 { color: #1d4ed8; margin-top: 25px; }
+        h4 { color: #3730a3; margin-top: 20px; }
+        .toc { background: #f8fafc; padding: 20px; border-left: 4px solid #2563eb; margin: 20px 0; }
+        .toc ul { margin: 0; }
+        .info-box { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 6px; padding: 15px; margin: 15px 0; }
+        .warning-box { background: #fefce8; border: 1px solid #fde047; border-radius: 6px; padding: 15px; margin: 15px 0; }
+        .success-box { background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 6px; padding: 15px; margin: 15px 0; }
+        .error-box { background: #fef2f2; border: 1px solid #fecaca; border-radius: 6px; padding: 15px; margin: 15px 0; }
+        table { width: 100%; border-collapse: collapse; margin: 20px 0; }
+        th, td { border: 1px solid #e5e7eb; padding: 12px; text-align: left; }
+        th { background: #f8fafc; font-weight: 600; }
+        tr:nth-child(even) { background: #f9fafb; }
+        code { background: #f1f5f9; padding: 2px 4px; border-radius: 3px; font-family: 'SF Mono', Monaco, monospace; font-size: 14px; }
+        pre { background: #1e293b; color: #e2e8f0; padding: 20px; border-radius: 8px; overflow-x: auto; margin: 15px 0; }
+        pre code { background: none; color: inherit; padding: 0; }
+        .step-card { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 20px; margin: 20px 0; }
+        .step-number { background: #2563eb; color: white; border-radius: 50%; width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center; margin-right: 10px; font-weight: bold; }
+        .command-block { background: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 6px; padding: 15px; margin: 10px 0; }
+        .requirements-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 20px; margin: 20px 0; }
+        .req-card { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 6px; padding: 15px; }
+        .checklist { list-style: none; padding-left: 0; }
+        .checklist li { margin: 10px 0; padding-left: 30px; position: relative; }
+        .checklist li:before { content: "✓"; position: absolute; left: 0; color: #10b981; font-weight: bold; }
+        .env-var { background: #f0f9ff; border-left: 4px solid #0ea5e9; padding: 15px; margin: 10px 0; }
+    </style>
+</head>
+<body>
+    <h1>Delta Share API - Setup & Installation Guide</h1>
+    
+    <div class="toc">
+        <h3>Table of Contents</h3>
+        <ul>
+            <li><a href="#overview">Installation Overview</a></li>
+            <li><a href="#requirements">System Requirements</a></li>
+            <li><a href="#local-setup">Local Development Setup</a></li>
+            <li><a href="#service-principal">Service Principal Configuration</a></li>
+            <li><a href="#testing">Testing Setup</a></li>
+            <li><a href="#azure-deployment">Azure Production Deployment</a></li>
+            <li><a href="#api-management">API Management Setup</a></li>
+            <li><a href="#monitoring">Monitoring Configuration</a></li>
+            <li><a href="#verification">Installation Verification</a></li>
+            <li><a href="#troubleshooting">Troubleshooting</a></li>
+        </ul>
+    </div>
+
+    <h2 id="overview">Installation Overview</h2>
+    
+    <p>This guide provides comprehensive instructions for setting up the Delta Share API in both local development and Azure production environments. The installation process is designed to be modular, allowing you to enable only the features you need.</p>
+
+    <div class="info-box">
+        <h4>Installation Paths</h4>
+        <ul>
+            <li><strong>Quick Start:</strong> Minimal setup for API testing (~15 minutes)</li>
+            <li><strong>Development:</strong> Full local development environment (~45 minutes)</li>
+            <li><strong>Production:</strong> Azure enterprise deployment (~2-4 hours)</li>
+        </ul>
+    </div>
+
+    <h2 id="requirements">System Requirements</h2>
+
+    <div class="requirements-grid">
+        <div class="req-card">
+            <h4>🐍 Runtime Environment</h4>
+            <ul>
+                <li><strong>Python:</strong> 3.12+ (required)</li>
+                <li><strong>pip:</strong> Latest version</li>
+                <li><strong>Virtual environment:</strong> venv or conda</li>
+            </ul>
+        </div>
+
+        <div class="req-card">
+            <h4>☁️ Cloud Services</h4>
+            <ul>
+                <li><strong>Databricks Workspace:</strong> Azure/AWS/GCP</li>
+                <li><strong>Azure Subscription:</strong> For production deployment</li>
+                <li><strong>Service Principal:</strong> Admin access required</li>
+            </ul>
+        </div>
+
+        <div class="req-card">
+            <h4>💻 Development Tools</h4>
+            <ul>
+                <li><strong>Git:</strong> Version control</li>
+                <li><strong>IDE:</strong> VS Code or PyCharm recommended</li>
+                <li><strong>cURL/Postman:</strong> API testing</li>
+            </ul>
+        </div>
+
+        <div class="req-card">
+            <h4>🔧 System Resources</h4>
+            <ul>
+                <li><strong>RAM:</strong> 4GB minimum, 8GB recommended</li>
+                <li><strong>Storage:</strong> 2GB free space</li>
+                <li><strong>Network:</strong> HTTPS outbound to Databricks</li>
+            </ul>
+        </div>
+    </div>
+
+    <h3>Compatibility Matrix</h3>
+    <table>
+        <thead>
+            <tr>
+                <th>Component</th>
+                <th>Minimum Version</th>
+                <th>Recommended</th>
+                <th>Notes</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr>
+                <td>Python</td>
+                <td>3.12.0</td>
+                <td>3.12.7+</td>
+                <td>F-strings, typing improvements</td>
+            </tr>
+            <tr>
+                <td>FastAPI</td>
+                <td>0.100+</td>
+                <td>Latest</td>
+                <td>OpenAPI 3.1 support</td>
+            </tr>
+            <tr>
+                <td>Databricks Runtime</td>
+                <td>13.3 LTS</td>
+                <td>14.3 LTS+</td>
+                <td>Unity Catalog required</td>
+            </tr>
+            <tr>
+                <td>Azure CLI</td>
+                <td>2.50+</td>
+                <td>Latest</td>
+                <td>For deployment automation</td>
+            </tr>
+        </tbody>
+    </table>
+
+    <h2 id="local-setup">Local Development Setup</h2>
+
+    <div class="step-card">
+        <h3><span class="step-number">1</span>Repository Setup</h3>
+        
+        <h4>Clone the Repository</h4>
+        <div class="command-block">
+            <pre><code># Clone the repository
+git clone https://github.com/JLLT-Apps/JLLT-EDP-DeltaShare.git
+cd JLLT-EDP-DeltaShare
+
+# Verify project structure
+ls -la</code></pre>
+        </div>
+
+        <div class="success-box">
+            <h4>Expected Directory Structure</h4>
+            <ul>
+                <li><code>api_layer/</code> - Main application code</li>
+                <li><code>docs/</code> - Documentation files</li>
+                <li><code>pyproject.toml</code> - Project configuration</li>
+                <li><code>README.md</code> - Project overview</li>
+            </ul>
+        </div>
+    </div>
+
+    <div class="step-card">
+        <h3><span class="step-number">2</span>Python Environment Setup</h3>
+        
+        <h4>Option A: Using venv (Recommended)</h4>
+        <div class="command-block">
+            <pre><code># Create virtual environment
+python -m venv venv
+
+# Activate virtual environment
+# Windows
+venv\Scripts\activate
+# macOS/Linux  
+source venv/bin/activate
+
+# Upgrade pip
+python -m pip install --upgrade pip</code></pre>
+        </div>
+
+        <h4>Option B: Using Conda</h4>
+        <div class="command-block">
+            <pre><code># Create conda environment
+conda create -n deltashare-api python=3.12
+conda activate deltashare-api
+
+# Update conda
+conda update -n base -c defaults conda</code></pre>
+        </div>
+
+        <div class="info-box">
+            <p><strong>💡 Tip:</strong> Always use a virtual environment to avoid dependency conflicts with other Python projects.</p>
+        </div>
+    </div>
+
+    <div class="step-card">
+        <h3><span class="step-number">3</span>Dependency Installation</h3>
+        
+        <h4>Quick Start (Minimal Dependencies)</h4>
+        <div class="command-block">
+            <pre><code># Navigate to API layer
+cd api_layer
+
+# Install minimal dependencies
+pip install -e ".[dbrx,api]"</code></pre>
+        </div>
+
+        <h4>Full Development Setup</h4>
+        <div class="command-block">
+            <pre><code># Install all development dependencies
+make install
+
+# Or manually:
+pip install -e ".[dev]"</code></pre>
+        </div>
+
+        <h4>Custom Installation Options</h4>
+        <div class="command-block">
+            <pre><code># Core API only
+pip install -e "."
+
+# API + Databricks integration
+pip install -e ".[dbrx,api]"
+
+# Add Azure services
+pip install -e ".[dbrx,api,azure]"
+
+# Add workflow capabilities
+pip install -e ".[dbrx,api,workflow]"
+
+# Add monitoring
+pip install -e ".[dbrx,api,datadog]"
+
+# Full production setup
+pip install -e ".[dbrx,api,azure,workflow,datadog]"</code></pre>
+        </div>
+    </div>
+
+    <div class="step-card">
+        <h3><span class="step-number">4</span>Environment Configuration</h3>
+        
+        <h4>Create Environment File</h4>
+        <div class="command-block">
+            <pre><code># Create .env file in api_layer directory
+cd api_layer
+touch .env
+
+# Or copy from template if available
+cp .env.example .env</code></pre>
+        </div>
+
+        <h4>Required Environment Variables</h4>
+        <div class="env-var">
+            <h5>🔑 Databricks Authentication (Required)</h5>
+            <pre><code># Azure Service Principal credentials
+CLIENT_ID=12345678-1234-1234-1234-123456789012
+CLIENT_SECRET=your-service-principal-secret-value
+ACCOUNT_ID=12345678-1234-1234-1234-123456789012</code></pre>
+        </div>
+
+        <div class="env-var">
+            <h5>🏢 Workspace Configuration (Optional)</h5>
+            <pre><code># Default workspace (actual URL comes from X-Workspace-URL header)
+DLTSHR_WORKSPACE_URL=https://adb-1234567890123456.12.azuredatabricks.net</code></pre>
+        </div>
+
+        <div class="env-var">
+            <h5>📊 Logging Configuration (Optional)</h5>
+            <pre><code># Azure Blob Storage logging
+ENABLE_BLOB_LOGGING=false
+AZURE_STORAGE_ACCOUNT_URL=https://youraccount.blob.core.windows.net
+AZURE_STORAGE_LOGS_CONTAINER=deltashare-logs
+
+# PostgreSQL logging  
+ENABLE_POSTGRESQL_LOGGING=false
+POSTGRESQL_CONNECTION_STRING=postgresql://user:pass@host:5432/db
+POSTGRESQL_LOG_TABLE=application_logs
+POSTGRESQL_MIN_LOG_LEVEL=WARNING
+
+# Datadog monitoring
+ENABLE_DATADOG_LOGGING=true
+DD_API_KEY=your-datadog-api-key
+DD_SERVICE=deltashare-api</code></pre>
+        </div>
+
+        <div class="warning-box">
+            <p><strong>⚠️ Security Note:</strong> Never commit the <code>.env</code> file to version control. Add it to <code>.gitignore</code> immediately.</p>
+        </div>
+    </div>
+
+    <div class="step-card">
+        <h3><span class="step-number">5</span>Development Server Launch</h3>
+        
+        <h4>Quick Start</h4>
+        <div class="command-block">
+            <pre><code># Run development server
+make run-dev
+
+# Or directly with Python
+python -m dbrx_api.main</code></pre>
+        </div>
+
+        <h4>Manual Uvicorn Setup</h4>
+        <div class="command-block">
+            <pre><code># Install uvicorn if not already installed
+pip install uvicorn[standard]
+
+# Run with development settings
+uvicorn dbrx_api.main:app --host 0.0.0.0 --port 8000 --reload
+
+# Run with custom settings
+uvicorn dbrx_api.main:app \
+  --host 0.0.0.0 \
+  --port 8000 \
+  --reload \
+  --log-level debug</code></pre>
+        </div>
+
+        <h4>Verify Installation</h4>
+        <div class="command-block">
+            <pre><code># Test health endpoint
+curl http://localhost:8000/api/health
+
+# Or open in browser
+open http://localhost:8000</code></pre>
+        </div>
+
+        <div class="success-box">
+            <h4>✅ Expected Health Response</h4>
+            <pre><code>{
+  "status": "healthy",
+  "timestamp": "2024-02-25T10:30:00Z",
+  "version": "1.0.0",
+  "environment": "local-env-file",
+  "features": {
+    "workflow_enabled": false,
+    "blob_logging": false,
+    "postgresql_logging": false,
+    "datadog_logging": true
+  }
+}</code></pre>
+        </div>
+    </div>
+
+    <h2 id="service-principal">Service Principal Configuration</h2>
+
+    <div class="step-card">
+        <h3><span class="step-number">1</span>Create Azure Service Principal</h3>
+        
+        <div class="command-block">
+            <pre><code># Login to Azure
+az login
+
+# Create service principal
+az ad sp create-for-rbac \
+  --name "deltashare-api-sp" \
+  --role contributor \
+  --scopes /subscriptions/{subscription-id}/resourceGroups/{resource-group}
+
+# Note the output values:
+# {
+#   "appId": "12345678-1234-1234-1234-123456789012",     ← CLIENT_ID
+#   "password": "your-secret-value",                     ← CLIENT_SECRET  
+#   "tenant": "87654321-4321-4321-4321-210987654321"
+# }</code></pre>
+        </div>
+    </div>
+
+    <div class="step-card">
+        <h3><span class="step-number">2</span>Configure Databricks Access</h3>
+        
+        <h4>Add Service Principal to Databricks Workspace</h4>
+        <ul class="checklist">
+            <li>Navigate to Databricks workspace admin console</li>
+            <li>Go to <strong>Settings > Identity and access</strong></li>
+            <li>Click <strong>Add service principal</strong></li>
+            <li>Enter the <code>appId</code> from step 1</li>
+            <li>Assign <strong>Admin</strong> role</li>
+            <li>Enable <strong>Databricks SQL access</strong></li>
+        </ul>
+
+        <h4>Get Databricks Account ID</h4>
+        <div class="command-block">
+            <pre><code># Account ID is in the Databricks account console URL:
+# https://accounts.azuredatabricks.net/accounts/{account-id}
+
+# Or use Databricks CLI
+databricks auth login --configure-cluster
+databricks workspace current</code></pre>
+        </div>
+    </div>
+
+    <div class="step-card">
+        <h3><span class="step-number">3</span>Test Authentication</h3>
+        
+        <div class="command-block">
+            <pre><code># Test service principal authentication
+python -c "
+from dbrx_api.dbrx_auth.token_gen import get_auth_token
+from datetime import datetime, timezone
+try:
+    token = get_auth_token(datetime.now(timezone.utc))[0]
+    print('✅ Authentication successful')
+    print(f'Token length: {len(token)}')
+except Exception as e:
+    print(f'❌ Authentication failed: {e}')
+"</code></pre>
+        </div>
+    </div>
+
+    <h2 id="testing">Testing Setup</h2>
+
+    <div class="step-card">
+        <h3><span class="step-number">1</span>Install Test Dependencies</h3>
+        
+        <div class="command-block">
+            <pre><code># Install test dependencies
+pip install -e ".[test]"
+
+# Or install specific test tools
+pip install pytest pytest-cov httpx pytest-asyncio</code></pre>
+        </div>
+    </div>
+
+    <div class="step-card">
+        <h3><span class="step-number">2</span>Run Test Suite</h3>
+        
+        <h4>Basic Test Execution</h4>
+        <div class="command-block">
+            <pre><code># Run all tests
+make test
+
+# Run with coverage report
+make test-coverage
+
+# Run specific test file
+pytest tests/test_health.py -v
+
+# Run tests matching pattern
+pytest -k "health" -v</code></pre>
+        </div>
+
+        <h4>Advanced Test Options</h4>
+        <div class="command-block">
+            <pre><code># Run quick tests (exclude slow tests)
+make test-quick
+# or
+pytest -m "not slow"
+
+# Run with detailed output
+pytest --verbose --capture=no
+
+# Generate HTML coverage report
+pytest --cov=dbrx_api --cov-report=html
+python -m http.server 8080 --directory htmlcov</code></pre>
+        </div>
+    </div>
+
+    <div class="step-card">
+        <h3><span class="step-number">3</span>Test Configuration</h3>
+        
+        <div class="command-block">
+            <pre><code># Create test environment file
+cp .env tests/.env
+
+# Edit test-specific values
+nano tests/.env</code></pre>
+        </div>
+
+        <div class="env-var">
+            <h5>Test Environment Variables</h5>
+            <pre><code># Use test/dev credentials
+CLIENT_ID=test-client-id
+CLIENT_SECRET=test-client-secret  
+ACCOUNT_ID=test-account-id
+DLTSHR_WORKSPACE_URL=https://adb-test.azuredatabricks.net
+
+# Disable external services in tests
+ENABLE_BLOB_LOGGING=false
+ENABLE_POSTGRESQL_LOGGING=false
+ENABLE_DATADOG_LOGGING=false</code></pre>
+        </div>
+    </div>
+
+    <h2 id="azure-deployment">Azure Production Deployment</h2>
+
+    <div class="step-card">
+        <h3><span class="step-number">1</span>Azure Resource Setup</h3>
+        
+        <h4>Resource Group and App Service Plan</h4>
+        <div class="command-block">
+            <pre><code># Create resource group
+az group create \
+  --name "rg-deltashare-api" \
+  --location "East US"
+
+# Create App Service Plan
+az appservice plan create \
+  --name "asp-deltashare-api" \
+  --resource-group "rg-deltashare-api" \
+  --sku B1 \
+  --is-linux</code></pre>
+        </div>
+
+        <h4>Web App Creation</h4>
+        <div class="command-block">
+            <pre><code># Create Web App
+az webapp create \
+  --name "webapp-deltashare-api-prod" \
+  --resource-group "rg-deltashare-api" \
+  --plan "asp-deltashare-api" \
+  --runtime "PYTHON|3.12"</code></pre>
+        </div>
+    </div>
+
+    <div class="step-card">
+        <h3><span class="step-number">2</span>Application Deployment</h3>
+        
+        <h4>ZIP Deployment (Recommended)</h4>
+        <div class="command-block">
+            <pre><code># Navigate to API layer
+cd api_layer
+
+# Install production dependencies locally
+pip install -e ".[dbrx,api,azure,workflow,datadog]" --target ./deployment
+
+# Create deployment package
+zip -r ../deltashare-api-deployment.zip . -x "*.pyc" "__pycache__/*" "tests/*" "venv/*"
+
+# Deploy to Azure
+az webapp deployment source config-zip \
+  --name "webapp-deltashare-api-prod" \
+  --resource-group "rg-deltashare-api" \
+  --src ../deltashare-api-deployment.zip</code></pre>
+        </div>
+
+        <h4>Alternative: Local Git Deployment</h4>
+        <div class="command-block">
+            <pre><code># Configure local git deployment
+az webapp deployment source config-local-git \
+  --name "webapp-deltashare-api-prod" \
+  --resource-group "rg-deltashare-api"
+
+# Get deployment URL and credentials
+az webapp deployment list-publishing-credentials \
+  --name "webapp-deltashare-api-prod" \
+  --resource-group "rg-deltashare-api"
+
+# Add Azure remote and deploy
+git remote add azure https://username:password@webapp-deltashare-api-prod.scm.azurewebsites.net/webapp-deltashare-api-prod.git
+git push azure main:master</code></pre>
+        </div>
+    </div>
+
+    <div class="step-card">
+        <h3><span class="step-number">3</span>Azure Configuration</h3>
+        
+        <h4>Application Settings</h4>
+        <div class="command-block">
+            <pre><code># Configure environment variables
+az webapp config appsettings set \
+  --name "webapp-deltashare-api-prod" \
+  --resource-group "rg-deltashare-api" \
+  --settings \
+    CLIENT_ID="your-production-client-id" \
+    CLIENT_SECRET="your-production-client-secret" \
+    ACCOUNT_ID="your-production-account-id" \
+    ENABLE_DATADOG_LOGGING="true" \
+    DD_API_KEY="your-datadog-api-key" \
+    DD_SERVICE="deltashare-api-prod"</code></pre>
+        </div>
+
+        <h4>Startup Configuration</h4>
+        <div class="command-block">
+            <pre><code># Set startup command
+az webapp config set \
+  --name "webapp-deltashare-api-prod" \
+  --resource-group "rg-deltashare-api" \
+  --startup-file "python -m dbrx_api.main"
+
+# Configure Python version
+az webapp config set \
+  --name "webapp-deltashare-api-prod" \
+  --resource-group "rg-deltashare-api" \
+  --linux-fx-version "PYTHON|3.12"</code></pre>
+        </div>
+    </div>
+
+    <h2 id="api-management">API Management Setup</h2>
+
+    <div class="step-card">
+        <h3><span class="step-number">1</span>Create APIM Instance</h3>
+        
+        <div class="command-block">
+            <pre><code># Create API Management service
+az apim create \
+  --name "apim-deltashare-prod" \
+  --resource-group "rg-deltashare-api" \
+  --location "East US" \
+  --publisher-email "admin@company.com" \
+  --publisher-name "Data Engineering Team" \
+  --sku-name "Developer"</code></pre>
+        </div>
+
+        <div class="warning-box">
+            <p><strong>⏳ Note:</strong> APIM instance creation can take 30-45 minutes. Consider using <code>--no-wait</code> flag and check status separately.</p>
+        </div>
+    </div>
+
+    <div class="step-card">
+        <h3><span class="step-number">2</span>Import API Definition</h3>
+        
+        <div class="command-block">
+            <pre><code># Import OpenAPI specification
+az apim api import \
+  --api-id "deltashare-api" \
+  --service-name "apim-deltashare-prod" \
+  --resource-group "rg-deltashare-api" \
+  --specification-url "https://webapp-deltashare-api-prod.azurewebsites.net/openapi.json" \
+  --specification-format "OpenApi" \
+  --path "api"</code></pre>
+        </div>
+    </div>
+
+    <div class="step-card">
+        <h3><span class="step-number">3</span>Configure Security</h3>
+        
+        <div class="command-block">
+            <pre><code># Create subscription for API access
+az apim subscription create \
+  --service-name "apim-deltashare-prod" \
+  --resource-group "rg-deltashare-api" \
+  --subscription-id "default-subscription" \
+  --display-name "Default API Access" \
+  --scope "/apis/deltashare-api"
+
+# Get subscription key
+az apim subscription show \
+  --service-name "apim-deltashare-prod" \
+  --resource-group "rg-deltashare-api" \
+  --subscription-id "default-subscription" \
+  --query "primaryKey" -o tsv</code></pre>
+        </div>
+    </div>
+
+    <h2 id="monitoring">Monitoring Configuration</h2>
+
+    <div class="step-card">
+        <h3><span class="step-number">1</span>Application Insights</h3>
+        
+        <div class="command-block">
+            <pre><code># Create Application Insights
+az monitor app-insights component create \
+  --app "deltashare-insights" \
+  --resource-group "rg-deltashare-api" \
+  --location "East US" \
+  --kind "web"
+
+# Get instrumentation key
+az monitor app-insights component show \
+  --app "deltashare-insights" \
+  --resource-group "rg-deltashare-api" \
+  --query "instrumentationKey" -o tsv</code></pre>
+        </div>
+    </div>
+
+    <div class="step-card">
+        <h3><span class="step-number">2</span>Configure Alerts</h3>
+        
+        <div class="command-block">
+            <pre><code># Create high error rate alert
+az monitor metrics alert create \
+  --name "HighErrorRate" \
+  --resource-group "rg-deltashare-api" \
+  --scopes "/subscriptions/{subscription-id}/resourceGroups/rg-deltashare-api/providers/Microsoft.Web/sites/webapp-deltashare-api-prod" \
+  --condition "avg Http5xx > 5" \
+  --description "Alert when 5xx error rate is high" \
+  --evaluation-frequency "1m" \
+  --window-size "5m" \
+  --severity 2</code></pre>
+        </div>
+    </div>
+
+    <h2 id="verification">Installation Verification</h2>
+
+    <div class="step-card">
+        <h3><span class="step-number">1</span>Health Check Verification</h3>
+        
+        <h4>Local Environment</h4>
+        <div class="command-block">
+            <pre><code># Test local API
+curl -X GET "http://localhost:8000/api/health" \
+  -H "X-Workspace-URL: https://adb-123.azuredatabricks.net"
+
+# Test detailed health check
+curl -X GET "http://localhost:8000/api/health?detailed=true" \
+  -H "X-Workspace-URL: https://adb-123.azuredatabricks.net"</code></pre>
+        </div>
+
+        <h4>Production Environment</h4>
+        <div class="command-block">
+            <pre><code># Test through APIM
+curl -X GET "https://apim-deltashare-prod.azure-api.net/api/health" \
+  -H "Ocp-Apim-Subscription-Key: your-subscription-key" \
+  -H "X-Workspace-URL: https://adb-prod.azuredatabricks.net"
+
+# Test direct Web App (for debugging)
+curl -X GET "https://webapp-deltashare-api-prod.azurewebsites.net/api/health" \
+  -H "X-Workspace-URL: https://adb-prod.azuredatabricks.net"</code></pre>
+        </div>
+    </div>
+
+    <div class="step-card">
+        <h3><span class="step-number">2</span>End-to-End Testing</h3>
+        
+        <div class="command-block">
+            <pre><code># Test share creation
+curl -X POST "https://apim-deltashare-prod.azure-api.net/api/shares/test_share" \
+  -H "Ocp-Apim-Subscription-Key: your-subscription-key" \
+  -H "X-Workspace-URL: https://adb-prod.azuredatabricks.net" \
+  -G -d "description=Test share for verification"
+
+# Test recipient creation  
+curl -X POST "https://apim-deltashare-prod.azure-api.net/api/recipients/d2o/test_recipient" \
+  -H "Ocp-Apim-Subscription-Key: your-subscription-key" \
+  -H "X-Workspace-URL: https://adb-prod.azuredatabricks.net" \
+  -H "Content-Type: application/json" \
+  -G -d "description=Test recipient for verification"
+
+# Cleanup test resources
+curl -X DELETE "https://apim-deltashare-prod.azure-api.net/api/shares/test_share" \
+  -H "Ocp-Apim-Subscription-Key: your-subscription-key" \
+  -H "X-Workspace-URL: https://adb-prod.azuredatabricks.net"</code></pre>
+        </div>
+    </div>
+
+    <h2 id="troubleshooting">Troubleshooting Common Issues</h2>
+
+    <div class="error-box">
+        <h3>Authentication Failures</h3>
+        <h4>Symptom:</h4>
+        <p><code>401 Unauthorized</code> responses from Databricks API</p>
+        
+        <h4>Solutions:</h4>
+        <ul class="checklist">
+            <li>Verify service principal has admin access to Databricks workspace</li>
+            <li>Check CLIENT_ID, CLIENT_SECRET, and ACCOUNT_ID values</li>
+            <li>Ensure service principal is active (not deleted/expired)</li>
+            <li>Verify workspace URL format and accessibility</li>
+        </ul>
+        
+        <div class="command-block">
+            <pre><code># Debug authentication
+python -c "
+from dbrx_api.settings import Settings
+settings = Settings()
+print(f'Client ID: {settings.client_id[:8]}...')
+print(f'Account ID: {settings.account_id}')
+print(f'Has secret: {bool(settings.client_secret)}')
+"</code></pre>
+        </div>
+    </div>
+
+    <div class="error-box">
+        <h3>Module Import Errors</h3>
+        <h4>Symptom:</h4>
+        <p><code>ModuleNotFoundError: No module named 'databricks'</code></p>
+        
+        <h4>Solutions:</h4>
+        <ul class="checklist">
+            <li>Install with [dbrx] extra: <code>pip install -e ".[dbrx]"</code></li>
+            <li>Verify virtual environment is activated</li>
+            <li>Check Python version compatibility</li>
+            <li>Clear pip cache: <code>pip cache purge</code></li>
+        </ul>
+    </div>
+
+    <div class="error-box">
+        <h3>Azure Deployment Issues</h3>
+        <h4>Symptom:</h4>
+        <p>Application fails to start in Azure Web App</p>
+        
+        <h4>Solutions:</h4>
+        <ul class="checklist">
+            <li>Check startup command: <code>python -m dbrx_api.main</code></li>
+            <li>Verify Python version in Azure matches local</li>
+            <li>Review Azure Web App logs in Azure portal</li>
+            <li>Ensure all required environment variables are set</li>
+        </ul>
+        
+        <div class="command-block">
+            <pre><code># Get Azure Web App logs
+az webapp log tail \
+  --name "webapp-deltashare-api-prod" \
+  --resource-group "rg-deltashare-api"</code></pre>
+        </div>
+    </div>
+
+    <div class="info-box">
+        <h3>Performance Optimization Tips</h3>
+        <ul>
+            <li><strong>Token Caching:</strong> Tokens are cached automatically with 5-minute refresh buffer</li>
+            <li><strong>Connection Pooling:</strong> Use Azure Web App's built-in connection pooling</li>
+            <li><strong>Async Operations:</strong> Enable workflow system for bulk operations</li>
+            <li><strong>Monitoring:</strong> Set up Datadog or Application Insights for performance tracking</li>
+        </ul>
+    </div>
+
+    <div class="success-box">
+        <h3>✅ Installation Complete!</h3>
+        <p>Your Delta Share API is now ready for use. Next steps:</p>
+        <ul class="checklist">
+            <li>Review the API documentation at <code>/docs</code></li>
+            <li>Set up monitoring and alerting</li>
+            <li>Configure backup and disaster recovery</li>
+            <li>Train your team on API usage patterns</li>
+            <li>Establish operational procedures</li>
+        </ul>
+    </div>
+
+    <hr style="margin: 40px 0;">
+    <div style="text-align: center; color: #6b7280; font-size: 14px;">
+        <p><strong>Document Version:</strong> 1.0 | <strong>Last Updated:</strong> 2024-02-25 | <strong>Setup Time:</strong> ~2 hours local, ~4 hours Azure</p>
+        <p>Need help? Contact: <a href="mailto:nitinkeshav.bolla@jll.com">nitinkeshav.bolla@jll.com</a></p>
+    </div>
+</body>
+</html>

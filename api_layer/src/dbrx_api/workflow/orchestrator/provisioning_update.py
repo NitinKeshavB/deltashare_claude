@@ -35,6 +35,7 @@ from dbrx_api.workflow.orchestrator.pipeline_flow import _rollback_pipelines
 from dbrx_api.workflow.orchestrator.pipeline_flow import check_and_sync_pipelines_for_added_assets
 from dbrx_api.workflow.orchestrator.pipeline_flow import delete_pipelines_for_removed_assets
 from dbrx_api.workflow.orchestrator.pipeline_flow import ensure_pipelines
+from dbrx_api.workflow.orchestrator.provisioning import propagate_shared_pipeline_configs
 from dbrx_api.workflow.orchestrator.provisioning import validate_metadata
 from dbrx_api.workflow.orchestrator.provisioning import validate_pipeline_source_uniqueness
 from dbrx_api.workflow.orchestrator.provisioning import validate_sharepack_config
@@ -111,6 +112,7 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
         current_step = "Step 0/8: Validating metadata and configuration"
         await tracker.update(current_step)
         validate_metadata(config["metadata"])
+        propagate_shared_pipeline_configs(config)
         validate_sharepack_config(config)
         await validate_pipeline_source_uniqueness(config, pipeline_repo)
 

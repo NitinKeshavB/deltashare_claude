@@ -19,6 +19,7 @@ from typing import Any
 from typing import Dict
 from typing import List
 from typing import Optional
+from typing import Set
 from typing import Tuple
 from uuid import UUID
 
@@ -185,15 +186,14 @@ async def _delete_explicit_pipeline(
     pipeline_repo: PipelineRepository,
     share_pack_id: str,
     pending_soft_deletes: List[_SoftDelete],
-    protected_source_assets: Optional[set] = None,
+    share_ids_being_deleted: Optional[Set[UUID]] = None,
 ) -> None:
     """
     Delete a single pipeline from Databricks and queue its DB soft-delete.
 
-    Cross-share protection: if another active share references the same
-    source_asset (checked via protected_source_assets set built from
-    share_assets across all active shares), the Databricks pipeline and
-    schedule are kept alive. Only the DB record for the current share is
+    Cross-share protection: if another active share (not being deleted in this
+    batch) references the same databricks_pipeline_id, the Databricks pipeline
+    and schedule are kept alive. Only the DB record for the current share is
     soft-deleted.
 
     Queues a DB soft-delete even when the pipeline is not found in Databricks.
@@ -231,34 +231,35 @@ async def _delete_explicit_pipeline(
         )
         return
 
-    # ── Cross-share protection ──────────────────────────────────────────────
-    # Check if the pipeline's source_table appears in share_assets of OTHER
-    # active shares.  If so, the pipeline is needed by another share and
-    # must NOT be deleted from Databricks.
+    # ── Cross-share protection (databricks_pipeline_id-based) ────────────────
+    # Check if any OTHER active share (not being deleted in this batch)
+    # has a DB record referencing the same databricks_pipeline_id.
+    # If so, the Databricks pipeline is still needed and must NOT be deleted.
     should_delete_from_databricks = True
-    if protected_source_assets:
-        # Get source_table from the pre-loaded pipelines_list or DB
-        source_table = None
-        for rec in pipelines_list:
-            if rec.get("pipeline_name") == name_prefix:
-                source_table = rec.get("source_table")
-                break
-        if not source_table:
-            # Fallback: look up in DB by pipeline_name
-            try:
-                db_recs = await pipeline_repo.list_by_pipeline_name(name_prefix, include_deleted=False)
-                if db_recs:
-                    source_table = db_recs[0].get("source_table")
-            except Exception:  # pylint: disable=broad-except
-                pass
-        if source_table and source_table in protected_source_assets:
+    try:
+        all_records = await pipeline_repo.list_by_databricks_pipeline_id(databricks_pipeline_id, include_deleted=False)
+        # Exclude records belonging to shares being deleted in this batch
+        excluded_share_ids = set(share_ids_being_deleted or set())
+        if share_id:
+            excluded_share_ids.add(share_id)
+
+        surviving_records = [rec for rec in all_records if rec.get("share_id") not in excluded_share_ids]
+        if surviving_records:
             logger.info(
-                "Pipeline '{}': source_asset '{}' is still referenced by another active share. "
-                "Keeping in Databricks (cross-share protection), only soft-deleting DB record.",
+                "Pipeline '{}': databricks_pipeline_id '{}' is referenced by {} other "
+                "active share(s) not being deleted. Keeping in Databricks (cross-share "
+                "protection), only soft-deleting DB record.",
                 name_prefix,
-                source_table,
+                databricks_pipeline_id,
+                len(surviving_records),
             )
             should_delete_from_databricks = False
+    except Exception as e:  # pylint: disable=broad-except
+        logger.warning(
+            "Cross-share check failed for pipeline '{}': {}. " "Proceeding with Databricks deletion.",
+            name_prefix,
+            e,
+        )
 
     if should_delete_from_databricks:
         sch_result = delete_schedule_for_pipeline(
@@ -298,7 +299,7 @@ async def _delete_explicit_pipelines_for_share(
     pipeline_repo: PipelineRepository,
     share_pack_id: str,
     pending_soft_deletes: List[_SoftDelete],
-    protected_source_assets: Optional[set] = None,
+    share_ids_being_deleted: Optional[Set[UUID]] = None,
 ) -> None:
     """Delete all explicitly-listed pipelines for a share."""
     for name_prefix in explicit_pipeline_names:
@@ -310,7 +311,7 @@ async def _delete_explicit_pipelines_for_share(
             pipeline_repo,
             share_pack_id,
             pending_soft_deletes,
-            protected_source_assets=protected_source_assets,
+            share_ids_being_deleted=share_ids_being_deleted,
         )
 
 
@@ -457,7 +458,7 @@ async def _delete_implicit_pipelines(
     pending_soft_deletes: List[_SoftDelete],
     share_rec: Optional[Dict[str, Any]] = None,
     share_repo: Optional[ShareRepository] = None,
-    protected_source_assets: Optional[set] = None,
+    share_ids_being_deleted: Optional[Set[UUID]] = None,
 ) -> None:
     """
     Delete schedule + pipeline for all pipelines associated with a share when none are explicitly listed.
@@ -505,7 +506,7 @@ async def _delete_implicit_pipelines(
                 pipeline_repo=pipeline_repo,
                 share_pack_id=share_pack_id,
                 pending_soft_deletes=pending_soft_deletes,
-                protected_source_assets=protected_source_assets,
+                share_ids_being_deleted=share_ids_being_deleted,
             )
         except Exception as e:  # pylint: disable=broad-except
             logger.warning("Failed to delete implicit pipeline '{}': {}", pipeline_name, e)
@@ -550,6 +551,7 @@ async def _process_share(
     share_repo: ShareRepository,
     share_pack_id: str,
     pending_soft_deletes: List[_SoftDelete],
+    share_ids_being_deleted: Optional[Set[UUID]] = None,
 ) -> None:
     """
     Handle pipeline cleanup and share deletion for one share entry.
@@ -561,42 +563,15 @@ async def _process_share(
     pipelines not covered by the explicit list. Pipelines already deleted in the
     explicit pass are safely skipped (not found in Databricks → no-op).
 
+    Cross-share protection uses databricks_pipeline_id: if another active share
+    (not being deleted in this batch) has a DB record for the same Databricks
+    pipeline, only the DB record is soft-deleted — the Databricks pipeline is kept.
+
     NOTE: listing only SOME pipeline names does NOT preserve the rest. If you do
     not want all pipelines deleted, do not use the DELETE strategy. To avoid
     confusion, either list ALL pipeline names explicitly or omit the 'pipelines'
     section so all are deleted automatically without ambiguity.
     """
-    # ── Build protected_source_assets: source_tables referenced by OTHER active shares ──
-    # The pipeline DB has one SCD2 row per pipeline_name, so we can't rely on
-    # list_by_databricks_pipeline_id to detect cross-share usage.  Instead,
-    # check share_assets across all active shares (the authoritative source).
-    protected_source_assets: set = set()
-    try:
-        all_shares = await share_repo.list_all(include_deleted=False)
-        for s in all_shares:
-            if s.get("share_name") == share_name:
-                continue  # skip the share being deleted
-            assets = s.get("share_assets") or []
-            if isinstance(assets, str):
-                import json as _json
-
-                assets = _json.loads(assets) if assets else []
-            for a in assets:
-                protected_source_assets.add(str(a).strip())
-    except Exception as e:  # pylint: disable=broad-except
-        logger.warning(
-            "Could not build protected_source_assets for share '{}': {}. "
-            "Cross-share protection may not work — pipeline deletion will proceed cautiously.",
-            share_name,
-            e,
-        )
-
-    if protected_source_assets:
-        logger.info(
-            "Cross-share protection: {} source_asset(s) are in other active shares",
-            len(protected_source_assets),
-        )
-
     if explicit_pipeline_names:
         # Warn when the explicit list does not cover all DB-tracked pipelines.
         # All pipelines belonging to a share are always fully deleted — unlisted ones
@@ -624,7 +599,7 @@ async def _process_share(
             pipeline_repo,
             share_pack_id,
             pending_soft_deletes,
-            protected_source_assets=protected_source_assets,
+            share_ids_being_deleted=share_ids_being_deleted,
         )
 
     # Always run implicit deletion to ensure every remaining pipeline for this share
@@ -640,7 +615,7 @@ async def _process_share(
         pending_soft_deletes=pending_soft_deletes,
         share_rec=share_rec,
         share_repo=share_repo,
-        protected_source_assets=protected_source_assets,
+        share_ids_being_deleted=share_ids_being_deleted,
     )
 
     await _delete_share_record(
@@ -864,6 +839,15 @@ async def provision_sharepack_delete(pool: Any, share_pack: Dict[str, Any]) -> N
             share_specs, share_repo, pipeline_repo
         )
 
+        # Build the set of all share_ids being deleted in this batch so that
+        # cross-share protection can correctly exclude them when deciding
+        # whether a Databricks pipeline is still needed by another share.
+        share_ids_being_deleted: Set[UUID] = set()
+        for sn, _ in share_specs:
+            sr = name_to_share.get(sn)
+            if sr and sr.get("share_id"):
+                share_ids_being_deleted.add(sr["share_id"])
+
         current_step = "Step 2/4: Deleting pipelines and shares"
         await tracker.update(current_step)
         for share_name, explicit_pipeline_names in share_specs:
@@ -881,6 +865,7 @@ async def provision_sharepack_delete(pool: Any, share_pack: Dict[str, Any]) -> N
                 share_repo,
                 str(share_pack_id),
                 pending_soft_deletes,
+                share_ids_being_deleted=share_ids_being_deleted,
             )
 
         current_step = "Step 3/4: Deleting recipients"

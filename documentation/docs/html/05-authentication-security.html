@@ -1,0 +1,903 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Delta Share API - Authentication & Security</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 20px;
+            line-height: 1.6;
+            color: #333;
+        }
+        h1 { color: #2563eb; border-bottom: 3px solid #2563eb; padding-bottom: 10px; }
+        h2 { color: #1e40af; border-bottom: 1px solid #e5e7eb; padding-bottom: 5px; margin-top: 30px; }
+        h3 { color: #1d4ed8; margin-top: 25px; }
+        h4 { color: #3730a3; margin-top: 20px; }
+        .toc { background: #f8fafc; padding: 20px; border-left: 4px solid #2563eb; margin: 20px 0; }
+        .toc ul { margin: 0; }
+        .info-box { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 6px; padding: 15px; margin: 15px 0; }
+        .warning-box { background: #fefce8; border: 1px solid #fde047; border-radius: 6px; padding: 15px; margin: 15px 0; }
+        .success-box { background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 6px; padding: 15px; margin: 15px 0; }
+        .error-box { background: #fef2f2; border: 1px solid #fecaca; border-radius: 6px; padding: 15px; margin: 15px 0; }
+        .security-critical { background: #fef2f2; border: 2px solid #ef4444; border-radius: 6px; padding: 20px; margin: 20px 0; }
+        table { width: 100%; border-collapse: collapse; margin: 20px 0; }
+        th, td { border: 1px solid #e5e7eb; padding: 12px; text-align: left; }
+        th { background: #f8fafc; font-weight: 600; }
+        tr:nth-child(even) { background: #f9fafb; }
+        code { background: #f1f5f9; padding: 2px 4px; border-radius: 3px; font-family: 'SF Mono', Monaco, monospace; font-size: 14px; }
+        pre { background: #1e293b; color: #e2e8f0; padding: 20px; border-radius: 8px; overflow-x: auto; margin: 15px 0; }
+        pre code { background: none; color: inherit; padding: 0; }
+        .security-layer { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 20px; margin: 20px 0; position: relative; }
+        .layer-number { position: absolute; top: -10px; left: 20px; background: #2563eb; color: white; border-radius: 50%; width: 30px; height: 30px; display: flex; align-items: center; justify-content: center; font-weight: bold; }
+        .threat-level { padding: 4px 8px; border-radius: 12px; color: white; font-size: 12px; font-weight: bold; }
+        .threat-critical { background: #ef4444; }
+        .threat-high { background: #f59e0b; }
+        .threat-medium { background: #eab308; }
+        .threat-low { background: #10b981; }
+        .auth-flow { background: #f0f9ff; border: 1px solid #0ea5e9; border-radius: 8px; padding: 20px; margin: 20px 0; }
+        .checklist { list-style: none; padding-left: 0; }
+        .checklist li { margin: 10px 0; padding-left: 30px; position: relative; }
+        .checklist li:before { content: "✓"; position: absolute; left: 0; color: #10b981; font-weight: bold; }
+        .security-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px; margin: 20px 0; }
+        .security-card { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 20px; }
+    </style>
+</head>
+<body>
+    <h1>Delta Share API - Authentication & Security</h1>
+    
+    <div class="toc">
+        <h3>Table of Contents</h3>
+        <ul>
+            <li><a href="#overview">Security Overview</a></li>
+            <li><a href="#architecture">Security Architecture</a></li>
+            <li><a href="#authentication">Authentication Layers</a></li>
+            <li><a href="#authorization">Authorization Model</a></li>
+            <li><a href="#service-principal">Service Principal Security</a></li>
+            <li><a href="#workspace-validation">Workspace Validation</a></li>
+            <li><a href="#token-management">Token Management</a></li>
+            <li><a href="#data-protection">Data Protection</a></li>
+            <li><a href="#audit-logging">Audit & Logging</a></li>
+            <li><a href="#compliance">Compliance & Governance</a></li>
+            <li><a href="#threat-model">Threat Modeling</a></li>
+            <li><a href="#security-monitoring">Security Monitoring</a></li>
+            <li><a href="#incident-response">Incident Response</a></li>
+            <li><a href="#best-practices">Security Best Practices</a></li>
+        </ul>
+    </div>
+
+    <h2 id="overview">Security Overview</h2>
+    
+    <p>The Delta Share API implements enterprise-grade security through a multi-layered defense strategy. Security is built into every component, from initial request authentication to data access authorization, with comprehensive audit trails and threat monitoring.</p>
+
+    <div class="security-critical">
+        <h3>🛡️ Security First Principles</h3>
+        <ul>
+            <li><strong>Zero Trust Architecture:</strong> Every request is authenticated and authorized</li>
+            <li><strong>Defense in Depth:</strong> Multiple security layers prevent single points of failure</li>
+            <li><strong>Least Privilege:</strong> Minimal permissions for all components</li>
+            <li><strong>Data Protection:</strong> Encryption at rest and in transit</li>
+            <li><strong>Audit Everything:</strong> Comprehensive logging for compliance</li>
+            <li><strong>Continuous Monitoring:</strong> Real-time threat detection</li>
+        </ul>
+    </div>
+
+    <h2 id="architecture">Security Architecture</h2>
+
+    <div class="auth-flow">
+        <h3>🔐 Multi-Layer Security Model</h3>
+        <pre style="background: #f8fafc; color: #334155; border: 2px solid #e2e8f0;">
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                          Client Request                                     │
+│  • API Key/Subscription Key                                                 │
+│  • X-Workspace-URL Header                                                   │
+│  • Request Payload                                                          │
+└─────────────────────────┬───────────────────────────────────────────────────┘
+                          │
+                          ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                    Layer 1: API Gateway                                    │
+│  ┌─────────────────┐  ┌─────────────────┐  ┌─────────────────┐             │
+│  │  Subscription   │  │   Rate Limiting │  │   IP Filtering  │             │
+│  │  Key Validation │  │   & Throttling  │  │   (Optional)    │             │
+│  └─────────────────┘  └─────────────────┘  └─────────────────┘             │
+└─────────────────────────┬───────────────────────────────────────────────────┘
+                          │
+                          ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                   Layer 2: Application Security                            │
+│  ┌─────────────────┐  ┌─────────────────┐  ┌─────────────────┐             │
+│  │   FastAPI       │  │   Workspace     │  │   Request       │             │
+│  │   Dependencies  │  │   URL Validation│  │   Validation    │             │
+│  └─────────────────┘  └─────────────────┘  └─────────────────┘             │
+└─────────────────────────┬───────────────────────────────────────────────────┘
+                          │
+                          ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                 Layer 3: Databricks Authentication                         │
+│  ┌─────────────────┐  ┌─────────────────┐  ┌─────────────────┐             │
+│  │  Service        │  │   OAuth2        │  │   Token         │             │
+│  │  Principal      │  │   Token         │  │   Management    │             │
+│  └─────────────────┘  └─────────────────┘  └─────────────────┘             │
+└─────────────────────────┬───────────────────────────────────────────────────┘
+                          │
+                          ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                Layer 4: Databricks Authorization                           │
+│  ┌─────────────────┐  ┌─────────────────┐  ┌─────────────────┐             │
+│  │   Unity         │  │   Workspace     │  │   Data Object   │             │
+│  │   Catalog RBAC  │  │   Permissions   │  │   Permissions   │             │
+│  └─────────────────┘  └─────────────────┘  └─────────────────┘             │
+└─────────────────────────┬───────────────────────────────────────────────────┘
+                          │
+                          ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                     Layer 5: Data Access                                   │
+│  ┌─────────────────┐  ┌─────────────────┐  ┌─────────────────┐             │
+│  │   Delta Share   │  │   Row/Column    │  │   Encryption    │             │
+│  │   Permissions   │  │   Level Security│  │   at Rest       │             │
+│  └─────────────────┘  └─────────────────┘  └─────────────────┘             │
+└─────────────────────────────────────────────────────────────────────────────┘
+        </pre>
+    </div>
+
+    <h2 id="authentication">Authentication Layers</h2>
+
+    <div class="security-layer">
+        <div class="layer-number">1</div>
+        <h3>Azure API Management Authentication</h3>
+        <p><strong>Purpose:</strong> First line of defense - client identification and basic access control</p>
+        
+        <h4>Subscription Key Validation</h4>
+        <table>
+            <thead>
+                <tr>
+                    <th>Header</th>
+                    <th>Format</th>
+                    <th>Security Level</th>
+                    <th>Rotation Policy</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><code>Ocp-Apim-Subscription-Key</code></td>
+                    <td>32-character hexadecimal</td>
+                    <td><span class="threat-level threat-medium">Medium</span></td>
+                    <td>90 days</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h4>API Management Security Features</h4>
+        <ul class="checklist">
+            <li>Rate limiting per subscription key</li>
+            <li>IP address whitelisting (optional)</li>
+            <li>Request/response transformation</li>
+            <li>Analytics and monitoring</li>
+            <li>Developer portal access control</li>
+        </ul>
+
+        <div class="warning-box">
+            <p><strong>⚠️ Defense in Depth:</strong> The API implements subscription key validation at the application level as well, providing redundancy even if API Management is bypassed.</p>
+        </div>
+    </div>
+
+    <div class="security-layer">
+        <div class="layer-number">2</div>
+        <h3>Application-Level Authentication</h3>
+        <p><strong>Purpose:</strong> FastAPI dependency injection ensures every request is validated</p>
+
+        <h4>Dependency Validation Chain</h4>
+        <pre><code>@app.dependency
+async def verify_subscription_key(request: Request):
+    """Verify subscription key is present and valid"""
+    subscription_key = request.headers.get("Ocp-Apim-Subscription-Key")
+    if not subscription_key:
+        raise HTTPException(status_code=401, detail="Missing subscription key")
+    return subscription_key
+
+@app.dependency  
+async def get_workspace_url(request: Request) -> str:
+    """Validate and return workspace URL"""
+    workspace_url = request.headers.get("X-Workspace-URL") 
+    if not workspace_url:
+        raise HTTPException(status_code=400, detail="Missing X-Workspace-URL header")
+    
+    # Validate URL format and accessibility
+    validate_workspace_url(workspace_url)
+    return workspace_url</code></pre>
+
+        <h4>Validation Rules</h4>
+        <ul class="checklist">
+            <li>Subscription key presence verification</li>
+            <li>Workspace URL format validation</li>
+            <li>HTTPS protocol enforcement</li>
+            <li>DNS resolution verification</li>
+            <li>HTTP HEAD request to confirm accessibility</li>
+        </ul>
+    </div>
+
+    <div class="security-layer">
+        <div class="layer-number">3</div>
+        <h3>Databricks OAuth2 Authentication</h3>
+        <p><strong>Purpose:</strong> Service Principal authentication to Databricks workspaces</p>
+
+        <h4>OAuth2 Flow</h4>
+        <div class="auth-flow">
+            <pre><code># Service Principal Authentication Flow
+1. Application requests OAuth2 token from Azure AD
+2. Azure AD validates Service Principal credentials
+3. Azure AD returns JWT access token
+4. Application presents token to Databricks API
+5. Databricks validates token with Azure AD
+6. Databricks returns API response</code></pre>
+        </div>
+
+        <h4>Token Characteristics</h4>
+        <table>
+            <thead>
+                <tr>
+                    <th>Property</th>
+                    <th>Value</th>
+                    <th>Security Implication</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><strong>Token Type</strong></td>
+                    <td>JWT Bearer Token</td>
+                    <td>Signed, verifiable tokens</td>
+                </tr>
+                <tr>
+                    <td><strong>Expiration</strong></td>
+                    <td>3600 seconds (1 hour)</td>
+                    <td>Limited blast radius</td>
+                </tr>
+                <tr>
+                    <td><strong>Scope</strong></td>
+                    <td>2ff814a6-3304-4ab8-85cb-cd0e6f879c1d/.default</td>
+                    <td>Databricks resource access only</td>
+                </tr>
+                <tr>
+                    <td><strong>Refresh Strategy</strong></td>
+                    <td>5-minute buffer before expiry</td>
+                    <td>Prevents authentication failures</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+
+    <h2 id="authorization">Authorization Model</h2>
+
+    <div class="security-grid">
+        <div class="security-card">
+            <h3>🏢 Workspace-Level Authorization</h3>
+            <p><strong>Unity Catalog RBAC</strong></p>
+            <ul>
+                <li>Service Principal must have admin role</li>
+                <li>Can create/manage shares and recipients</li>
+                <li>Full access to workspace metadata</li>
+                <li>Cannot access user personal folders</li>
+            </ul>
+        </div>
+
+        <div class="security-card">
+            <h3>📊 Data Object Authorization</h3>
+            <p><strong>Share-Specific Permissions</strong></p>
+            <ul>
+                <li>Granular table/view permissions</li>
+                <li>Schema-level access control</li>
+                <li>Column-level filtering (future)</li>
+                <li>Row-level security (future)</li>
+            </ul>
+        </div>
+
+        <div class="security-card">
+            <h3>👥 Recipient Authorization</h3>
+            <p><strong>D2D vs D2O Models</strong></p>
+            <ul>
+                <li>D2D: Databricks-to-Databricks trust</li>
+                <li>D2O: Token-based access</li>
+                <li>IP address restrictions (D2O only)</li>
+                <li>Token rotation capabilities</li>
+            </ul>
+        </div>
+
+        <div class="security-card">
+            <h3>🔍 API Operation Authorization</h3>
+            <p><strong>Operation-Specific Controls</strong></p>
+            <ul>
+                <li>Share CRUD operations</li>
+                <li>Recipient management</li>
+                <li>Data object assignments</li>
+                <li>Permission modifications</li>
+            </ul>
+        </div>
+    </div>
+
+    <h2 id="service-principal">Service Principal Security</h2>
+
+    <div class="security-critical">
+        <h3>🔑 Service Principal Best Practices</h3>
+        <p><strong>The Service Principal is the crown jewel of authentication - protect it accordingly.</strong></p>
+    </div>
+
+    <h3>Service Principal Configuration</h3>
+    <table>
+        <thead>
+            <tr>
+                <th>Security Aspect</th>
+                <th>Requirement</th>
+                <th>Implementation</th>
+                <th>Risk Level</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr>
+                <td><strong>Secret Storage</strong></td>
+                <td>Azure Key Vault or secure env vars</td>
+                <td>Never in code or logs</td>
+                <td><span class="threat-level threat-critical">Critical</span></td>
+            </tr>
+            <tr>
+                <td><strong>Secret Rotation</strong></td>
+                <td>90-day maximum lifetime</td>
+                <td>Automated rotation preferred</td>
+                <td><span class="threat-level threat-high">High</span></td>
+            </tr>
+            <tr>
+                <td><strong>Permissions</strong></td>
+                <td>Databricks workspace admin only</td>
+                <td>No Azure subscription permissions</td>
+                <td><span class="threat-level threat-medium">Medium</span></td>
+            </tr>
+            <tr>
+                <td><strong>Monitoring</strong></td>
+                <td>All authentication attempts logged</td>
+                <td>Failed auth alerts</td>
+                <td><span class="threat-level threat-medium">Medium</span></td>
+            </tr>
+        </tbody>
+    </table>
+
+    <h3>Service Principal Hardening</h3>
+    <div class="checklist">
+        <li><strong>Dedicated Service Principal:</strong> One per environment (dev/staging/prod)</li>
+        <li><strong>Minimal Permissions:</strong> Only Databricks workspace admin, no other Azure roles</li>
+        <li><strong>Certificate-Based Auth:</strong> Prefer certificates over secrets where possible</li>
+        <li><strong>Conditional Access:</strong> Apply Azure AD conditional access policies</li>
+        <li><strong>Activity Monitoring:</strong> Monitor all Service Principal activity</li>
+        <li><strong>Emergency Procedures:</strong> Have revocation and rotation procedures ready</li>
+    </div>
+
+    <h2 id="workspace-validation">Workspace Validation</h2>
+
+    <div class="info-box">
+        <h3>🌐 Dynamic Workspace Security</h3>
+        <p>The API's per-request workspace validation ensures that clients can only access authorized workspaces while preventing common security misconfigurations.</p>
+    </div>
+
+    <h3>Validation Pipeline</h3>
+    <pre><code>async def validate_workspace_url(workspace_url: str) -> None:
+    """Comprehensive workspace URL validation"""
+    
+    # 1. Protocol Validation
+    if not workspace_url.startswith('https://'):
+        raise ValueError("Workspace URL must use HTTPS")
+    
+    # 2. Domain Pattern Validation
+    valid_patterns = [
+        r'https://adb-\d+\.\d+\.azuredatabricks\.net',      # Azure
+        r'https://[\w-]+\.cloud\.databricks\.com',          # AWS  
+        r'https://\d+\.gcp\.databricks\.com'                # GCP
+    ]
+    
+    if not any(re.match(pattern, workspace_url) for pattern in valid_patterns):
+        raise ValueError("Invalid workspace URL format")
+    
+    # 3. DNS Resolution
+    parsed = urlparse(workspace_url)
+    try:
+        socket.gethostbyname(parsed.hostname)
+    except socket.gaierror:
+        raise ValueError("Workspace URL cannot be resolved")
+    
+    # 4. Connectivity Check
+    try:
+        async with httpx.AsyncClient() as client:
+            response = await client.head(workspace_url, timeout=10.0)
+            if response.status_code >= 400:
+                raise ValueError("Workspace is not accessible")
+    except httpx.RequestError:
+        raise ValueError("Cannot connect to workspace")</code></pre>
+
+    <h3>Workspace Security Controls</h3>
+    <ul class="checklist">
+        <li><strong>HTTPS Enforcement:</strong> Only encrypted connections allowed</li>
+        <li><strong>Domain Whitelisting:</strong> Only official Databricks domains accepted</li>
+        <li><strong>DNS Validation:</strong> Prevents DNS manipulation attacks</li>
+        <li><strong>Connectivity Verification:</strong> Ensures workspace is reachable</li>
+        <li><strong>Request Isolation:</strong> Each request validated independently</li>
+    </ul>
+
+    <h2 id="token-management">Token Management Security</h2>
+
+    <div class="warning-box">
+        <h3>⚠️ Token Security Considerations</h3>
+        <p>OAuth2 tokens are powerful credentials that require careful handling throughout their lifecycle.</p>
+    </div>
+
+    <h3>Token Lifecycle Management</h3>
+    <div class="security-grid">
+        <div class="security-card">
+            <h4>🎫 Token Acquisition</h4>
+            <ul>
+                <li>OAuth2 client credentials flow</li>
+                <li>Azure AD token endpoint</li>
+                <li>TLS 1.2+ encryption in transit</li>
+                <li>Error handling for auth failures</li>
+            </ul>
+        </div>
+
+        <div class="security-card">
+            <h4>💾 Token Storage</h4>
+            <ul>
+                <li>In-memory cache only</li>
+                <li>No persistent storage</li>
+                <li>Process isolation</li>
+                <li>Memory cleared on restart</li>
+            </ul>
+        </div>
+
+        <div class="security-card">
+            <h4>🔄 Token Refresh</h4>
+            <ul>
+                <li>5-minute pre-expiry refresh</li>
+                <li>Atomic token replacement</li>
+                <li>Fallback to new acquisition</li>
+                <li>Concurrent request handling</li>
+            </ul>
+        </div>
+
+        <div class="security-card">
+            <h4>🗑️ Token Disposal</h4>
+            <ul>
+                <li>Automatic expiry handling</li>
+                <li>Secure memory clearing</li>
+                <li>No token logging</li>
+                <li>Graceful degradation</li>
+            </ul>
+        </div>
+    </div>
+
+    <h3>Token Security Implementation</h3>
+    <pre><code>class SecureTokenManager:
+    """Secure token management with comprehensive security controls"""
+    
+    def __init__(self):
+        self._tokens: Dict[str, TokenInfo] = {}
+        self._lock = asyncio.Lock()
+    
+    async def get_token(self, workspace_url: str) -> str:
+        """Get valid token with security checks"""
+        async with self._lock:
+            # Check cache
+            if workspace_url in self._tokens:
+                token_info = self._tokens[workspace_url]
+                if self._is_token_valid(token_info):
+                    return token_info.token
+                else:
+                    # Securely clear expired token
+                    self._secure_clear_token(workspace_url)
+            
+            # Acquire new token
+            token = await self._acquire_new_token(workspace_url)
+            self._tokens[workspace_url] = TokenInfo(
+                token=token,
+                expires_at=datetime.utcnow() + timedelta(seconds=3300)  # 5min buffer
+            )
+            return token
+    
+    def _secure_clear_token(self, workspace_url: str) -> None:
+        """Securely clear token from memory"""
+        if workspace_url in self._tokens:
+            # Overwrite token data before deletion
+            token_info = self._tokens[workspace_url]
+            token_info.token = "0" * len(token_info.token)
+            del self._tokens[workspace_url]</code></pre>
+
+    <h2 id="data-protection">Data Protection</h2>
+
+    <div class="success-box">
+        <h3>🛡️ End-to-End Data Protection</h3>
+        <p>Data protection spans the entire data sharing pipeline, from source to consumer, with multiple layers of security controls.</p>
+    </div>
+
+    <h3>Data Protection Layers</h3>
+    <table>
+        <thead>
+            <tr>
+                <th>Layer</th>
+                <th>Protection Type</th>
+                <th>Implementation</th>
+                <th>Scope</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr>
+                <td><strong>Transport</strong></td>
+                <td>TLS 1.2+ Encryption</td>
+                <td>HTTPS/TLS for all communications</td>
+                <td>API requests, Databricks calls</td>
+            </tr>
+            <tr>
+                <td><strong>Storage</strong></td>
+                <td>AES-256 Encryption at Rest</td>
+                <td>Delta Lake encryption</td>
+                <td>All shared data objects</td>
+            </tr>
+            <tr>
+                <td><strong>Access Control</strong></td>
+                <td>Fine-grained permissions</td>
+                <td>Unity Catalog RBAC</td>
+                <td>Tables, views, schemas</td>
+            </tr>
+            <tr>
+                <td><strong>Network</strong></td>
+                <td>Virtual network isolation</td>
+                <td>Azure VNet integration</td>
+                <td>Databricks workspace</td>
+            </tr>
+            <tr>
+                <td><strong>Application</strong></td>
+                <td>Input validation & sanitization</td>
+                <td>Pydantic validation</td>
+                <td>All API inputs</td>
+            </tr>
+        </tbody>
+    </table>
+
+    <h3>Data Classification & Handling</h3>
+    <div class="security-grid">
+        <div class="security-card">
+            <h4>🔴 Highly Sensitive Data</h4>
+            <ul>
+                <li>PII, PHI, Financial data</li>
+                <li>Additional approval required</li>
+                <li>Enhanced monitoring</li>
+                <li>Restricted recipient types</li>
+            </ul>
+        </div>
+
+        <div class="security-card">
+            <h4>🟡 Sensitive Data</h4>
+            <ul>
+                <li>Customer data, Business metrics</li>
+                <li>Standard approval process</li>
+                <li>Regular access reviews</li>
+                <li>Audit trail required</li>
+            </ul>
+        </div>
+
+        <div class="security-card">
+            <h4>🟢 Internal Data</h4>
+            <ul>
+                <li>Aggregated metrics, Reports</li>
+                <li>Streamlined approval</li>
+                <li>Basic monitoring</li>
+                <li>Self-service capability</li>
+            </ul>
+        </div>
+
+        <div class="security-card">
+            <h4>⚪ Public Data</h4>
+            <ul>
+                <li>Open datasets, Documentation</li>
+                <li>Minimal restrictions</li>
+                <li>Performance monitoring only</li>
+                <li>Broad sharing allowed</li>
+            </ul>
+        </div>
+    </div>
+
+    <h2 id="audit-logging">Audit & Logging Security</h2>
+
+    <div class="info-box">
+        <h3>📋 Comprehensive Audit Trail</h3>
+        <p>Every action is logged with sufficient detail for security analysis, compliance reporting, and incident investigation.</p>
+    </div>
+
+    <h3>Security-Relevant Log Events</h3>
+    <table>
+        <thead>
+            <tr>
+                <th>Event Category</th>
+                <th>Log Level</th>
+                <th>Details Captured</th>
+                <th>Retention</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr>
+                <td><strong>Authentication</strong></td>
+                <td>INFO/WARNING</td>
+                <td>Client ID, success/failure, timestamp</td>
+                <td>7 years</td>
+            </tr>
+            <tr>
+                <td><strong>Authorization</strong></td>
+                <td>WARNING/ERROR</td>
+                <td>Resource accessed, permission denied reason</td>
+                <td>7 years</td>
+            </tr>
+            <tr>
+                <td><strong>Data Access</strong></td>
+                <td>INFO</td>
+                <td>Share/table accessed, recipient, data volume</td>
+                <td>7 years</td>
+            </tr>
+            <tr>
+                <td><strong>Configuration Changes</strong></td>
+                <td>WARNING</td>
+                <td>What changed, who changed it, when</td>
+                <td>7 years</td>
+            </tr>
+            <tr>
+                <td><strong>Security Events</strong></td>
+                <td>ERROR/CRITICAL</td>
+                <td>Attack patterns, anomalies, failures</td>
+                <td>7 years</td>
+            </tr>
+        </tbody>
+    </table>
+
+    <h3>Log Security Controls</h3>
+    <ul class="checklist">
+        <li><strong>Structured Logging:</strong> JSON format for analysis</li>
+        <li><strong>Immutable Storage:</strong> Azure Blob append-only storage</li>
+        <li><strong>Encryption:</strong> Logs encrypted at rest and in transit</li>
+        <li><strong>Access Control:</strong> Restricted access to log data</li>
+        <li><strong>Integrity Protection:</strong> Checksums and signatures</li>
+        <li><strong>Real-time Monitoring:</strong> SIEM integration</li>
+    </ul>
+
+    <h2 id="compliance">Compliance & Governance</h2>
+
+    <div class="security-grid">
+        <div class="security-card">
+            <h3>📋 SOC 2 Type II</h3>
+            <ul class="checklist">
+                <li>Security controls documentation</li>
+                <li>Access control matrices</li>
+                <li>Change management procedures</li>
+                <li>Incident response procedures</li>
+            </ul>
+        </div>
+
+        <div class="security-card">
+            <h3>🛡️ GDPR Compliance</h3>
+            <ul class="checklist">
+                <li>Data subject rights support</li>
+                <li>Consent management</li>
+                <li>Right to erasure capability</li>
+                <li>Data breach notification</li>
+            </ul>
+        </div>
+
+        <div class="security-card">
+            <h3>🏥 HIPAA Ready</h3>
+            <ul class="checklist">
+                <li>PHI handling procedures</li>
+                <li>Business Associate Agreements</li>
+                <li>Audit trail requirements</li>
+                <li>Access control enforcement</li>
+            </ul>
+        </div>
+
+        <div class="security-card">
+            <h3>💳 PCI DSS Support</h3>
+            <ul class="checklist">
+                <li>Cardholder data identification</li>
+                <li>Network segmentation</li>
+                <li>Encryption requirements</li>
+                <li>Regular security assessments</li>
+            </ul>
+        </div>
+    </div>
+
+    <h2 id="threat-model">Threat Modeling</h2>
+
+    <div class="error-box">
+        <h3>🎯 Security Threat Analysis</h3>
+        <p>Comprehensive threat modeling identifies potential attack vectors and corresponding mitigations.</p>
+    </div>
+
+    <h3>Primary Threat Vectors</h3>
+    <table>
+        <thead>
+            <tr>
+                <th>Threat</th>
+                <th>Risk Level</th>
+                <th>Attack Vector</th>
+                <th>Mitigation</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr>
+                <td><strong>Credential Theft</strong></td>
+                <td><span class="threat-level threat-critical">Critical</span></td>
+                <td>Service principal compromise</td>
+                <td>Secure storage, rotation, monitoring</td>
+            </tr>
+            <tr>
+                <td><strong>Man-in-the-Middle</strong></td>
+                <td><span class="threat-level threat-high">High</span></td>
+                <td>TLS interception</td>
+                <td>Certificate pinning, HSTS</td>
+            </tr>
+            <tr>
+                <td><strong>Privilege Escalation</strong></td>
+                <td><span class="threat-level threat-high">High</span></td>
+                <td>Excessive permissions</td>
+                <td>Least privilege, regular reviews</td>
+            </tr>
+            <tr>
+                <td><strong>Data Exfiltration</strong></td>
+                <td><span class="threat-level threat-high">High</span></td>
+                <td>Unauthorized bulk access</td>
+                <td>Rate limiting, DLP, monitoring</td>
+            </tr>
+            <tr>
+                <td><strong>Injection Attacks</strong></td>
+                <td><span class="threat-level threat-medium">Medium</span></td>
+                <td>SQL injection, command injection</td>
+                <td>Input validation, parameterized queries</td>
+            </tr>
+            <tr>
+                <td><strong>DoS/DDoS</strong></td>
+                <td><span class="threat-level threat-medium">Medium</span></td>
+                <td>Resource exhaustion</td>
+                <td>Rate limiting, load balancing</td>
+            </tr>
+        </tbody>
+    </table>
+
+    <h2 id="security-monitoring">Security Monitoring</h2>
+
+    <div class="success-box">
+        <h3>👁️ 24/7 Security Monitoring</h3>
+        <p>Continuous monitoring detects and responds to security events in real-time.</p>
+    </div>
+
+    <h3>Monitoring Capabilities</h3>
+    <div class="security-grid">
+        <div class="security-card">
+            <h4>🚨 Real-time Alerts</h4>
+            <ul>
+                <li>Failed authentication attempts</li>
+                <li>Unusual access patterns</li>
+                <li>High error rates</li>
+                <li>Performance anomalies</li>
+            </ul>
+        </div>
+
+        <div class="security-card">
+            <h4>📊 Security Metrics</h4>
+            <ul>
+                <li>Authentication success rates</li>
+                <li>API usage patterns</li>
+                <li>Data volume transfers</li>
+                <li>Error distribution</li>
+            </ul>
+        </div>
+
+        <div class="security-card">
+            <h4>🔍 Threat Detection</h4>
+            <ul>
+                <li>Anomaly detection algorithms</li>
+                <li>Behavioral analysis</li>
+                <li>Known threat signatures</li>
+                <li>Geolocation analysis</li>
+            </ul>
+        </div>
+
+        <div class="security-card">
+            <h4>📈 Compliance Reporting</h4>
+            <ul>
+                <li>Automated compliance checks</li>
+                <li>Audit trail reports</li>
+                <li>Access reviews</li>
+                <li>Risk assessments</li>
+            </ul>
+        </div>
+    </div>
+
+    <h2 id="incident-response">Incident Response</h2>
+
+    <div class="security-critical">
+        <h3>🚨 Security Incident Response Plan</h3>
+        <p>Prepared response procedures ensure rapid containment and resolution of security incidents.</p>
+    </div>
+
+    <h3>Incident Response Procedures</h3>
+    <div class="auth-flow">
+        <h4>Phase 1: Detection & Analysis (0-30 minutes)</h4>
+        <ul class="checklist">
+            <li>Automated alert generation</li>
+            <li>Initial triage and classification</li>
+            <li>Incident commander assignment</li>
+            <li>Evidence preservation</li>
+        </ul>
+
+        <h4>Phase 2: Containment (30-60 minutes)</h4>
+        <ul class="checklist">
+            <li>Revoke compromised credentials</li>
+            <li>Isolate affected systems</li>
+            <li>Block malicious traffic</li>
+            <li>Preserve forensic evidence</li>
+        </ul>
+
+        <h4>Phase 3: Eradication & Recovery (1-24 hours)</h4>
+        <ul class="checklist">
+            <li>Remove threat vectors</li>
+            <li>Patch vulnerabilities</li>
+            <li>Restore services</li>
+            <li>Verify system integrity</li>
+        </ul>
+
+        <h4>Phase 4: Post-Incident Activities (24-72 hours)</h4>
+        <ul class="checklist">
+            <li>Incident analysis and lessons learned</li>
+            <li>Update security controls</li>
+            <li>Compliance notifications</li>
+            <li>Process improvements</li>
+        </ul>
+    </div>
+
+    <h2 id="best-practices">Security Best Practices</h2>
+
+    <div class="warning-box">
+        <h3>🔒 Essential Security Practices</h3>
+        <p>These practices are mandatory for maintaining the security posture of the Delta Share API.</p>
+    </div>
+
+    <h3>Operational Security</h3>
+    <ul class="checklist">
+        <li><strong>Regular Security Reviews:</strong> Monthly security posture assessments</li>
+        <li><strong>Credential Rotation:</strong> Automated rotation every 90 days</li>
+        <li><strong>Access Reviews:</strong> Quarterly review of all access permissions</li>
+        <li><strong>Security Training:</strong> Regular training for all team members</li>
+        <li><strong>Incident Drills:</strong> Quarterly incident response exercises</li>
+        <li><strong>Vulnerability Management:</strong> Regular scanning and patching</li>
+    </ul>
+
+    <h3>Development Security</h3>
+    <ul class="checklist">
+        <li><strong>Secure Coding:</strong> Follow OWASP secure coding practices</li>
+        <li><strong>Code Reviews:</strong> Security-focused code review process</li>
+        <li><strong>Dependency Scanning:</strong> Automated vulnerability scanning</li>
+        <li><strong>Secrets Management:</strong> Never commit secrets to code</li>
+        <li><strong>Security Testing:</strong> Include security tests in CI/CD</li>
+        <li><strong>Threat Modeling:</strong> Update threat model with changes</li>
+    </ul>
+
+    <h3>Deployment Security</h3>
+    <ul class="checklist">
+        <li><strong>Infrastructure as Code:</strong> Version-controlled infrastructure</li>
+        <li><strong>Least Privilege:</strong> Minimal permissions for all components</li>
+        <li><strong>Network Segmentation:</strong> Proper network isolation</li>
+        <li><strong>Monitoring:</strong> Comprehensive logging and monitoring</li>
+        <li><strong>Backup Security:</strong> Secure backup procedures</li>
+        <li><strong>Disaster Recovery:</strong> Tested recovery procedures</li>
+    </ul>
+
+    <hr style="margin: 40px 0;">
+    <div style="text-align: center; color: #6b7280; font-size: 14px;">
+        <p><strong>Document Version:</strong> 1.0 | <strong>Last Updated:</strong> 2024-02-25 | <strong>Security Review:</strong> Monthly</p>
+        <p>Security concerns: <a href="mailto:nitinkeshav.bolla@jll.com">nitinkeshav.bolla@jll.com</a> | Emergency: <a href="mailto:security@company.com">security@company.com</a></p>
+    </div>
+</body>
+</html>

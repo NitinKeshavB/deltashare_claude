@@ -26,6 +26,7 @@ class AzureBlobLogHandler:
         storage_account_url: str,
         container_name: str = "logging",
         sas_url: Optional[str] = None,
+        connection_string: Optional[str] = None,
     ):
         """
         Initialize Azure Blob Storage handler.
@@ -33,11 +34,13 @@ class AzureBlobLogHandler:
         Args:
             storage_account_url: Azure Storage Account URL (e.g., https://<account>.blob.core.windows.net)
             container_name: Container name for logs (default: logging)
-            sas_url: Azure Storage SAS URL (fallback if managed identity fails)
+            sas_url: Azure Storage SAS URL (highest priority auth method)
+            connection_string: Azure Storage connection string (fallback between SAS URL and managed identity)
         """
         self.storage_account_url = storage_account_url
         self.container_name = container_name
         self.sas_url = sas_url
+        self.connection_string = connection_string
         self.blob_service_client = None
         self.container_client = None
         self._auth_method = None  # Track which auth method was used
@@ -441,15 +444,15 @@ class AzureBlobLogHandler:
     def _ensure_container(self) -> bool:
         """Initialize client and ensure container exists, creating it if needed.
 
-        Tries SAS URL first (fastest, no hanging), falls back to managed identity if SAS URL not provided.
+        Auth priority: SAS URL > connection string > managed identity.
         """
         if not AZURE_SDK_AVAILABLE:
             self._last_error = "Azure SDK not available"
             return False
 
-        # Initialize client (try SAS URL first, then managed identity)
+        # Initialize client (SAS URL > connection string > managed identity)
         if not self.blob_service_client:
-            # Try SAS URL first (fastest, no hanging)
+            # 1. Try SAS URL first (fastest, no hanging)
             if self.sas_url:
                 try:
                     sas_url_clean = self.sas_url.strip('"').strip("'")
@@ -473,8 +476,20 @@ class AzureBlobLogHandler:
                 except Exception as sas_error:
                     self._last_error = f"Failed to initialize with SAS URL: {sas_error}"
                     return False
+
+            # 2. Try connection string (works locally and in Azure without managed identity)
+            elif self.connection_string:
+                try:
+                    self.blob_service_client = BlobServiceClient.from_connection_string(  # type: ignore
+                        self.connection_string
+                    )
+                    self._auth_method = "connection_string"
+                except Exception as conn_error:
+                    self._last_error = f"Failed to initialize with connection string: {conn_error}"
+                    return False
+
+            # 3. Fall back to managed identity (only in Azure Web App)
             else:
-                # SAS URL not provided, try managed identity (only in Azure Web App)
                 import os
 
                 if DefaultAzureCredential is not None and os.getenv("WEBSITE_INSTANCE_ID"):
@@ -488,7 +503,9 @@ class AzureBlobLogHandler:
                         self._last_error = f"Managed identity failed: {mi_error}"
                         return False
                 else:
-                    self._last_error = "SAS URL not provided and managed identity not available (not in Azure Web App)"
+                    self._last_error = (
+                        "No auth method available: SAS URL, connection string, " "and managed identity all unavailable"
+                    )
                     return False
 
         # Ensure container client is ready (no network calls here - just create client object)
@@ -786,6 +803,7 @@ class AzureBlobLogHandler:
             "failed_upload_count": self._failed_upload_count,
             "last_error": self._last_error,
             "sas_url_provided": self.sas_url is not None,
+            "connection_string_provided": self.connection_string is not None,
             "queue_size": queue_size,  # Number of logs waiting to be uploaded
             "worker_running": worker_running,  # Is batch worker running
             "batch_size": self._batch_size,  # Logs per batch

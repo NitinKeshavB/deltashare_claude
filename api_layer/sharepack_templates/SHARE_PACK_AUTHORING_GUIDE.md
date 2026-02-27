@@ -1,0 +1,479 @@
+# Share Pack Authoring Guide
+
+Complete reference for authoring Share Pack YAML/Excel files for the **NEW**, **UPDATE**, and **DELETE** provisioning strategies.
+
+---
+
+## Table of Contents
+
+1. [Overview](#overview)
+2. [Metadata Section](#metadata-section)
+3. [NEW Strategy](#new-strategy)
+4. [UPDATE Strategy](#update-strategy)
+5. [DELETE Strategy](#delete-strategy)
+6. [Recipient Configuration](#recipient-configuration)
+7. [Share Configuration](#share-configuration)
+8. [Pipeline Configuration](#pipeline-configuration)
+9. [Validation Rules](#validation-rules)
+10. [Complete Examples](#complete-examples)
+
+---
+
+## Overview
+
+| Strategy | Purpose | Config Format |
+|----------|---------|---------------|
+| **NEW** | Create shares, recipients, and pipelines from scratch | Full YAML with recipients, shares, pipelines |
+| **UPDATE** | Modify existing resources selectively (add/remove assets, update configs) | Full YAML; only specified sections are changed |
+| **DELETE** | Remove shares, recipients, and their pipelines | Name-only config: recipient names, share names |
+
+---
+
+## Metadata Section
+
+**Required for all strategies.** Use `metadata` (or `sharepack` at top level) with these fields:
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `workspace_url` | string | Yes | Databricks workspace URL (HTTPS) |
+| `strategy` | string | No | `NEW` (default), `UPDATE`, or `DELETE` |
+| `contact_email` | string | Yes | Contact email |
+| `business_line` | string | Yes | Tenant/business line name |
+| `delta_share_region` | string | Yes | `AM` or `EMEA` |
+| `configurator` | string | Yes | AD group or comma-separated emails |
+| `approver` | string | Yes | AD group or comma-separated emails |
+| `executive_team` | string | Yes | AD group or comma-separated emails |
+| `requestor` | string | Yes | Email of person submitting |
+| `servicenow` | string | Yes | ServiceNow ticket number or link |
+| `version` | string | No | Default `1.0` |
+| `approver_status` | string | No | `approved`, `declined`, `request_more_info`, `pending` (default: `approved`) |
+| `project_name` | string | No | Project name |
+| `description` | string | No | Share pack description |
+| `client` | string | No | Client name |
+| `last_updated` | string | No | Last updated timestamp |
+| `owner` | string | No | Owner |
+
+---
+
+## NEW Strategy
+
+Creates all resources from scratch. Use when provisioning a new data sharing setup.
+
+### Required Sections
+
+- `metadata` (with `workspace_url`, `strategy: NEW` or omit strategy)
+- At least one of: `recipient`, `share`
+
+### Recipient Options (NEW)
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `name` | string | Yes | Unique recipient name |
+| `type` | string | Yes | `D2D` or `D2O` |
+| `recipient` | string | No | Recipient email (identification only) |
+| `description` / `comment` | string | No | Recipient description |
+| `recipient_databricks_org` | string | Yes (D2D) | Format: `cloud:region:uuid` (e.g. `azure:eastus:12345678-...`) |
+| `recipient_ips` | list | No (D2O) | Complete list of IPs/CIDR (declarative) |
+| `recipient_ips_to_add` | list | No (D2O) | IPs to add (explicit) |
+| `recipient_ips_to_remove` | list | No (D2O) | IPs to remove (explicit) |
+| `token_expiry` | int | No (D2O) | Days (0 = Databricks default 120) |
+| `token_rotation` | bool | No | Enable token rotation |
+
+### Share Options (NEW)
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `name` | string | Yes | Share name |
+| `description` / `comment` | string | No | Share description |
+| `share_assets` | list | No | Complete list of assets (declarative) |
+| `share_assets_to_add` | list | No | Assets to add (explicit) |
+| `share_assets_to_remove` | list | No | Assets to remove (explicit) |
+| `recipients` | list | No | Complete list of recipient names (declarative) |
+| `recipients_to_add` | list | No | Recipients to add (explicit) |
+| `recipients_to_remove` | list | No | Recipients to remove (explicit) |
+| `delta_share` | object | Yes (if pipelines) | Target workspace config |
+| `pipelines` | list | No | Pipeline configs |
+
+### Asset Format
+
+- **Tables/Views:** `catalog.schema.table_name` or `catalog.schema.view_name`
+- **Schemas:** `catalog.schema_name` (two-part)
+
+---
+
+## UPDATE Strategy
+
+Modifies existing resources selectively. Only specified sections are changed; unspecified sections are left unchanged.
+
+### Key Behaviors
+
+- **Selective updates:** Only modifies resources present in the YAML
+- **Explicit approach (recommended):** Use `share_assets_to_add`, `share_assets_to_remove`, `recipients_to_add`, `recipients_to_remove`
+- **Pipeline cleanup:** Automatically deletes pipelines for removed assets; verifies pipelines for newly added assets
+- **Rollback on failure:** Databricks changes are rolled back if any step fails
+- **UPDATE cannot create new pipelines:** Only modifies existing ones. Use NEW strategy to create pipelines.
+
+### Share Asset Approaches (UPDATE)
+
+**Explicit (recommended):**
+```yaml
+share_assets_to_add:
+  - catalog.schema.new_table
+share_assets_to_remove:
+  - catalog.schema.old_table
+```
+
+**Declarative:**
+```yaml
+share_assets:
+  - catalog.schema.table1
+  - catalog.schema.table2
+```
+*Warning:* Replaces ALL assets. Omitting an existing asset removes it.
+
+**Mixed (declarative + add only):**
+```yaml
+share_assets:
+  - catalog.schema.existing_table
+share_assets_to_add:
+  - catalog.schema.new_table
+```
+
+### Recipient Approaches (UPDATE)
+
+**Explicit:**
+```yaml
+recipients_to_add:
+  - new_recipient
+recipients_to_remove:
+  - old_recipient
+```
+
+**Declarative:**
+```yaml
+recipients:
+  - recipient_a
+  - recipient_b
+```
+
+### Recipient IP Approaches (UPDATE, D2O only)
+
+**Explicit:**
+```yaml
+recipient_ips_to_add:
+  - 192.168.1.0/24
+  - 10.0.0.100
+recipient_ips_to_remove:
+  - 10.0.0.50
+```
+
+**Declarative:**
+```yaml
+recipient_ips:
+  - 192.168.1.0/24
+  - 10.0.0.100
+```
+
+---
+
+## DELETE Strategy
+
+Removes shares, recipients, and their pipelines. **Name-only config** — no full resource definitions.
+
+### Required
+
+- `metadata.workspace_url` (required)
+- `metadata.strategy: DELETE`
+- At least one of: `recipient`, `share`
+
+### Recipient Format (DELETE)
+
+List of names only:
+
+```yaml
+recipient:
+  - recipient_name_1
+  - recipient_name_2
+```
+
+Or with objects:
+```yaml
+recipient:
+  - name: recipient_name_1
+  - name: recipient_name_2
+```
+
+### Share Format (DELETE)
+
+**Names only:**
+```yaml
+share:
+  - share_name_1
+  - share_name_2
+```
+
+**With optional explicit pipeline names:**
+```yaml
+share:
+  - name: share_name_1
+    pipelines: []   # All pipelines deleted automatically
+  - name: share_name_2
+    pipelines:
+      - pipeline_prefix_1
+      - pipeline_prefix_2
+```
+
+### Execution Order
+
+1. **Pipelines** (unschedule + delete) — for each share
+2. **Shares** — delete from Databricks
+3. **Recipients** — delete from Databricks
+
+### Pipeline Behavior (DELETE)
+
+- **All pipelines for each share are always deleted**
+- If `pipelines` is listed: those are deleted first; remaining pipelines are then deleted
+- **Listing only some pipeline names does NOT preserve the rest** — unlisted pipelines are also deleted
+- To avoid confusion: either list ALL pipeline names or omit `pipelines` entirely
+
+### Discovery
+
+- Uses DB records first
+- Falls back to Databricks search by share name when no DB records exist
+
+---
+
+## Recipient Configuration
+
+### D2D (Databricks-to-Databricks)
+
+| Field | Required | Description |
+|-------|----------|-------------|
+| `name` | Yes | Unique recipient name |
+| `type` | Yes | `D2D` |
+| `recipient_databricks_org` | Yes | Format: `cloud:region:uuid` |
+| `recipient` | No | Email for identification |
+| `description` | No | Description |
+
+*D2D does not support IP access lists.*
+
+### D2O (Databricks-to-Open)
+
+| Field | Required | Description |
+|-------|----------|-------------|
+| `name` | Yes | Unique recipient name |
+| `type` | Yes | `D2O` |
+| `recipient` | No | Email for identification |
+| `description` | No | Description |
+| `recipient_ips` | No | Complete IP list (declarative) |
+| `recipient_ips_to_add` | No | IPs to add (explicit) |
+| `recipient_ips_to_remove` | No | IPs to remove (explicit) |
+| `token_expiry` | No | Days (0 = default 120) |
+| `token_rotation` | No | Enable token rotation |
+
+---
+
+## Share Configuration
+
+### DeltaShareConfig (required when pipelines present)
+
+| Field | Required | Description |
+|-------|----------|-------------|
+| `ext_catalog_name` | Yes | Target catalog name |
+| `ext_schema_name` | Yes | Target schema name |
+| `tags` | No | List of tags |
+
+---
+
+## Pipeline Configuration
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `name_prefix` | string | Yes | Pipeline name prefix (pipeline = `{prefix}_{asset}`) |
+| `source_asset` | string | Yes | Source table: `catalog.schema.table` |
+| `target_asset` | string | No | Target table name |
+| `description` / `comment` | string | No | Pipeline description |
+| `schedule` | object/string | Yes | `{cron: "...", timezone: "..."}` or `"continuous"` |
+| `notification` | list | No | Email/AD group list |
+| `tags` | dict | No | Key-value tags |
+| `serverless` | bool | No | Use serverless compute (default: false) |
+| `scd_type` | string | No | `1`, `2`, or `full_refresh` (default: `2`) |
+| `key_columns` | string | Yes (SCD2) | Comma-separated key columns |
+| `ext_catalog_name` | string | No | Override target catalog |
+| `ext_schema_name` | string | No | Override target schema |
+
+### Schedule Format
+
+**Cron:**
+```yaml
+schedule:
+  cron: "0 0 12 * * ?"
+  timezone: "America/New_York"
+```
+
+**Continuous:**
+```yaml
+schedule: "continuous"
+```
+
+---
+
+## Validation Rules
+
+### Share Assets
+
+- No overlap: asset cannot be in both `share_assets_to_add` and `share_assets_to_remove`
+- Cannot mix: `share_assets` (declarative) with `share_assets_to_remove` (explicit)
+- Can mix: `share_assets` with `share_assets_to_add`
+
+### Recipients
+
+- No overlap: recipient cannot be in both `recipients_to_add` and `recipients_to_remove`
+- Cannot mix: `recipients` (declarative) with `recipients_to_remove` (explicit)
+
+### Recipient IPs (D2O)
+
+- No overlap: IP cannot be in both `recipient_ips_to_add` and `recipient_ips_to_remove`
+
+### Desired State (UPDATE)
+
+```python
+desired_assets = (current_assets | assets_to_add) - assets_to_remove
+desired_recipients = (current_recipients | recipients_to_add) - recipients_to_remove
+```
+
+---
+
+## Complete Examples
+
+### NEW Strategy - Full Provisioning
+
+```yaml
+metadata:
+  version: "1.0"
+  strategy: "NEW"
+  workspace_url: "https://adb-xxx.azuredatabricks.net"
+  contact_email: "data.team@company.com"
+  business_line: "Data Engineering"
+  delta_share_region: "AM"
+  configurator: "data-engineering-team"
+  approver: "data-governance"
+  executive_team: "data-leadership"
+  requestor: "user@company.com"
+  servicenow: "REQ123456"
+
+recipient:
+  - name: partner_company
+    type: D2D
+    recipient_databricks_org: "azure:eastus:12345678-1234-1234-1234-123456789012"
+    description: "Partner company recipient"
+
+  - name: external_client
+    type: D2O
+    description: "External client"
+    recipient_ips_to_add:
+      - "192.168.1.0/24"
+      - "10.0.0.100"
+    token_expiry: 90
+
+share:
+  - name: analytics_share
+    description: "Shared analytics data"
+    share_assets_to_add:
+      - catalog.schema.sales_table
+      - catalog.schema.customer_view
+    recipients_to_add:
+      - partner_company
+      - external_client
+    delta_share:
+      ext_catalog_name: customer_analytics
+      ext_schema_name: shared_data
+      tags:
+        - analytics
+    pipelines:
+      - name_prefix: "scd2"
+        source_asset: "catalog.bronze.raw_sales"
+        key_columns: "sale_id,timestamp"
+        scd_type: "2"
+        schedule:
+          cron: "0 0 6 * * ?"
+          timezone: "UTC"
+        notification:
+          - "team@company.com"
+        serverless: true
+```
+
+### UPDATE Strategy - Incremental Changes
+
+```yaml
+metadata:
+  strategy: "UPDATE"
+  workspace_url: "https://adb-xxx.azuredatabricks.net"
+  contact_email: "data.team@company.com"
+  business_line: "Data Engineering"
+  delta_share_region: "AM"
+  configurator: "data-engineering-team"
+  approver: "data-governance"
+  executive_team: "data-leadership"
+  requestor: "user@company.com"
+  servicenow: "REQ123457"
+
+recipient:
+  - name: new_partner
+    type: D2D
+    recipient_databricks_org: "azure:eastus:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    description: "New partner added in Q2"
+
+share:
+  - name: analytics_share
+    share_assets_to_add:
+      - catalog.schema.transactions_2024_q2
+      - catalog.schema.metrics_2024_q2
+    share_assets_to_remove:
+      - catalog.schema.transactions_2023_q4
+    recipients_to_add:
+      - new_partner
+    recipients_to_remove:
+      - old_partner
+```
+
+### DELETE Strategy - Teardown
+
+```yaml
+metadata:
+  strategy: "DELETE"
+  workspace_url: "https://adb-xxx.azuredatabricks.net"
+  contact_email: "data.team@company.com"
+  business_line: "Data Engineering"
+  delta_share_region: "AM"
+  configurator: "data-engineering-team"
+  approver: "data-governance"
+  executive_team: "data-leadership"
+  requestor: "user@company.com"
+  servicenow: "REQ123458"
+
+recipient:
+  - external_client
+  - partner_company
+
+share:
+  - analytics_share
+  - name: sales_share
+    pipelines:
+      - scd2_sales
+      - scd2_customers
+```
+
+---
+
+## Quick Reference
+
+| Strategy | Recipient | Share | Pipelines |
+|----------|-----------|-------|-----------|
+| **NEW** | Full config (name, type, D2D/D2O options) | Full config (assets, recipients, delta_share, pipelines) | Full config |
+| **UPDATE** | Full or partial (only changed fields) | Full or partial (explicit add/remove preferred) | Update existing only |
+| **DELETE** | Names only | Names only, optional `pipelines: [names]` | All deleted per share |
+
+---
+
+**See also:** [Share Assets - Explicit Approach](SHARE_ASSETS_EXPLICIT_APPROACH.md) for detailed explicit vs declarative guidance.
