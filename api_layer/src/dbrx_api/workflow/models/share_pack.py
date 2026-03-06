@@ -337,7 +337,8 @@ class PipelineConfig(BaseModel):
     schedule: Union[CronSchedule, str, Dict[str, Any]]  # Cron schedule, "continuous", or old v1.0 dict format
     notification: List[str] = Field(default_factory=list)  # Email/AD group list
     tags: Dict[str, str] = Field(default_factory=dict)  # Key-value tags
-    serverless: bool = False  # Use serverless compute
+    serverless: bool = True  # Use serverless compute (default: True)
+    cluster_config: Optional[Dict[str, Any]] = None  # Cluster config when serverless=False
     scd_type: str = "2"  # "1", "2", or "full_refresh"
     key_columns: str = ""  # Comma-separated (required for SCD2)
     ext_catalog_name: Optional[str] = None  # Override target catalog (falls back to delta_share config)
@@ -444,6 +445,14 @@ class PipelineConfig(BaseModel):
         # Validate key_columns for SCD2
         if self.scd_type == "2" and not self.key_columns:
             raise ValueError("key_columns required for scd_type='2'")
+
+        # Auto-populate cluster_config with defaults when serverless=False
+        if not self.serverless and self.cluster_config is None:
+            self.cluster_config = {
+                "label": "dltshr",
+                "node_type_id": "Standard_D4s_v3",
+                "autoscale": {"min_workers": 1, "max_workers": 5, "mode": "ENHANCED"},
+            }
 
         return self
 

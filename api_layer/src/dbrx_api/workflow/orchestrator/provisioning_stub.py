@@ -103,7 +103,7 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
 
             # For production:
             # for pipeline_config in pipelines:
-            #     result = create_pipeline(workspace_url, pipeline_config, ...)
+            #     result = create_dlt_pipeline_serverless(workspace_url, pipeline_config, ...)
             #     if isinstance(result, str):
             #         raise Exception(f"Failed to create pipeline: {result}")
 

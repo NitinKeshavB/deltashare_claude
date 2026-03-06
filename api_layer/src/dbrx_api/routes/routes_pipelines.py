@@ -5,7 +5,8 @@ from typing import Union
 from databricks.sdk.service.pipelines import CreatePipelineResponse
 from databricks.sdk.service.pipelines import GetPipelineResponse
 from dbrx_api.dependencies import get_workspace_url
-from dbrx_api.jobs.dbrx_pipelines import create_pipeline as create_pipeline_sdk
+from dbrx_api.jobs.dbrx_pipelines import create_dlt_pipeline_cluster as create_pipeline_cluster_sdk
+from dbrx_api.jobs.dbrx_pipelines import create_dlt_pipeline_serverless as create_pipeline_serverless_sdk
 from dbrx_api.jobs.dbrx_pipelines import delete_pipeline as delete_pipeline_sdk
 from dbrx_api.jobs.dbrx_pipelines import get_pipeline_by_name as get_pipeline_by_name_sdk
 from dbrx_api.jobs.dbrx_pipelines import list_pipelines as list_pipelines_sdk
@@ -243,6 +244,7 @@ async def list_pipelines_all(
 
 @ROUTER_DBRX_PIPELINES.post(
     "/pipelines/{pipeline_name}",
+    summary="Create DLT Pipeline",
     responses={
         status.HTTP_201_CREATED: {
             "description": "Pipeline created successfully",
@@ -276,7 +278,7 @@ async def list_pipelines_all(
         },
     },
 )
-async def create_pipeline(
+async def create_dlt_pipeline(
     request: Request,
     response: Response,
     create_request: CreatePipelineRequest,
@@ -329,17 +331,36 @@ async def create_pipeline(
             detail=f"Pipeline already exists: {pipeline_name}",
         )
 
-    # Create the pipeline with validated configuration
-    pipeline = create_pipeline_sdk(
-        dltshr_workspace_url=workspace_url,
-        pipeline_name=pipeline_name,
-        target_catalog_name=create_request.target_catalog_name,
-        target_schema_name=create_request.target_schema_name,
-        configuration=configuration_dict,
-        notifications_list=create_request.notifications_list,
-        tags=create_request.tags,
-        serverless=create_request.serverless,
-    )
+    # Dispatch to serverless or cluster SDK based on request
+    if create_request.serverless:
+        logger.info("Creating serverless pipeline", pipeline_name=pipeline_name)
+        pipeline = create_pipeline_serverless_sdk(
+            dltshr_workspace_url=workspace_url,
+            pipeline_name=pipeline_name,
+            target_catalog_name=create_request.target_catalog_name,
+            target_schema_name=create_request.target_schema_name,
+            configuration=configuration_dict,
+            notifications_list=create_request.notifications_list,
+            tags=create_request.tags,
+            serverless=True,
+        )
+    else:
+        cluster_config_dict = create_request.cluster_config.model_dump() if create_request.cluster_config else None
+        logger.info(
+            "Creating pipeline with cluster",
+            pipeline_name=pipeline_name,
+            cluster_config=cluster_config_dict,
+        )
+        pipeline = create_pipeline_cluster_sdk(
+            dltshr_workspace_url=workspace_url,
+            pipeline_name=pipeline_name,
+            target_catalog_name=create_request.target_catalog_name,
+            target_schema_name=create_request.target_schema_name,
+            configuration=configuration_dict,
+            notifications_list=create_request.notifications_list,
+            tags=create_request.tags,
+            cluster_config=cluster_config_dict,
+        )
 
     if isinstance(pipeline, str):
         logger.error("Failed to create pipeline", pipeline_name=pipeline_name, error=pipeline)
@@ -804,7 +825,7 @@ async def update_pipeline_parameters(
                 "application/json": {
                     "example": {
                         "message": "Pipeline 'my-pipeline' libraries updated successfully",
-                        "library_path": "/Workspace/Shared/.bundle/dab_project/prod/files/citibike_etl/dlt/pattern/pattern-load.py",
+                        "library_path": "/Workspace/Shared/dltshr/dbrx_patterns/prod/files/src/pipelines_pattern_load.py",
                     }
                 }
             },

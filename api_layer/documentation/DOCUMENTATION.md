@@ -481,7 +481,8 @@ The application auto-detects the configuration source:
 |----------|-------------|
 | `list_pipelines()` | List DLT pipelines |
 | `get_pipeline_by_name()` | Get single pipeline |
-| `create_pipeline()` | Create DLT pipeline with validations |
+| `create_dlt_pipeline_serverless()` | Create serverless DLT pipeline with validations |
+| `create_dlt_pipeline_cluster()` | Create DLT pipeline with dedicated cluster (Standard_D4s_v3 default) |
 | `delete_pipeline()` | Delete by pipeline_id |
 | `update_pipeline_continuous()` | Enable/disable continuous mode |
 | `pipeline_full_refresh()` | Trigger full refresh |

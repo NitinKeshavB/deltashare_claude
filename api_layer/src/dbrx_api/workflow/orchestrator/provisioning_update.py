@@ -16,7 +16,8 @@ from typing import List
 from uuid import UUID
 from uuid import uuid4
 
-from dbrx_api.jobs.dbrx_pipelines import create_pipeline
+from dbrx_api.jobs.dbrx_pipelines import create_dlt_pipeline_cluster
+from dbrx_api.jobs.dbrx_pipelines import create_dlt_pipeline_serverless
 from dbrx_api.jobs.dbrx_pipelines import list_pipelines_with_search_criteria
 from dbrx_api.jobs.dbrx_pipelines import update_pipeline_target_configuration
 from dbrx_api.jobs.dbrx_schedule import create_schedule_for_pipeline
@@ -560,17 +561,29 @@ async def _create_pipeline(
 
         logger.info(f"Creating pipeline: {pipeline_name} (source: {source_asset}, target: {target_asset})")
 
-        # Create pipeline
-        result = create_pipeline(
-            dltshr_workspace_url=workspace_url,
-            pipeline_name=pipeline_name,
-            target_catalog_name=ext_catalog,
-            target_schema_name=ext_schema,
-            configuration=configuration,
-            notifications_list=pipeline_config.get("notification", []),
-            tags=pipeline_config.get("tags", {}),
-            serverless=pipeline_config.get("serverless", False),
-        )
+        # Dispatch to serverless or cluster SDK
+        if pipeline_config.get("serverless", True):
+            result = create_dlt_pipeline_serverless(
+                dltshr_workspace_url=workspace_url,
+                pipeline_name=pipeline_name,
+                target_catalog_name=ext_catalog,
+                target_schema_name=ext_schema,
+                configuration=configuration,
+                notifications_list=pipeline_config.get("notification", []),
+                tags=pipeline_config.get("tags", {}),
+                serverless=True,
+            )
+        else:
+            result = create_dlt_pipeline_cluster(
+                dltshr_workspace_url=workspace_url,
+                pipeline_name=pipeline_name,
+                target_catalog_name=ext_catalog,
+                target_schema_name=ext_schema,
+                configuration=configuration,
+                notifications_list=pipeline_config.get("notification", []),
+                tags=pipeline_config.get("tags", {}),
+                cluster_config=pipeline_config.get("cluster_config"),
+            )
 
         if isinstance(result, str):
             error_msg = f"Failed to create pipeline {pipeline_name}: {result}"

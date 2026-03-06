@@ -14,6 +14,7 @@ from dbrx_api.monitoring.logger import configure_logger
 from dbrx_api.monitoring.request_context import RequestContextMiddleware
 from dbrx_api.routes.routes_catalog import ROUTER_CATALOG
 from dbrx_api.routes.routes_health import ROUTER_HEALTH
+from dbrx_api.routes.routes_jobs import ROUTER_DBRX_JOBS
 from dbrx_api.routes.routes_metrics import ROUTER_DBRX_METRICS
 from dbrx_api.routes.routes_pipelines import ROUTER_DBRX_PIPELINES
 from dbrx_api.routes.routes_recipient import ROUTER_RECIPIENT
@@ -227,6 +228,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(ROUTER_RECIPIENT, prefix="/api")
     app.include_router(ROUTER_SHARE, prefix="/api")
     app.include_router(ROUTER_DBRX_PIPELINES, prefix="/api")
+    app.include_router(ROUTER_DBRX_JOBS, prefix="/api")
     app.include_router(ROUTER_DBRX_SCHEDULE, prefix="/api")
     app.include_router(ROUTER_DBRX_METRICS, prefix="/api")
 

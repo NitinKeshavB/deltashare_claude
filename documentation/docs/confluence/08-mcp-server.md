@@ -40,7 +40,7 @@ AI Agent / Chatbot / Cursor
 │   create_recipient()        │
 │   add_recipients_to_share() │
 │   get_pipeline()            │
-│   create_pipeline()         │
+│   create_dlt_pipeline_serverless()│
 │   list_schedules()          │
 │   upload_share_pack()       │
 │   get_share_pack_status()   │
@@ -99,7 +99,8 @@ These tools are safe to call without confirmation. They read existing state.
 | `rotate_recipient_token` | `PUT /api/recipients/{name}/tokens/rotate` | Rotate D2O bearer token |
 | `add_recipient_ips` | `PUT /api/recipients/{name}/ipaddress/add` | Add IPs to D2O access list |
 | `revoke_recipient_ips` | `PUT /api/recipients/{name}/ipaddress/revoke` | Remove IPs from access list |
-| `create_pipeline` | `POST /api/pipelines/{name}` | Create DLT pipeline |
+| `create_dlt_pipeline_serverless` | `POST /api/pipelines/{name}` | Create serverless DLT pipeline |
+| `create_dlt_pipeline_cluster` | `POST /api/pipelines/{name}` | Create DLT pipeline with cluster |
 | `delete_pipeline` | `DELETE /api/pipelines/{name}` | Delete pipeline (destructive) |
 | `update_pipeline_config` | `PUT /api/pipelines/{name}/configuration` | Update keys/target_table |
 | `update_pipeline_continuous` | `PUT /api/pipelines/{name}/continuous` | Toggle continuous mode |
@@ -159,11 +160,11 @@ The MCP server injects these headers into every outbound API call. The AI agent 
 }
 ```
 
-### create_pipeline
+### create_dlt_pipeline_serverless
 
 ```json
 {
-  "name": "create_pipeline",
+  "name": "create_dlt_pipeline_serverless",
   "description": "Create a new DLT pipeline for SCD1 or SCD2 data replication.",
   "inputSchema": {
     "type": "object",
@@ -949,7 +950,7 @@ Goal: "Provision a new data pipeline for sales data"
 Agent plan:
   1. list_catalogs → check if target catalog exists
   2. create_catalog → if needed
-  3. create_pipeline → with SCD2 config
+  3. create_dlt_pipeline_serverless → with SCD2 config (or create_dlt_pipeline_cluster if serverless=false)
   4. create_schedule → daily at 6 AM
   5. get_pipeline_metrics → verify first run status
 ```

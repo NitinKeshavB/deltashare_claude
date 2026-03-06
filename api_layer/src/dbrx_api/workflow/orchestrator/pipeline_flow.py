@@ -16,7 +16,8 @@ from typing import Tuple
 from uuid import uuid4
 
 from dbrx_api.dltshr.share import add_data_object_to_share
-from dbrx_api.jobs.dbrx_pipelines import create_pipeline
+from dbrx_api.jobs.dbrx_pipelines import create_dlt_pipeline_cluster
+from dbrx_api.jobs.dbrx_pipelines import create_dlt_pipeline_serverless
 from dbrx_api.jobs.dbrx_pipelines import delete_pipeline
 from dbrx_api.jobs.dbrx_pipelines import find_pipelines_by_source_and_target
 from dbrx_api.jobs.dbrx_pipelines import get_pipeline_by_name
@@ -195,16 +196,28 @@ def _create_pipeline_and_schedule(
         "pipelines.scd_type": pipeline_config.get("scd_type", "2"),
     }
 
-    result = create_pipeline(
-        dltshr_workspace_url=workspace_url,
-        pipeline_name=pipeline_name,
-        target_catalog_name=target_catalog,
-        target_schema_name=target_schema,
-        configuration=configuration,
-        notifications_list=pipeline_config.get("notification", []),
-        tags=pipeline_config.get("tags", {}),
-        serverless=pipeline_config.get("serverless", False),
-    )
+    if pipeline_config.get("serverless", True):
+        result = create_dlt_pipeline_serverless(
+            dltshr_workspace_url=workspace_url,
+            pipeline_name=pipeline_name,
+            target_catalog_name=target_catalog,
+            target_schema_name=target_schema,
+            configuration=configuration,
+            notifications_list=pipeline_config.get("notification", []),
+            tags=pipeline_config.get("tags", {}),
+            serverless=True,
+        )
+    else:
+        result = create_dlt_pipeline_cluster(
+            dltshr_workspace_url=workspace_url,
+            pipeline_name=pipeline_name,
+            target_catalog_name=target_catalog,
+            target_schema_name=target_schema,
+            configuration=configuration,
+            notifications_list=pipeline_config.get("notification", []),
+            tags=pipeline_config.get("tags", {}),
+            cluster_config=pipeline_config.get("cluster_config"),
+        )
 
     if isinstance(result, str):
         err_lower = result.lower()
