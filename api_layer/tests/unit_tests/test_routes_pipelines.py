@@ -595,7 +595,7 @@ class TestCreatePipelineEndpoint:
 
         with (
             patch("dbrx_api.routes.routes_pipelines.get_pipeline_by_name_sdk") as mock_get,
-            patch("dbrx_api.routes.routes_pipelines.create_pipeline_sdk") as mock_create,
+            patch("dbrx_api.routes.routes_pipelines.create_pipeline_serverless_sdk") as mock_create,
         ):
             mock_get.return_value = None
             mock_create.return_value = CreatePipelineResponse(pipeline_id="new-id-123")
@@ -659,3 +659,152 @@ class TestCreatePipelineEndpoint:
             )
 
             assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
+class TestCreatePipelineWithCluster:
+    """Tests for POST /pipelines/{pipeline_name} with serverless=False (cluster mode)."""
+
+    def test_create_pipeline_with_cluster_success(
+        self,
+        client,
+        mock_auth_token,
+    ):
+        """Test creating pipeline with cluster uses cluster SDK and default config."""
+        from databricks.sdk.service.pipelines import CreatePipelineResponse
+
+        with (
+            patch("dbrx_api.routes.routes_pipelines.get_pipeline_by_name_sdk") as mock_get,
+            patch("dbrx_api.routes.routes_pipelines.create_pipeline_cluster_sdk") as mock_create,
+        ):
+            mock_get.return_value = None
+            mock_create.return_value = CreatePipelineResponse(pipeline_id="cluster-id-456")
+
+            response = client.post(
+                f"{API_BASE}/pipelines/cluster-pipeline",
+                json={
+                    "target_catalog_name": "cat",
+                    "target_schema_name": "schema",
+                    "configuration": {
+                        "pipelines.source_table": "catalog.schema.table",
+                        "pipelines.keys": "id",
+                        "pipelines.target_table": "t",
+                        "pipelines.scd_type": "2",
+                    },
+                    "serverless": False,
+                },
+            )
+
+            assert response.status_code == status.HTTP_201_CREATED
+            mock_create.assert_called_once()
+            call_kwargs = mock_create.call_args[1]
+            assert call_kwargs["cluster_config"] is not None
+            assert call_kwargs["cluster_config"]["node_type_id"] == "Standard_D4s_v3"
+            assert call_kwargs["cluster_config"]["autoscale"]["mode"] == "ENHANCED"
+
+    def test_create_pipeline_with_cluster_custom_node_type(
+        self,
+        client,
+        mock_auth_token,
+    ):
+        """Test creating pipeline with a custom node_type_id override."""
+        from databricks.sdk.service.pipelines import CreatePipelineResponse
+
+        with (
+            patch("dbrx_api.routes.routes_pipelines.get_pipeline_by_name_sdk") as mock_get,
+            patch("dbrx_api.routes.routes_pipelines.create_pipeline_cluster_sdk") as mock_create,
+        ):
+            mock_get.return_value = None
+            mock_create.return_value = CreatePipelineResponse(pipeline_id="cluster-id-789")
+
+            response = client.post(
+                f"{API_BASE}/pipelines/custom-cluster-pipeline",
+                json={
+                    "target_catalog_name": "cat",
+                    "target_schema_name": "schema",
+                    "configuration": {
+                        "pipelines.source_table": "catalog.schema.table",
+                        "pipelines.keys": "id",
+                        "pipelines.target_table": "t",
+                        "pipelines.scd_type": "2",
+                    },
+                    "serverless": False,
+                    "cluster_config": {
+                        "node_type_id": "Standard_D8s_v3",
+                    },
+                },
+            )
+
+            assert response.status_code == status.HTTP_201_CREATED
+            mock_create.assert_called_once()
+            call_kwargs = mock_create.call_args[1]
+            assert call_kwargs["cluster_config"]["node_type_id"] == "Standard_D8s_v3"
+            assert call_kwargs["cluster_config"]["autoscale"]["min_workers"] == 1
+            assert call_kwargs["cluster_config"]["autoscale"]["max_workers"] == 5
+
+    def test_create_pipeline_cluster_config_ignored_when_serverless(
+        self,
+        client,
+        mock_auth_token,
+    ):
+        """Test that cluster_config is ignored when serverless=True."""
+        from databricks.sdk.service.pipelines import CreatePipelineResponse
+
+        with (
+            patch("dbrx_api.routes.routes_pipelines.get_pipeline_by_name_sdk") as mock_get,
+            patch("dbrx_api.routes.routes_pipelines.create_pipeline_serverless_sdk") as mock_create,
+        ):
+            mock_get.return_value = None
+            mock_create.return_value = CreatePipelineResponse(pipeline_id="serverless-id")
+
+            response = client.post(
+                f"{API_BASE}/pipelines/serverless-pipeline",
+                json={
+                    "target_catalog_name": "cat",
+                    "target_schema_name": "schema",
+                    "configuration": {
+                        "pipelines.source_table": "catalog.schema.table",
+                        "pipelines.keys": "id",
+                        "pipelines.target_table": "t",
+                        "pipelines.scd_type": "2",
+                    },
+                    "serverless": True,
+                    "cluster_config": {"node_type_id": "Standard_D8s_v3"},
+                },
+            )
+
+            assert response.status_code == status.HTTP_201_CREATED
+            mock_create.assert_called_once()
+
+    def test_create_pipeline_default_is_serverless(
+        self,
+        client,
+        mock_auth_token,
+    ):
+        """Test that omitting serverless field defaults to serverless=True."""
+        from databricks.sdk.service.pipelines import CreatePipelineResponse
+
+        with (
+            patch("dbrx_api.routes.routes_pipelines.get_pipeline_by_name_sdk") as mock_get,
+            patch("dbrx_api.routes.routes_pipelines.create_pipeline_serverless_sdk") as mock_create,
+            patch("dbrx_api.routes.routes_pipelines.create_pipeline_cluster_sdk") as mock_cluster,
+        ):
+            mock_get.return_value = None
+            mock_create.return_value = CreatePipelineResponse(pipeline_id="default-id")
+
+            response = client.post(
+                f"{API_BASE}/pipelines/default-pipeline",
+                json={
+                    "target_catalog_name": "cat",
+                    "target_schema_name": "schema",
+                    "configuration": {
+                        "pipelines.source_table": "catalog.schema.table",
+                        "pipelines.keys": "id",
+                        "pipelines.target_table": "t",
+                        "pipelines.scd_type": "2",
+                    },
+                },
+            )
+
+            assert response.status_code == status.HTTP_201_CREATED
+            mock_create.assert_called_once()
+            mock_cluster.assert_not_called()

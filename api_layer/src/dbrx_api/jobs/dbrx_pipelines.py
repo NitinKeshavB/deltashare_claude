@@ -15,6 +15,8 @@ try:
     from databricks.sdk.service.pipelines import GetPipelineResponse
     from databricks.sdk.service.pipelines import Notifications
     from databricks.sdk.service.pipelines import PipelineCluster
+    from databricks.sdk.service.pipelines import PipelineClusterAutoscale
+    from databricks.sdk.service.pipelines import PipelineClusterAutoscaleMode
     from databricks.sdk.service.pipelines import PipelineLibrary
     from databricks.sdk.service.pipelines import PipelineState
     from databricks.sdk.service.pipelines import PipelineStateInfo
@@ -618,7 +620,87 @@ def validate_pipeline_keys(
         }
 
 
-def create_pipeline(
+def validate_sequence_by_column(
+    w_client: "WorkspaceClient",
+    source_table: str,
+    sequence_by: str,
+) -> dict:
+    """
+    Validate that the sequence_by (watermark) column exists in the source table.
+
+    Args:
+        w_client: WorkspaceClient instance
+        source_table: Full table name (catalog.schema.table)
+        sequence_by: Column name to use as the watermark/sequence column
+
+    Returns:
+        dict with 'success' (bool) and 'message' (str)
+    """
+    try:
+        sequence_by_stripped = sequence_by.strip()
+        if not sequence_by_stripped:
+            return {
+                "success": False,
+                "message": "sequence_by column cannot be empty",
+            }
+
+        try:
+            table = w_client.tables.get(full_name=source_table)
+
+            if not table or not table.columns:
+                return {
+                    "success": False,
+                    "message": f"Could not retrieve columns from source table '{source_table}'",
+                }
+
+            table_columns = {col.name.lower(): col.name for col in table.columns}
+
+            if sequence_by_stripped.lower() not in table_columns:
+                available_cols = ", ".join(sorted(table_columns.values()))
+                return {
+                    "success": False,
+                    "message": (
+                        f"sequence_by column '{sequence_by_stripped}' does not exist in source table "
+                        f"'{source_table}'. Available columns: {available_cols}"
+                    ),
+                }
+
+            actual_name = table_columns[sequence_by_stripped.lower()]
+            logger.info(
+                "sequence_by column validated",
+                table=source_table,
+                sequence_by=actual_name,
+            )
+            return {
+                "success": True,
+                "message": f"sequence_by column '{actual_name}' exists in source table '{source_table}'",
+            }
+
+        except Exception as e:
+            logger.error(
+                "Error retrieving table schema for sequence_by validation",
+                table=source_table,
+                error=str(e),
+            )
+            return {
+                "success": False,
+                "message": f"Error retrieving schema from source table '{source_table}': {str(e)}",
+            }
+
+    except Exception as e:
+        logger.error(
+            "Unexpected error in validate_sequence_by_column",
+            table=source_table,
+            sequence_by=sequence_by,
+            error=str(e),
+        )
+        return {
+            "success": False,
+            "message": f"Unexpected error validating sequence_by column: {str(e)}",
+        }
+
+
+def create_dlt_pipeline_serverless(
     dltshr_workspace_url: str,
     pipeline_name: str,
     target_catalog_name: str,
@@ -778,13 +860,13 @@ def create_pipeline(
             catalog=target_catalog_name,
             target=target_schema_name,
             configuration=configuration,
-            root_path="/Workspace/Shared/.bundle/dab_project/prod/files/etl/dlt/pattern",
+            root_path="/Workspace/Shared/dltshr/dbrx_patterns/prod/files/src",
             continuous=False,
             serverless=serverless,
             libraries=[
                 PipelineLibrary(
                     file=FileLibrary(
-                        path="/Workspace/Shared/.bundle/dab_project/prod/files/etl/dlt/pattern/pattern-load.py"
+                        path="/Workspace/Shared/dltshr/dbrx_patterns/prod/files/src/pipelines_pattern_load.py"
                     )
                 )
             ],
@@ -804,6 +886,228 @@ def create_pipeline(
 
     except Exception as e:
         return _handle_pipeline_error(e, "create", pipeline_name)
+
+
+def create_dlt_pipeline_cluster(
+    dltshr_workspace_url: str,
+    pipeline_name: str,
+    target_catalog_name: str,
+    target_schema_name: str,
+    configuration: dict,
+    notifications_list: list,
+    tags: dict,
+    cluster_config: dict | None = None,
+) -> CreatePipelineResponse | str:
+    """
+    Create a DLT pipeline with a dedicated cluster and comprehensive validations.
+
+    Uses the same 4-step validation as create_dlt_pipeline_serverless but creates
+    the pipeline with serverless=False and an attached PipelineCluster.
+
+    Default cluster config (applied when cluster_config is None or partial):
+        - node_type_id: Standard_D4s_v3
+        - autoscale: min_workers=1, max_workers=5, mode=ENHANCED
+
+    Args:
+        dltshr_workspace_url: Databricks workspace URL
+        pipeline_name: Name for the new pipeline
+        target_catalog_name: Target catalog name
+        target_schema_name: Target schema name
+        configuration: Pipeline configuration dict (pipelines.* keys)
+        notifications_list: Email addresses or AD group names for notifications
+        tags: Pipeline tags dict
+        cluster_config: Cluster configuration dict (optional, defaults applied)
+
+    Returns:
+        CreatePipelineResponse on success, error message string on failure
+    """
+    if not DATABRICKS_SDK_AVAILABLE:
+        raise ImportError("Databricks SDK is not available")
+
+    try:
+        session_token = get_auth_token(datetime.now(timezone.utc))[0]
+        w_client = WorkspaceClient(host=dltshr_workspace_url, token=session_token)
+        pipelines = w_client.pipelines.list_pipelines(filter=f"name like '{pipeline_name}'")
+
+        pipeline_id = None
+        for pipeline in pipelines:
+            pipeline_id = pipeline.pipeline_id
+
+        if pipeline_id:
+            return f"Pipeline already exists: {pipeline_name}"
+
+        source_table = configuration.get("pipelines.source_table")
+        keys = configuration.get("pipelines.keys")
+
+        if not source_table:
+            return "Missing required configuration: pipelines.source_table"
+
+        if not keys:
+            return "Missing required configuration: pipelines.keys"
+
+        logger.info(
+            "Starting pipeline validations (cluster mode)",
+            pipeline_name=pipeline_name,
+            source_table=source_table,
+            target_catalog=target_catalog_name,
+            target_schema=target_schema_name,
+            keys=keys,
+        )
+
+        # Validation 1: Check and create target catalog if needed
+        catalog_validation = validate_and_prepare_catalog(
+            w_client=w_client,
+            catalog_name=target_catalog_name,
+        )
+
+        if not catalog_validation["success"]:
+            logger.error(
+                "Target catalog validation failed",
+                pipeline_name=pipeline_name,
+                error=catalog_validation["message"],
+            )
+            return catalog_validation["message"]
+
+        logger.info(
+            "Target catalog validation passed",
+            pipeline_name=pipeline_name,
+            catalog_exists=catalog_validation["exists"],
+            message=catalog_validation["message"],
+        )
+
+        # Validation 2: Check and create target schema if needed
+        schema_validation = validate_and_prepare_target_schema(
+            w_client=w_client,
+            target_catalog_name=target_catalog_name,
+            target_schema_name=target_schema_name,
+        )
+
+        if not schema_validation["success"]:
+            logger.error(
+                "Target schema validation failed",
+                pipeline_name=pipeline_name,
+                error=schema_validation["message"],
+            )
+            return schema_validation["message"]
+
+        logger.info(
+            "Target schema validation passed",
+            pipeline_name=pipeline_name,
+            schema_created=schema_validation["created"],
+            message=schema_validation["message"],
+        )
+
+        # Validation 3: Check source table and enable CDF if needed
+        source_validation = validate_and_prepare_source_table(
+            w_client=w_client,
+            source_table=source_table,
+        )
+
+        if not source_validation["success"]:
+            logger.error(
+                "Source table validation failed",
+                pipeline_name=pipeline_name,
+                source_table=source_table,
+                error=source_validation["message"],
+            )
+            return source_validation["message"]
+
+        logger.info(
+            "Source table validation passed",
+            pipeline_name=pipeline_name,
+            source_table=source_table,
+            cdf_was_enabled=source_validation["cdf_was_enabled"],
+            message=source_validation["message"],
+        )
+
+        # Validation 4: Verify keys exist in source table
+        keys_validation = validate_pipeline_keys(
+            w_client=w_client,
+            source_table=source_table,
+            keys=keys,
+        )
+
+        if not keys_validation["success"]:
+            logger.error(
+                "Pipeline keys validation failed",
+                pipeline_name=pipeline_name,
+                source_table=source_table,
+                keys=keys,
+                invalid_keys=keys_validation["invalid_keys"],
+                error=keys_validation["message"],
+            )
+            return keys_validation["message"]
+
+        logger.info(
+            "Pipeline keys validation passed",
+            pipeline_name=pipeline_name,
+            source_table=source_table,
+            valid_keys=keys_validation["valid_keys"],
+            message=keys_validation["message"],
+        )
+
+        # All validations passed -- build cluster and create pipeline
+        logger.info(
+            "All validations passed, creating pipeline with cluster",
+            pipeline_name=pipeline_name,
+        )
+
+        cfg = cluster_config or {}
+        autoscale_cfg = cfg.get("autoscale", {})
+
+        cluster = PipelineCluster(
+            label="default",
+            node_type_id=cfg.get("node_type_id", "Standard_D4s_v3"),
+            autoscale=PipelineClusterAutoscale(
+                min_workers=autoscale_cfg.get("min_workers", 1),
+                max_workers=autoscale_cfg.get("max_workers", 5),
+                mode=PipelineClusterAutoscaleMode(autoscale_cfg.get("mode", "ENHANCED")),
+            ),
+            custom_tags=tags,
+        )
+
+        logger.info(
+            "Cluster configuration",
+            pipeline_name=pipeline_name,
+            node_type_id=cluster.node_type_id,
+            min_workers=autoscale_cfg.get("min_workers", 1),
+            max_workers=autoscale_cfg.get("max_workers", 5),
+            mode=autoscale_cfg.get("mode", "ENHANCED"),
+            label=cluster.label,
+        )
+
+        return w_client.pipelines.create(
+            name=pipeline_name,
+            catalog=target_catalog_name,
+            target=target_schema_name,
+            configuration=configuration,
+            root_path="/Workspace/Shared/dltshr/dbrx_patterns/prod/files/src",
+            continuous=False,
+            serverless=False,
+            clusters=[cluster],
+            libraries=[
+                PipelineLibrary(
+                    file=FileLibrary(
+                        path="/Workspace/Shared/dltshr/dbrx_patterns/prod/files/src/pipelines_pattern_load.py"
+                    )
+                )
+            ],
+            notifications=[
+                Notifications(
+                    email_recipients=notifications_list,
+                    alerts=[
+                        "on-update-failure",
+                        "on-update-fatal-failure",
+                        "on-update-success",
+                        "on-flow-failure",
+                    ],
+                )
+            ],
+            tags=tags,
+        )
+
+    except Exception as e:
+        return _handle_pipeline_error(e, "create_cluster", pipeline_name)
 
 
 def delete_pipeline(
@@ -1415,9 +1719,3 @@ def _handle_pipeline_error(error: Exception, operation: str, pipeline_name: str)
     # Unexpected error - log and return generic message
     print(f"✗ Unexpected error during {operation} on pipeline '{pipeline_name}': {error}")
     return f"Failed to {operation} pipeline: {error_msg}"
-
-
-# if __name__ == "__main__":
-#     all_pipelines = get_pipeline_by_name(dltshr_workspace_url="https://adb-3328600036097005.5.azuredatabricks.net/",
-#     pipeline_name="")
-#     print(all_pipelines)

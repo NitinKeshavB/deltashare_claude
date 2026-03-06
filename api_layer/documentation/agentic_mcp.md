@@ -37,7 +37,7 @@
 
 **Value in this codebase:**
 
-- **Tool set**: Each logical operation becomes a tool: e.g. `list_shares`, `get_share`, `create_recipient`, `add_recipients_to_share`, `get_pipeline`, `create_pipeline`, `upload_share_pack`, `get_share_pack_status`, `list_schedules`, etc. Auth (Azure AD + `X-Workspace-URL`) can be passed as tool context or via the MCP client's environment.
+- **Tool set**: Each logical operation becomes a tool: e.g. `list_shares`, `get_share`, `create_recipient`, `add_recipients_to_share`, `get_pipeline`, `create_dlt_pipeline_serverless`, `create_dlt_pipeline_cluster`, `upload_share_pack`, `get_share_pack_status`, `list_schedules`, etc. Auth (Azure AD + `X-Workspace-URL`) can be passed as tool context or via the MCP client's environment.
 - **Single source of truth**: The real implementation stays in the FastAPI app; the MCP server is a thin adapter that calls your API (or reuses the same dependencies). No duplication of business logic.
 - **Ecosystem**: Cursor (or other IDEs) and custom CLIs can "talk" to DeltaShare through the same MCP server (list shares, create recipients, check workflow status) without building a separate integration.
 - **Agentic workflows**: An agent that uses MCP tools can perform the multi-step and discovery flows described in section 1 by composing these tools.
@@ -115,7 +115,7 @@ flowchart TB
     subgraph mcp [MCP Server]
         MCP_Expose["Expose API as tools"]
         MCP_Tools["Tools: list_shares, get_share, create_recipient, add_recipients_to_share"]
-        MCP_More["get_pipeline, create_pipeline, upload_share_pack, get_share_pack_status, list_schedules"]
+        MCP_More["get_pipeline, create_dlt_pipeline_serverless, create_dlt_pipeline_cluster, upload_share_pack, get_share_pack_status, list_schedules"]
         MCP_Auth["Pass auth and X-Workspace-URL as tool context"]
         MCP_Adapter["Thin HTTP adapter to FastAPI or OpenAPI-driven tools"]
     end

@@ -11,6 +11,7 @@ try:
     from databricks.sdk import WorkspaceClient
     from databricks.sdk.service.jobs import CronSchedule
     from databricks.sdk.service.jobs import JobEmailNotifications
+    from databricks.sdk.service.jobs import JobSettings
     from databricks.sdk.service.jobs import PauseStatus
     from databricks.sdk.service.jobs import PipelineTask
     from databricks.sdk.service.jobs import Task
@@ -28,6 +29,7 @@ except ImportError:
     PipelineStateInfo = None  # type: ignore[misc, assignment]
 
 from dbrx_api.dbrx_auth.token_gen import get_auth_token
+from dbrx_api.monitoring.logger import logger
 
 # list schedules
 # get schedule for pipeline
@@ -40,11 +42,13 @@ def list_schedules(
     dltshr_workspace_url: str,
     pipeline_id: Optional[str] = None,
     pipeline_ids: Optional[List[str]] = None,
-    max_results: Optional[int] = None,
-    page_token: Optional[str] = None,
-) -> tuple[List[Dict[str, Any]], Optional[str]]:
+) -> List[Dict[str, Any]]:
     """
     List Databricks job schedules with detailed schedule and notification information.
+
+    Uses the SDK's auto-paginating iterator to retrieve all jobs, then applies
+    client-side filtering. This ensures all matching results are returned
+    regardless of workspace size.
 
     This function retrieves jobs and extracts:
     - Cron schedules (time-based)
@@ -56,47 +60,30 @@ def list_schedules(
         dltshr_workspace_url: Databricks workspace URL
         pipeline_id: Optional single pipeline ID to filter jobs (only jobs containing this pipeline)
         pipeline_ids: Optional list of pipeline IDs to filter jobs (jobs containing any of these pipelines)
-        max_results: Maximum number of jobs to return (None = all jobs, default: 100)
-        page_token: Optional page token for pagination
 
     Returns:
-        Tuple of (schedules_list, next_page_token):
-            - schedules_list: List of dictionaries containing job schedule information:
-                - job_id: Job ID
-                - job_name: Job name
-                - task_types: List of task types (pipeline, notebook, spark_python, sql, etc.)
-                - pipeline_ids: List of pipeline IDs if job contains pipeline tasks
-                - schedule_type: Type of schedule (cron, trigger, continuous, none)
-                - cron_schedule: Cron expression and timezone (if cron-based)
-                - trigger_schedule: Trigger details (if trigger-based)
-                - continuous_settings: Continuous job settings (if continuous)
-                - schedule_status: Schedule status (ACTIVE, PAUSED, NO_SCHEDULE)
-                - notifications: Email and webhook notifications
-            - next_page_token: Token for next page, None if no more results
+        List of dictionaries containing job schedule information:
+            - job_id: Job ID
+            - job_name: Job name
+            - task_types: List of task types (pipeline, notebook, spark_python, sql, etc.)
+            - pipeline_ids: List of pipeline IDs if job contains pipeline tasks
+            - schedule_type: Type of schedule (cron, trigger, continuous, none)
+            - cron_schedule: Cron expression and timezone (if cron-based)
+            - trigger_schedule: Trigger details (if trigger-based)
+            - continuous_settings: Continuous job settings (if continuous)
+            - schedule_status: Schedule status (ACTIVE, PAUSED, NO_SCHEDULE)
+            - notifications: Email and webhook notifications
 
     Raises:
         ImportError: If Databricks SDK is not available
         Exception: If authentication or API call fails
 
     Example:
-        >>> # Get all jobs (up to 100 by default)
-        >>> jobs, next_token = list_schedules("https://adb-123.azuredatabricks.net/")
-        >>>
-        >>> # Get specific number of jobs
-        >>> jobs, next_token = list_schedules(
-        ...     "https://adb-123.azuredatabricks.net/",
-        ...     max_results=50
-        ... )
-        >>>
-        >>> # Get next page
-        >>> jobs, next_token = list_schedules(
-        ...     "https://adb-123.azuredatabricks.net/",
-        ...     max_results=50,
-        ...     page_token=next_token
-        ... )
+        >>> # Get all schedules
+        >>> jobs = list_schedules("https://adb-123.azuredatabricks.net/")
         >>>
         >>> # Filter by pipeline ID
-        >>> pipeline_jobs, next_token = list_schedules(
+        >>> pipeline_jobs = list_schedules(
         ...     "https://adb-123.azuredatabricks.net/",
         ...     pipeline_id="abc123-pipeline-id"
         ... )
@@ -107,41 +94,17 @@ def list_schedules(
     session_token = get_auth_token(datetime.now(dt_timezone.utc))[0]
     w_client = WorkspaceClient(host=dltshr_workspace_url, token=session_token)
 
-    # Set default max_results if not provided
-    if max_results is None:
-        max_results = 100
-
-    # Normalize pipeline filtering - support both single ID and list of IDs
     filter_pipeline_ids = []
     if pipeline_ids:
         filter_pipeline_ids = pipeline_ids
     elif pipeline_id:
         filter_pipeline_ids = [pipeline_id]
 
-    # If filtering by pipeline, fetch more jobs to account for filtering
-    # But respect Databricks API limit of 100 per request
-    if filter_pipeline_ids:
-        fetch_limit = min(max_results * 3, 100)
-    else:
-        fetch_limit = max_results
-
-    # expand_tasks=True includes task details (pipeline IDs) in the list response,
-    # eliminating the need for individual jobs.get() calls (N+1 query problem).
-    jobs_list = w_client.jobs.list(limit=fetch_limit, page_token=page_token, expand_tasks=True)
+    jobs_list = w_client.jobs.list(expand_tasks=True)
 
     all_jobs = []
-    processed_count = 0
-    next_page_token = None
 
     for job_summary in jobs_list:
-        # Capture next_page_token if available (check after processing)
-        if hasattr(jobs_list, "next_page_token"):
-            next_page_token = jobs_list.next_page_token
-
-        # Stop if we have enough results
-        if processed_count >= max_results:
-            break
-
         try:
             # Use job_summary.settings directly — expand_tasks=True already includes
             # task details in the list response, so no individual get() call is needed.
@@ -323,12 +286,11 @@ def list_schedules(
                 "notifications": notifications,
             }
             all_jobs.append(job_info)
-            processed_count += 1
 
         except Exception:
             continue
 
-    return all_jobs, next_page_token
+    return all_jobs
 
 
 def create_schedule_for_pipeline(
@@ -581,6 +543,334 @@ def update_timezone_for_schedule(
         return f"Timezone updated successfully: {job_id} with time zone {time_zone}"
     except Exception as e:
         return f"Error updating schedule for job {job_id} with time zone {time_zone}: {str(e)}"
+
+
+# =============================================================================
+# Pipeline Schedule Notifications (Add / Remove)
+# =============================================================================
+
+
+def _validate_schedule_notification_recipients(
+    w_client: "WorkspaceClient",
+    recipients: list[str],
+) -> dict:
+    """
+    Validate that AD group recipients exist in the Databricks workspace.
+
+    Email addresses are accepted without workspace lookup. Non-email entries
+    (AD group names) are validated against workspace groups.
+
+    Args:
+        w_client: WorkspaceClient instance
+        recipients: List of email addresses or AD group names
+
+    Returns:
+        dict with 'success' (bool) and 'message' (str)
+    """
+    if not recipients:
+        return {"success": True, "message": "No recipients to validate"}
+
+    groups_to_check = [r for r in recipients if "@" not in r]
+    invalid: list[str] = []
+
+    if not groups_to_check:
+        return {"success": True, "message": "No AD groups to validate"}
+
+    try:
+        workspace_groups = {g.display_name.lower() for g in w_client.groups.list() if g.display_name}
+    except Exception as e:
+        logger.warning("Could not retrieve workspace groups, skipping group validation", error=str(e))
+        workspace_groups = None
+
+    if workspace_groups is not None:
+        for group in groups_to_check:
+            if group.lower() not in workspace_groups:
+                invalid.append(group)
+
+    if invalid:
+        return {
+            "success": False,
+            "message": (
+                f"The following AD groups were not found in the workspace: "
+                f"{', '.join(invalid)}. Verify that group names are valid AD groups "
+                f"in the Databricks workspace."
+            ),
+        }
+    return {"success": True, "message": "All AD group recipients are valid"}
+
+
+def add_schedule_notifications(
+    dltshr_workspace_url: str,
+    job_id: str,
+    email_notifications: list[str],
+    email_notification_type: list[str],
+) -> dict | str:
+    """
+    Append email/AD group notifications to a pipeline schedule job.
+
+    Adds the provided recipients to the specified event-type lists. Recipients
+    that are already present in a given list are silently skipped (no duplicates).
+    Existing notifications and recipients are never removed.
+
+    Default event types when none provided: ``["failure", "start"]``
+
+    Validations:
+    1. Job exists
+    2. AD group recipients exist in the workspace
+
+    Args:
+        dltshr_workspace_url: Databricks workspace URL
+        job_id: ID of the schedule job to update
+        email_notifications: List of email addresses or AD group names to add
+        email_notification_type: Event types: 'success', 'start', 'failure'
+
+    Returns:
+        dict with updated notification details on success, error string on failure
+    """
+    if not DATABRICKS_SDK_AVAILABLE:
+        raise ImportError("Databricks SDK is not available")
+
+    try:
+        session_token = get_auth_token(datetime.now(dt_timezone.utc))[0]
+        w_client = WorkspaceClient(host=dltshr_workspace_url, token=session_token)
+
+        job = w_client.jobs.get(job_id=job_id)
+        if not job or not job.settings:
+            return f"Schedule job not found: {job_id}"
+
+        recipient_validation = _validate_schedule_notification_recipients(w_client, email_notifications)
+        if not recipient_validation["success"]:
+            return recipient_validation["message"]
+
+        existing = job.settings.email_notifications
+        new_on_start = list(existing.on_start) if existing and existing.on_start else []
+        new_on_success = list(existing.on_success) if existing and existing.on_success else []
+        new_on_failure = list(existing.on_failure) if existing and existing.on_failure else []
+
+        for recipient in email_notifications:
+            if "start" in email_notification_type:
+                if recipient.lower() not in {r.lower() for r in new_on_start}:
+                    new_on_start.append(recipient)
+            if "success" in email_notification_type:
+                if recipient.lower() not in {r.lower() for r in new_on_success}:
+                    new_on_success.append(recipient)
+            if "failure" in email_notification_type:
+                if recipient.lower() not in {r.lower() for r in new_on_failure}:
+                    new_on_failure.append(recipient)
+
+        updated_notifications = JobEmailNotifications(
+            on_start=new_on_start or None,
+            on_success=new_on_success or None,
+            on_failure=new_on_failure or None,
+        )
+
+        w_client.jobs.update(
+            job_id=job_id,
+            new_settings=JobSettings(email_notifications=updated_notifications),
+        )
+
+        job_name = job.settings.name or f"Job-{job_id}"
+        logger.info("Schedule notifications added", job_name=job_name, job_id=job_id)
+        return {
+            "job_id": int(job_id),
+            "job_name": job_name,
+            "on_start": new_on_start,
+            "on_success": new_on_success,
+            "on_failure": new_on_failure,
+        }
+
+    except Exception as e:
+        logger.error("Failed to add schedule notifications", job_id=job_id, error=str(e))
+        return f"Failed to add notifications to schedule job '{job_id}': {str(e)}"
+
+
+def remove_schedule_notifications(
+    dltshr_workspace_url: str,
+    job_id: str,
+    email_notifications: list[str],
+    email_notification_type: list[str] | None = None,
+) -> dict | str:
+    """
+    Remove email/AD group notifications from a pipeline schedule job.
+
+    When ``email_notification_type`` is provided, recipients are removed only
+    from the specified event-type lists. When omitted, recipients are removed
+    from **all** event-type lists.
+
+    Validations:
+    1. Job exists
+
+    Args:
+        dltshr_workspace_url: Databricks workspace URL
+        job_id: ID of the schedule job to update
+        email_notifications: List of email addresses or AD group names to remove
+        email_notification_type: Event types to remove from; None means all
+
+    Returns:
+        dict with updated notification details on success, error string on failure
+    """
+    if not DATABRICKS_SDK_AVAILABLE:
+        raise ImportError("Databricks SDK is not available")
+
+    try:
+        session_token = get_auth_token(datetime.now(dt_timezone.utc))[0]
+        w_client = WorkspaceClient(host=dltshr_workspace_url, token=session_token)
+
+        job = w_client.jobs.get(job_id=job_id)
+        if not job or not job.settings:
+            return f"Schedule job not found: {job_id}"
+
+        existing = job.settings.email_notifications
+        if not existing:
+            job_name = job.settings.name or f"Job-{job_id}"
+            return {
+                "job_id": int(job_id),
+                "job_name": job_name,
+                "message": "Schedule has no existing notifications to remove",
+                "on_start": [],
+                "on_success": [],
+                "on_failure": [],
+            }
+
+        remove_set = {r.lower() for r in email_notifications}
+        remove_all = email_notification_type is None
+        types_to_remove = set(email_notification_type) if email_notification_type else set()
+
+        current_on_start = list(existing.on_start) if existing.on_start else []
+        current_on_success = list(existing.on_success) if existing.on_success else []
+        current_on_failure = list(existing.on_failure) if existing.on_failure else []
+
+        new_on_start = (
+            [e for e in current_on_start if e.lower() not in remove_set]
+            if remove_all or "start" in types_to_remove
+            else current_on_start
+        )
+        new_on_success = (
+            [e for e in current_on_success if e.lower() not in remove_set]
+            if remove_all or "success" in types_to_remove
+            else current_on_success
+        )
+        new_on_failure = (
+            [e for e in current_on_failure if e.lower() not in remove_set]
+            if remove_all or "failure" in types_to_remove
+            else current_on_failure
+        )
+
+        updated_notifications = JobEmailNotifications(
+            on_start=new_on_start or None,
+            on_success=new_on_success or None,
+            on_failure=new_on_failure or None,
+        )
+
+        w_client.jobs.update(
+            job_id=job_id,
+            new_settings=JobSettings(email_notifications=updated_notifications),
+        )
+
+        job_name = job.settings.name or f"Job-{job_id}"
+        logger.info("Schedule notifications removed", job_name=job_name, job_id=job_id)
+        return {
+            "job_id": int(job_id),
+            "job_name": job_name,
+            "on_start": new_on_start,
+            "on_success": new_on_success,
+            "on_failure": new_on_failure,
+        }
+
+    except Exception as e:
+        logger.error("Failed to remove schedule notifications", job_id=job_id, error=str(e))
+        return f"Failed to remove notifications from schedule job '{job_id}': {str(e)}"
+
+
+# =============================================================================
+# Pause / Unpause Pipeline Schedule
+# =============================================================================
+
+
+def pause_schedule(
+    dltshr_workspace_url: str,
+    job_id: str,
+    paused: bool = True,
+) -> dict | str:
+    """
+    Pause or unpause a pipeline schedule.
+
+    Sets the ``pause_status`` on the existing cron schedule to
+    ``PAUSED`` or ``UNPAUSED``.
+
+    Validations:
+    1. Schedule job exists
+    2. Job has an existing cron schedule
+
+    Args:
+        dltshr_workspace_url: Databricks workspace URL
+        job_id: ID of the schedule job to update
+        paused: True to pause, False to unpause (default: True)
+
+    Returns:
+        dict with job details on success, error string on failure
+    """
+    if not DATABRICKS_SDK_AVAILABLE:
+        raise ImportError("Databricks SDK is not available")
+
+    try:
+        session_token = get_auth_token(datetime.now(dt_timezone.utc))[0]
+        w_client = WorkspaceClient(host=dltshr_workspace_url, token=session_token)
+
+        job = w_client.jobs.get(job_id=job_id)
+        if not job or not job.settings:
+            return f"Schedule job not found: {job_id}"
+
+        current_schedule = job.settings.schedule
+        if not current_schedule or not current_schedule.quartz_cron_expression:
+            job_name = job.settings.name or f"Job-{job_id}"
+            return f"Schedule '{job_name}' does not have a cron schedule to pause/unpause"
+
+        target_status = PauseStatus.PAUSED if paused else PauseStatus.UNPAUSED
+
+        if current_schedule.pause_status == target_status:
+            status_word = "paused" if paused else "unpaused"
+            job_name = job.settings.name or f"Job-{job_id}"
+            return {
+                "job_id": int(job_id),
+                "job_name": job_name,
+                "message": f"Schedule is already {status_word}",
+                "paused": paused,
+                "cron_expression": current_schedule.quartz_cron_expression,
+                "timezone": current_schedule.timezone_id or "UTC",
+                "unchanged": True,
+            }
+
+        new_schedule = CronSchedule(
+            quartz_cron_expression=current_schedule.quartz_cron_expression,
+            timezone_id=current_schedule.timezone_id or "UTC",
+            pause_status=target_status,
+        )
+
+        job.settings.trigger = None
+        job.settings.continuous = None
+        job.settings.schedule = new_schedule
+
+        w_client.jobs.reset(job_id=job_id, new_settings=job.settings)
+
+        status_word = "paused" if paused else "unpaused"
+        job_name = job.settings.name or f"Job-{job_id}"
+        logger.info(
+            f"Pipeline schedule {status_word}",
+            job_name=job_name,
+            job_id=job_id,
+        )
+        return {
+            "job_id": int(job_id),
+            "job_name": job_name,
+            "paused": paused,
+            "cron_expression": current_schedule.quartz_cron_expression,
+            "timezone": current_schedule.timezone_id or "UTC",
+        }
+
+    except Exception as e:
+        logger.error("Failed to pause/unpause pipeline schedule", job_id=job_id, error=str(e))
+        return f"Failed to pause/unpause schedule '{job_id}': {str(e)}"
 
 
 if __name__ == "__main__":

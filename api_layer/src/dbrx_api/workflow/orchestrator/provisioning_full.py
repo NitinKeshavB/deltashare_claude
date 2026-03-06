@@ -15,7 +15,8 @@ from dbrx_api.dltshr.recipient import create_recipient_d2o
 from dbrx_api.dltshr.share import add_data_object_to_share
 from dbrx_api.dltshr.share import add_recipients_to_share
 from dbrx_api.dltshr.share import create_share
-from dbrx_api.jobs.dbrx_pipelines import create_pipeline
+from dbrx_api.jobs.dbrx_pipelines import create_dlt_pipeline_cluster
+from dbrx_api.jobs.dbrx_pipelines import create_dlt_pipeline_serverless
 from dbrx_api.workflow.orchestrator.status_tracker import StatusTracker
 from loguru import logger
 
@@ -193,7 +194,7 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                 asset_name = list(schedule_dict.keys())[0]
                 schedule_dict[asset_name]
 
-                # Build configuration dictionary for create_pipeline
+                # Build configuration dictionary for pipeline creation
                 configuration = {
                     "pipelines.source_table": f"{share_name}.default.{asset_name.split('.')[-1]}",
                     "pipelines.keys": pipeline_config.get("key_columns", ""),
@@ -201,17 +202,29 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                     "pipelines.target_table_prefix": delta_share_config.get("prefix_assetname", ""),
                 }
 
-                # Create pipeline
-                result = create_pipeline(
-                    dltshr_workspace_url=workspace_url,
-                    pipeline_name=pipeline_name,
-                    target_catalog_name=delta_share_config["ext_catalog_name"],
-                    target_schema_name=delta_share_config["ext_schema_name"],
-                    configuration=configuration,
-                    notifications_list=pipeline_config.get("notification", []),
-                    tags=pipeline_config.get("tags", {}),
-                    serverless=pipeline_config.get("serverless", False),
-                )
+                # Dispatch to serverless or cluster SDK
+                if pipeline_config.get("serverless", True):
+                    result = create_dlt_pipeline_serverless(
+                        dltshr_workspace_url=workspace_url,
+                        pipeline_name=pipeline_name,
+                        target_catalog_name=delta_share_config["ext_catalog_name"],
+                        target_schema_name=delta_share_config["ext_schema_name"],
+                        configuration=configuration,
+                        notifications_list=pipeline_config.get("notification", []),
+                        tags=pipeline_config.get("tags", {}),
+                        serverless=True,
+                    )
+                else:
+                    result = create_dlt_pipeline_cluster(
+                        dltshr_workspace_url=workspace_url,
+                        pipeline_name=pipeline_name,
+                        target_catalog_name=delta_share_config["ext_catalog_name"],
+                        target_schema_name=delta_share_config["ext_schema_name"],
+                        configuration=configuration,
+                        notifications_list=pipeline_config.get("notification", []),
+                        tags=pipeline_config.get("tags", {}),
+                        cluster_config=pipeline_config.get("cluster_config"),
+                    )
 
                 if isinstance(result, str):
                     raise Exception(f"Failed to create pipeline {pipeline_name}: {result}")

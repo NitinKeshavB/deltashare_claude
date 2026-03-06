@@ -8,14 +8,21 @@ from typing import Optional
 from dbrx_api.dependencies import get_workspace_url
 from dbrx_api.jobs.dbrx_pipelines import get_pipeline_by_name as get_pipeline_by_name_sdk
 from dbrx_api.jobs.dbrx_pipelines import list_pipelines_with_search_criteria as list_pipelines_with_search_sdk
+from dbrx_api.jobs.dbrx_schedule import add_schedule_notifications as add_schedule_notifications_sdk
 from dbrx_api.jobs.dbrx_schedule import create_schedule_for_pipeline as create_schedule_for_pipeline_sdk
 from dbrx_api.jobs.dbrx_schedule import delete_schedule_for_pipeline as delete_schedule_for_pipeline_sdk
 from dbrx_api.jobs.dbrx_schedule import list_schedules as list_schedules_sdk
+from dbrx_api.jobs.dbrx_schedule import pause_schedule as pause_schedule_sdk
+from dbrx_api.jobs.dbrx_schedule import remove_schedule_notifications as remove_schedule_notifications_sdk
 from dbrx_api.jobs.dbrx_schedule import update_schedule_for_pipeline as update_cron_expression_for_schedule_sdk
 from dbrx_api.jobs.dbrx_schedule import update_timezone_for_schedule as update_timezone_for_schedule_sdk
+from dbrx_api.schemas.schemas import AddJobNotificationsRequest
+from dbrx_api.schemas.schemas import PauseJobScheduleRequest
+from dbrx_api.schemas.schemas import RemoveJobNotificationsRequest
 from fastapi import APIRouter
 from fastapi import Depends
 from fastapi import HTTPException
+from fastapi import Path
 from fastapi import Query
 from fastapi import Request
 from fastapi import Response
@@ -130,12 +137,6 @@ async def list_schedules_all(
     request: Request,
     response: Response,
     workspace_url: str = Depends(get_workspace_url),
-    page_size: int = Query(
-        default=100,
-        ge=1,
-        le=100,
-        description="Number of results to fetch per internal API call (default: 100)",
-    ),
     pipeline_name_search_string: Optional[str] = Query(
         default=None, description="Optional search string to filter pipelines by name"
     ),
@@ -143,26 +144,23 @@ async def list_schedules_all(
     """
     List all schedules across all pipelines.
 
-    This endpoint automatically handles pagination internally and returns all schedules.
-    The page_size parameter controls the batch size for internal API calls.
+    The SDK auto-paginates through the Databricks Jobs API internally, so all
+    matching schedules are returned in a single response regardless of workspace size.
 
     Args:
-        page_size: Number of results per internal API call (default: 100)
         pipeline_name_search_string: Optional search string to filter pipelines by name
 
     Returns:
         Complete list of all schedules
     """
     logger.info(
-        "Listing all schedules (auto-paginated)",
-        page_size=page_size,
+        "Listing all schedules",
         pipeline_name_search_string=pipeline_name_search_string,
         method=request.method,
         path=request.url.path,
         workspace_url=workspace_url,
     )
 
-    # If filtering by pipeline name, get pipeline IDs first
     pipeline_ids = None
     if pipeline_name_search_string:
         pipelines = list_pipelines_with_search_sdk(
@@ -177,28 +175,10 @@ async def list_schedules_all(
                 "schedules": [],
             }
 
-    # Automatically fetch all schedules using pagination
-    all_schedules: List[dict] = []
-    current_token: Optional[str] = None
-
-    while True:
-        schedules, next_token = list_schedules_sdk(
-            dltshr_workspace_url=workspace_url,
-            max_results=page_size,
-            page_token=current_token,
-            pipeline_ids=pipeline_ids,
-        )
-        all_schedules.extend(schedules)
-
-        if not next_token:
-            break
-        current_token = next_token
-
-        logger.debug(
-            "Fetching next page of schedules",
-            fetched_so_far=len(all_schedules),
-            has_more=True,
-        )
+    all_schedules = list_schedules_sdk(
+        dltshr_workspace_url=workspace_url,
+        pipeline_ids=pipeline_ids,
+    )
 
     logger.info(
         "Completed fetching all schedules",
@@ -228,36 +208,27 @@ async def list_schedules_for_pipeline(
     response: Response,
     pipeline_name: str,
     workspace_url: str = Depends(get_workspace_url),
-    page_size: int = Query(
-        default=100,
-        ge=1,
-        le=100,
-        description="Number of results to fetch per internal API call (default: 100)",
-    ),
 ) -> dict:
     """
     List all schedules for a specific pipeline.
 
-    This endpoint automatically handles pagination internally and returns all schedules.
-    The page_size parameter controls the batch size for internal API calls.
+    The SDK auto-paginates through the Databricks Jobs API internally, so all
+    matching schedules are returned in a single response.
 
     Args:
         pipeline_name: Name of the pipeline
-        page_size: Number of results per internal API call (default: 100)
 
     Returns:
         Complete list of all schedules for the pipeline
     """
     logger.info(
-        "Listing schedules for pipeline (auto-paginated)",
+        "Listing schedules for pipeline",
         pipeline_name=pipeline_name,
-        page_size=page_size,
         method=request.method,
         path=request.url.path,
         workspace_url=workspace_url,
     )
 
-    # Check if pipeline exists
     pipeline = get_pipeline_by_name_sdk(
         dltshr_workspace_url=workspace_url,
         pipeline_name=pipeline_name,
@@ -270,29 +241,10 @@ async def list_schedules_for_pipeline(
 
     pipeline_id = pipeline.pipeline_id
 
-    # Automatically fetch all schedules using pagination
-    all_schedules: List[dict] = []
-    current_token: Optional[str] = None
-
-    while True:
-        schedules, next_token = list_schedules_sdk(
-            dltshr_workspace_url=workspace_url,
-            max_results=page_size,
-            page_token=current_token,
-            pipeline_ids=[pipeline_id],
-        )
-        all_schedules.extend(schedules)
-
-        if not next_token:
-            break
-        current_token = next_token
-
-        logger.debug(
-            "Fetching next page of schedules for pipeline",
-            pipeline_name=pipeline_name,
-            fetched_so_far=len(all_schedules),
-            has_more=True,
-        )
+    all_schedules = list_schedules_sdk(
+        dltshr_workspace_url=workspace_url,
+        pipeline_ids=[pipeline_id],
+    )
 
     logger.info(
         "Completed fetching all schedules for pipeline",
@@ -375,7 +327,7 @@ async def create_schedule_for_pipeline(
     pipeline_id = pipeline.pipeline_id
 
     # Check if a schedule with the same cron expression already exists for this pipeline
-    existing_schedules, _ = list_schedules_sdk(
+    existing_schedules = list_schedules_sdk(
         dltshr_workspace_url=workspace_url,
         pipeline_ids=[pipeline_id],
     )
@@ -418,7 +370,7 @@ async def create_schedule_for_pipeline(
     # Log schedule to workflow DB for API-created pipelines (best-effort)
     if hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None:
         try:
-            schedules_after, _ = list_schedules_sdk(
+            schedules_after = list_schedules_sdk(
                 dltshr_workspace_url=workspace_url,
                 pipeline_ids=[pipeline_id],
             )
@@ -548,7 +500,7 @@ async def update_cron_expression_for_schedule(
     pipeline_id = pipeline.pipeline_id
 
     # Find the schedule/job by name
-    schedules, _ = list_schedules_sdk(
+    schedules = list_schedules_sdk(
         dltshr_workspace_url=workspace_url,
         pipeline_ids=[pipeline_id],
     )
@@ -698,7 +650,7 @@ async def update_timezone_for_schedule(
     pipeline_id = pipeline.pipeline_id
 
     # Find the schedule/job by name
-    schedules, _ = list_schedules_sdk(
+    schedules = list_schedules_sdk(
         dltshr_workspace_url=workspace_url,
         pipeline_ids=[pipeline_id],
     )
@@ -842,7 +794,7 @@ async def delete_schedule_by_job_name(
     pipeline_id = pipeline.pipeline_id
 
     # Find the schedule/job by name and validate it's associated with this pipeline
-    schedules, _ = list_schedules_sdk(
+    schedules = list_schedules_sdk(
         dltshr_workspace_url=workspace_url,
         pipeline_ids=[pipeline_id],
     )
@@ -996,3 +948,417 @@ async def delete_all_schedules_for_pipeline(
         "pipeline_name": pipeline_name,
         "pipeline_id": pipeline_id,
     }
+
+
+# =============================================================================
+# SCHEDULE NOTIFICATION ENDPOINTS (Add / Remove)
+# =============================================================================
+
+
+@ROUTER_DBRX_SCHEDULE.put(
+    "/pipelines/{pipeline_name}/schedules/{job_name}/notifications",
+    summary="Add Schedule Notifications",
+    responses={
+        status.HTTP_200_OK: {
+            "description": "Notifications added successfully",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "message": "Notifications added successfully",
+                        "pipeline_name": "my-pipeline",
+                        "job_id": 123456789,
+                        "job_name": "my-pipeline-schedule",
+                        "on_start": ["user@example.com"],
+                        "on_success": [],
+                        "on_failure": ["user@example.com", "data-engineering-team"],
+                    }
+                }
+            },
+        },
+        status.HTTP_404_NOT_FOUND: {
+            "description": "Pipeline or schedule not found",
+            "content": {
+                "application/json": {"example": {"detail": "Schedule not found: my-schedule for pipeline my-pipeline"}}
+            },
+        },
+        status.HTTP_400_BAD_REQUEST: {
+            "description": "Validation failure",
+            "content": {
+                "application/json": {
+                    "example": {"detail": "The following AD groups were not found in the workspace: fake-group"}
+                }
+            },
+        },
+    },
+)
+async def add_schedule_notifications_route(
+    request: Request,
+    response: Response,
+    add_request: AddJobNotificationsRequest,
+    pipeline_name: str = Path(..., min_length=1, description="Name of the pipeline"),
+    job_name: str = Path(..., min_length=1, description="Name of the scheduled job"),
+    workspace_url: str = Depends(get_workspace_url),
+) -> JSONResponse:
+    """
+    Append email / AD group notifications to a pipeline schedule.
+
+    Adds the provided recipients to the specified event-type lists.
+    Duplicates are silently skipped — existing recipients and their current
+    event-type subscriptions are **never** removed. Use the DELETE endpoint
+    to remove recipients explicitly.
+
+    **Default event types:** ``failure``, ``start``
+
+    **Validations performed:**
+    1. Pipeline exists in the workspace
+    2. Schedule (job) exists for the pipeline
+    3. AD group recipients exist in the workspace (emails accepted without lookup)
+
+    **Request body:**
+    - `email_notifications` — list of email addresses and/or AD group names to add
+    - `email_notification_type` — list of event types: `success`, `start`,
+      `failure` (default: `["failure", "start"]`)
+    """
+    logger.info(
+        "Adding notifications to pipeline schedule",
+        pipeline_name=pipeline_name,
+        job_name=job_name,
+        recipients=add_request.email_notifications,
+        types=add_request.email_notification_type,
+        method=request.method,
+        path=request.url.path,
+        workspace_url=workspace_url,
+    )
+
+    pipeline = get_pipeline_by_name_sdk(
+        dltshr_workspace_url=workspace_url,
+        pipeline_name=pipeline_name,
+    )
+    if not pipeline:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Pipeline not found: {pipeline_name}",
+        )
+
+    pipeline_id = pipeline.pipeline_id
+
+    schedules = list_schedules_sdk(
+        dltshr_workspace_url=workspace_url,
+        pipeline_ids=[pipeline_id],
+    )
+
+    job_id = None
+    for schedule in schedules:
+        if schedule.get("job_name") == job_name:
+            job_id = schedule.get("job_id")
+            break
+
+    if not job_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Schedule not found: {job_name} for pipeline {pipeline_name}",
+        )
+
+    result = add_schedule_notifications_sdk(
+        dltshr_workspace_url=workspace_url,
+        job_id=str(job_id),
+        email_notifications=add_request.email_notifications,
+        email_notification_type=add_request.email_notification_type,
+    )
+
+    if isinstance(result, str):
+        if "not found" in result.lower():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=result)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=result)
+
+    logger.info(
+        "Schedule notifications added successfully",
+        pipeline_name=pipeline_name,
+        job_name=job_name,
+        job_id=result.get("job_id"),
+    )
+    return JSONResponse(
+        status_code=status.HTTP_200_OK,
+        content={
+            "message": "Notifications added successfully",
+            "pipeline_name": pipeline_name,
+            "job_id": result.get("job_id"),
+            "job_name": result.get("job_name"),
+            "on_start": result.get("on_start", []),
+            "on_success": result.get("on_success", []),
+            "on_failure": result.get("on_failure", []),
+        },
+    )
+
+
+@ROUTER_DBRX_SCHEDULE.delete(
+    "/pipelines/{pipeline_name}/schedules/{job_name}/notifications",
+    summary="Remove Schedule Notifications",
+    responses={
+        status.HTTP_200_OK: {
+            "description": "Notifications removed successfully",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "message": "Notifications removed successfully",
+                        "pipeline_name": "my-pipeline",
+                        "job_id": 123456789,
+                        "job_name": "my-pipeline-schedule",
+                        "on_start": [],
+                        "on_success": [],
+                        "on_failure": [],
+                    }
+                }
+            },
+        },
+        status.HTTP_404_NOT_FOUND: {
+            "description": "Pipeline or schedule not found",
+            "content": {
+                "application/json": {"example": {"detail": "Schedule not found: my-schedule for pipeline my-pipeline"}}
+            },
+        },
+    },
+)
+async def remove_schedule_notifications_route(
+    request: Request,
+    response: Response,
+    remove_request: RemoveJobNotificationsRequest,
+    pipeline_name: str = Path(..., min_length=1, description="Name of the pipeline"),
+    job_name: str = Path(..., min_length=1, description="Name of the scheduled job"),
+    workspace_url: str = Depends(get_workspace_url),
+) -> JSONResponse:
+    """
+    Remove email / AD group notifications from a pipeline schedule.
+
+    When ``email_notification_type`` is provided, the recipients are removed
+    only from the specified event-type lists. When omitted, the recipients
+    are removed from **all** event-type lists (on_start, on_success,
+    on_failure). Matching is case-insensitive; recipients not currently
+    configured are silently skipped.
+
+    **Validations performed:**
+    1. Pipeline exists in the workspace
+    2. Schedule (job) exists for the pipeline
+
+    **Request body:**
+    - `email_notifications` — list of email addresses and/or AD group names to remove
+    - `email_notification_type` *(optional)* — list of event types to remove from:
+      `success`, `start`, `failure`. Omit to remove from all types.
+    """
+    logger.info(
+        "Removing notifications from pipeline schedule",
+        pipeline_name=pipeline_name,
+        job_name=job_name,
+        recipients=remove_request.email_notifications,
+        types=remove_request.email_notification_type,
+        method=request.method,
+        path=request.url.path,
+        workspace_url=workspace_url,
+    )
+
+    pipeline = get_pipeline_by_name_sdk(
+        dltshr_workspace_url=workspace_url,
+        pipeline_name=pipeline_name,
+    )
+    if not pipeline:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Pipeline not found: {pipeline_name}",
+        )
+
+    pipeline_id = pipeline.pipeline_id
+
+    schedules = list_schedules_sdk(
+        dltshr_workspace_url=workspace_url,
+        pipeline_ids=[pipeline_id],
+    )
+
+    job_id = None
+    for schedule in schedules:
+        if schedule.get("job_name") == job_name:
+            job_id = schedule.get("job_id")
+            break
+
+    if not job_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Schedule not found: {job_name} for pipeline {pipeline_name}",
+        )
+
+    result = remove_schedule_notifications_sdk(
+        dltshr_workspace_url=workspace_url,
+        job_id=str(job_id),
+        email_notifications=remove_request.email_notifications,
+        email_notification_type=remove_request.email_notification_type,
+    )
+
+    if isinstance(result, str):
+        if "not found" in result.lower():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=result)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=result)
+
+    logger.info(
+        "Schedule notifications removed successfully",
+        pipeline_name=pipeline_name,
+        job_name=job_name,
+        job_id=result.get("job_id"),
+    )
+    return JSONResponse(
+        status_code=status.HTTP_200_OK,
+        content={
+            "message": "Notifications removed successfully",
+            "pipeline_name": pipeline_name,
+            "job_id": result.get("job_id"),
+            "job_name": result.get("job_name"),
+            "on_start": result.get("on_start", []),
+            "on_success": result.get("on_success", []),
+            "on_failure": result.get("on_failure", []),
+        },
+    )
+
+
+# =============================================================================
+# PAUSE / UNPAUSE SCHEDULE ENDPOINT
+# =============================================================================
+
+
+@ROUTER_DBRX_SCHEDULE.patch(
+    "/pipelines/{pipeline_name}/schedules/{job_name}/pause",
+    summary="Pause / Unpause Pipeline Schedule",
+    responses={
+        status.HTTP_200_OK: {
+            "description": "Schedule paused/unpaused successfully",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "message": "Schedule paused successfully",
+                        "pipeline_name": "my-pipeline",
+                        "job_id": 123456789,
+                        "job_name": "my-pipeline-schedule",
+                        "paused": True,
+                        "cron_expression": "0 0 12 * * ?",
+                        "timezone": "UTC",
+                    }
+                }
+            },
+        },
+        status.HTTP_404_NOT_FOUND: {
+            "description": "Pipeline or schedule not found",
+            "content": {
+                "application/json": {"example": {"detail": "Schedule not found: my-schedule for pipeline my-pipeline"}}
+            },
+        },
+        status.HTTP_400_BAD_REQUEST: {
+            "description": "Schedule has no cron expression",
+            "content": {
+                "application/json": {
+                    "example": {"detail": "Schedule 'my-schedule' does not have a cron schedule to pause/unpause"}
+                }
+            },
+        },
+        status.HTTP_409_CONFLICT: {
+            "description": "Schedule is already in the requested state",
+            "content": {"application/json": {"example": {"detail": "Schedule is already paused"}}},
+        },
+    },
+)
+async def pause_or_unpause_pipeline_schedule(
+    request: Request,
+    response: Response,
+    pause_request: PauseJobScheduleRequest,
+    pipeline_name: str = Path(..., min_length=1, description="Name of the pipeline"),
+    job_name: str = Path(..., min_length=1, description="Name of the scheduled job"),
+    workspace_url: str = Depends(get_workspace_url),
+) -> JSONResponse:
+    """
+    Pause or unpause a pipeline schedule.
+
+    Only pipeline schedules can be updated through this endpoint.
+    Non-pipeline jobs should use the Jobs API.
+
+    **Validations performed:**
+    1. Pipeline exists in the workspace
+    2. Schedule (job) exists for the pipeline
+    3. Schedule has an existing cron expression
+
+    **Request body:**
+    - `paused` — ``true`` to pause, ``false`` to unpause (default: ``true``)
+    """
+    paused = pause_request.paused
+
+    logger.info(
+        "Pausing/unpausing pipeline schedule",
+        pipeline_name=pipeline_name,
+        job_name=job_name,
+        paused=paused,
+        method=request.method,
+        path=request.url.path,
+        workspace_url=workspace_url,
+    )
+
+    pipeline = get_pipeline_by_name_sdk(
+        dltshr_workspace_url=workspace_url,
+        pipeline_name=pipeline_name,
+    )
+    if not pipeline:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Pipeline not found: {pipeline_name}",
+        )
+
+    pipeline_id = pipeline.pipeline_id
+
+    schedules = list_schedules_sdk(
+        dltshr_workspace_url=workspace_url,
+        pipeline_ids=[pipeline_id],
+    )
+
+    job_id = None
+    for schedule in schedules:
+        if schedule.get("job_name") == job_name:
+            job_id = schedule.get("job_id")
+            break
+
+    if not job_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Schedule not found: {job_name} for pipeline {pipeline_name}",
+        )
+
+    result = pause_schedule_sdk(
+        dltshr_workspace_url=workspace_url,
+        job_id=str(job_id),
+        paused=paused,
+    )
+
+    if isinstance(result, str):
+        if "not found" in result.lower():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=result)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=result)
+
+    if isinstance(result, dict) and result.get("unchanged"):
+        status_word = "paused" if paused else "unpaused"
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Schedule is already {status_word}",
+        )
+
+    status_word = "paused" if paused else "unpaused"
+    logger.info(
+        f"Pipeline schedule {status_word}",
+        pipeline_name=pipeline_name,
+        job_name=job_name,
+        job_id=result.get("job_id"),
+    )
+    return JSONResponse(
+        status_code=status.HTTP_200_OK,
+        content={
+            "message": f"Schedule {status_word} successfully",
+            "pipeline_name": pipeline_name,
+            "job_id": result.get("job_id"),
+            "job_name": result.get("job_name"),
+            "paused": result.get("paused"),
+            "cron_expression": result.get("cron_expression"),
+            "timezone": result.get("timezone"),
+        },
+    )
