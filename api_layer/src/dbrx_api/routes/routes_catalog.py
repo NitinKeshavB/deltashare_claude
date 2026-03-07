@@ -1,14 +1,19 @@
 """Routes for Unity Catalog management."""
 
+from typing import Optional
+
 from dbrx_api.dependencies import get_workspace_url
+from dbrx_api.jobs.dbrx_catalog import check_catalog_binding as check_catalog_binding_sdk
 from dbrx_api.jobs.dbrx_catalog import create_catalog as create_catalog_sdk
 from dbrx_api.jobs.dbrx_catalog import get_catalog as get_catalog_sdk
+from dbrx_api.jobs.dbrx_catalog import is_catalog_bound_to_workspace as is_catalog_bound_to_workspace_sdk
 from dbrx_api.jobs.dbrx_catalog import list_catalogs as list_catalogs_sdk
 from dbrx_api.schemas.schemas import CreateCatalogRequest
 from fastapi import APIRouter
 from fastapi import Depends
 from fastapi import HTTPException
 from fastapi import Path
+from fastapi import Query
 from fastapi import Request
 from fastapi import Response
 from fastapi import status
@@ -274,5 +279,262 @@ async def list_catalogs(
         content={
             "catalogs": catalogs,
             "count": len(catalogs),
+        },
+    )
+
+
+# =============================================================================
+# CATALOG BINDING CHECK
+# =============================================================================
+
+
+@ROUTER_CATALOG.get(
+    "/catalogs/{catalog_name}/binding",
+    summary="Check Catalog Workspace Binding",
+    responses={
+        status.HTTP_200_OK: {
+            "description": "Catalog is bound and accessible",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "bound": True,
+                        "catalog_name": "dltshr_prod",
+                        "catalog_exists": True,
+                        "schema_name": "02_silver",
+                        "schema_accessible": True,
+                        "accessible_catalogs": ["dltshr_dev", "dltshr_prod", "hive_metastore"],
+                        "diagnosis": "Catalog 'dltshr_prod' is accessible. Schema 'dltshr_prod.02_silver' is accessible.",
+                    }
+                }
+            },
+        },
+        status.HTTP_404_NOT_FOUND: {
+            "description": "Catalog not found or not bound",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "detail": "Catalog is not accessible from this workspace",
+                        "bound": False,
+                        "catalog_exists": False,
+                        "accessible_catalogs": ["dltshr_dev", "hive_metastore"],
+                        "diagnosis": "Catalog 'dltshr_prod' was not found. It either does not exist or is not bound to this workspace.",
+                    }
+                }
+            },
+        },
+        status.HTTP_403_FORBIDDEN: {
+            "description": "Permission denied — possible binding issue",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "detail": "Catalog exists but is not accessible — possible binding issue",
+                        "bound": False,
+                        "catalog_exists": True,
+                        "accessible_catalogs": ["dltshr_dev", "hive_metastore"],
+                        "diagnosis": "Catalog 'dltshr_prod' exists but the service principal does not have permission.",
+                    }
+                }
+            },
+        },
+    },
+)
+async def check_catalog_binding(
+    request: Request,
+    catalog_name: str = Path(..., min_length=1, description="Name of the catalog to check"),
+    schema_name: Optional[str] = Query(
+        default=None,
+        description="Optional schema name to check within the catalog (e.g. '02_silver')",
+    ),
+    workspace_url: str = Depends(get_workspace_url),
+) -> JSONResponse:
+    """
+    Check whether a catalog and optional schema are accessible from this workspace.
+
+    Diagnoses workspace-catalog binding issues by:
+    1. Checking if the catalog can be accessed (indicates binding)
+    2. Optionally checking if a schema exists within the catalog
+    3. Listing all catalogs visible from the workspace for comparison
+
+    The response includes a ``diagnosis`` field with a human-readable
+    explanation of any issues found, helping identify whether the root cause
+    is a missing catalog, a binding issue, or a permissions problem.
+
+    **Parameters:**
+    - `catalog_name` (path) — catalog to check
+    - `schema_name` (query, optional) — schema to verify within the catalog
+    """
+    logger.info(
+        "Checking catalog workspace binding",
+        catalog_name=catalog_name,
+        schema_name=schema_name,
+        method=request.method,
+        path=request.url.path,
+        workspace_url=workspace_url,
+    )
+
+    result = check_catalog_binding_sdk(
+        workspace_url=workspace_url,
+        catalog_name=catalog_name,
+        schema_name=schema_name,
+    )
+
+    bound = result.get("bound", False)
+    catalog_exists = result.get("catalog_exists", False)
+
+    response_content = {
+        "bound": bound,
+        "catalog_name": catalog_name,
+        "catalog_exists": catalog_exists,
+        "schema_name": schema_name,
+        "schema_accessible": result.get("schema_accessible"),
+        "accessible_catalogs": result.get("accessible_catalogs", []),
+        "diagnosis": result.get("diagnosis", ""),
+    }
+
+    if bound:
+        logger.info("Catalog binding check passed", catalog_name=catalog_name)
+        return JSONResponse(
+            status_code=status.HTTP_200_OK,
+            content=response_content,
+        )
+
+    if catalog_exists and not bound:
+        logger.warning("Catalog exists but not accessible (binding issue)", catalog_name=catalog_name)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "message": "Catalog exists but is not accessible — possible binding issue",
+                **response_content,
+            },
+        )
+
+    logger.warning("Catalog not found / not bound", catalog_name=catalog_name)
+    raise HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail={
+            "message": "Catalog is not accessible from this workspace",
+            **response_content,
+        },
+    )
+
+
+@ROUTER_CATALOG.get(
+    "/catalogs/{catalog_name}/workspace-bindings",
+    summary="Check Catalog Workspace Binding",
+    responses={
+        status.HTTP_200_OK: {
+            "description": "Binding check completed",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "bound": True,
+                        "binding_type": "READ_WRITE",
+                        "isolation_mode": "ISOLATED",
+                        "catalog_name": "finance",
+                        "workspace_id": 123456789,
+                        "message": "Catalog 'finance' is ISOLATED and workspace 123456789 has READ_WRITE access",
+                    }
+                }
+            },
+        },
+        status.HTTP_400_BAD_REQUEST: {
+            "description": "Invalid workspace parameter",
+        },
+        status.HTTP_403_FORBIDDEN: {
+            "description": "Permission denied — metastore admin or catalog owner required",
+        },
+        status.HTTP_404_NOT_FOUND: {
+            "description": "Catalog not found",
+        },
+    },
+)
+async def check_workspace_binding(
+    request: Request,
+    catalog_name: str = Path(
+        ...,
+        min_length=1,
+        description="Name of the catalog to check",
+    ),
+    workspace: str = Query(
+        ...,
+        min_length=1,
+        description=(
+            "Target workspace — accepts a Databricks workspace URL "
+            "(e.g. https://adb-123456789.19.azuredatabricks.net) or a numeric workspace ID"
+        ),
+    ),
+    workspace_url: str = Depends(get_workspace_url),
+) -> JSONResponse:
+    """Check whether a catalog is bound to a specific workspace.
+
+    Determines if the given catalog is accessible from the target workspace and
+    what type of access it has:
+
+    - **OPEN** catalogs are accessible from **all** workspaces in the metastore.
+      The response will always show ``bound=true`` with ``binding_type=READ_WRITE``.
+    - **ISOLATED** catalogs are only accessible from explicitly bound workspaces.
+      The response shows ``bound=true/false`` and the ``binding_type``
+      (``READ_WRITE`` or ``READ_ONLY``) when bound.
+
+    The ``workspace`` query parameter accepts either a full Databricks workspace
+    URL (e.g. ``https://adb-123456789.19.azuredatabricks.net``) or a plain
+    numeric workspace ID (e.g. ``123456789``).
+
+    **Permission note:** Reading workspace bindings for ISOLATED catalogs
+    requires metastore admin or catalog owner privileges.
+    """
+    logger.info(
+        "Checking catalog workspace binding",
+        catalog_name=catalog_name,
+        target_workspace=workspace,
+    )
+
+    result = is_catalog_bound_to_workspace_sdk(
+        workspace_url=workspace_url,
+        catalog_name=catalog_name,
+        target_workspace=workspace,
+    )
+
+    error = result.get("error")
+
+    if error == "invalid_workspace":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=result["message"],
+        )
+
+    if error == "catalog_not_found":
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=result["message"],
+        )
+
+    if error in ("permission_denied", "bindings_permission_denied"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=result["message"],
+        )
+
+    if error == "sdk_unavailable":
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=result["message"],
+        )
+
+    if error == "unexpected_error":
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=result["message"],
+        )
+
+    return JSONResponse(
+        status_code=status.HTTP_200_OK,
+        content={
+            "bound": result["bound"],
+            "binding_type": result.get("binding_type"),
+            "isolation_mode": result.get("isolation_mode"),
+            "catalog_name": result["catalog_name"],
+            "workspace_id": result.get("workspace_id"),
+            "message": result["message"],
         },
     )
