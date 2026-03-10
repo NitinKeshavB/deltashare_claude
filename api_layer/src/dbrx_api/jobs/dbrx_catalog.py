@@ -1,5 +1,6 @@
 """Module for managing Databricks Unity Catalogs."""
 
+import re
 from datetime import datetime
 from datetime import timezone
 
@@ -376,3 +377,360 @@ def delete_catalog(workspace_url: str, catalog_name: str) -> str | None:
             error=str(e),
         )
         return f"Unexpected error deleting catalog: {str(e)}"
+
+
+def check_catalog_binding(
+    workspace_url: str,
+    catalog_name: str,
+    schema_name: str | None = None,
+) -> dict:
+    """
+    Check whether a catalog (and optionally a schema) is accessible from this workspace.
+
+    Performs a series of checks to diagnose binding/access issues:
+    1. Attempts to access the catalog via ``w_client.catalogs.get``
+    2. If ``schema_name`` is provided, attempts ``w_client.schemas.get``
+    3. Lists all catalogs visible from this workspace for diagnostic context
+
+    Error parsing distinguishes between:
+    - Not-found / not-bound (catalog does not exist or is not bound to workspace)
+    - Permission denied (catalog may exist but SP lacks access)
+    - Other errors (returned raw for debugging)
+
+    Args:
+        workspace_url: Databricks workspace URL
+        catalog_name: Name of the catalog to check
+        schema_name: Optional schema name to check within the catalog
+
+    Returns:
+        dict with keys: bound, catalog_exists, schema_accessible,
+        accessible_catalogs, message, diagnosis
+    """
+    if not DATABRICKS_SDK_AVAILABLE:
+        return {
+            "bound": False,
+            "catalog_exists": False,
+            "schema_accessible": None,
+            "accessible_catalogs": [],
+            "message": "Databricks SDK is not available",
+            "diagnosis": "Databricks SDK is not installed",
+        }
+
+    try:
+        session_token = get_auth_token(datetime.now(timezone.utc))[0]
+        w_client = WorkspaceClient(host=workspace_url, token=session_token)
+
+        accessible_catalogs: list[str] = []
+        try:
+            accessible_catalogs = [c.name for c in w_client.catalogs.list() if c.name]
+        except Exception as list_err:
+            logger.warning("Could not list catalogs for diagnosis", error=str(list_err))
+
+        catalog_exists = False
+        bound = False
+        schema_accessible: bool | None = None
+        diagnosis = ""
+
+        try:
+            catalog = w_client.catalogs.get(name=catalog_name)
+            catalog_exists = True
+            bound = True
+            owner = catalog.owner if catalog else None
+            logger.info("Catalog is accessible (bound)", catalog=catalog_name, owner=owner)
+            diagnosis = f"Catalog '{catalog_name}' is accessible from this workspace."
+        except Exception as cat_err:
+            error_msg = str(cat_err).lower()
+            if "does not exist" in error_msg or "not found" in error_msg or "catalog_not_found" in error_msg:
+                catalog_exists = False
+                bound = False
+                if catalog_name.lower() in [c.lower() for c in accessible_catalogs]:
+                    diagnosis = (
+                        f"Catalog '{catalog_name}' appears in the catalog list but could not be accessed. "
+                        f"This may indicate a partial binding or permission issue."
+                    )
+                else:
+                    diagnosis = (
+                        f"Catalog '{catalog_name}' was not found. It either does not exist or is not "
+                        f"bound to this workspace. Catalogs accessible from this workspace: "
+                        f"{', '.join(accessible_catalogs) if accessible_catalogs else '(none)'}."
+                    )
+            elif "permission" in error_msg or "forbidden" in error_msg or "unauthorized" in error_msg:
+                catalog_exists = True
+                bound = False
+                diagnosis = (
+                    f"Catalog '{catalog_name}' exists but the service principal does not have "
+                    f"permission to access it. This is likely a workspace-catalog binding issue. "
+                    f"Verify that the catalog is bound to this workspace and that the service "
+                    f"principal has USE CATALOG privilege."
+                )
+            else:
+                diagnosis = f"Unexpected error accessing catalog '{catalog_name}': {str(cat_err)}"
+            logger.warning(
+                "Catalog binding check failed",
+                catalog=catalog_name,
+                error=str(cat_err),
+                diagnosis=diagnosis,
+            )
+
+        if bound and schema_name:
+            full_schema = f"{catalog_name}.{schema_name}"
+            try:
+                w_client.schemas.get(full_name=full_schema)
+                schema_accessible = True
+                diagnosis += f" Schema '{full_schema}' is accessible."
+                logger.info("Schema is accessible", schema=full_schema)
+            except Exception as sch_err:
+                schema_accessible = False
+                sch_error_msg = str(sch_err).lower()
+                if "does not exist" in sch_error_msg or "not found" in sch_error_msg:
+                    diagnosis += f" Schema '{full_schema}' does not exist in the catalog."
+                elif "permission" in sch_error_msg or "forbidden" in sch_error_msg:
+                    diagnosis += (
+                        f" Schema '{full_schema}' exists but the service principal "
+                        f"does not have permission to access it."
+                    )
+                else:
+                    diagnosis += f" Error accessing schema '{full_schema}': {str(sch_err)}"
+                logger.warning("Schema check failed", schema=full_schema, error=str(sch_err))
+
+        message = "Catalog is bound and accessible" if bound else "Catalog is not accessible from this workspace"
+
+        return {
+            "bound": bound,
+            "catalog_exists": catalog_exists,
+            "schema_accessible": schema_accessible,
+            "accessible_catalogs": accessible_catalogs,
+            "message": message,
+            "diagnosis": diagnosis,
+        }
+
+    except Exception as e:
+        logger.error(
+            "Unexpected error in check_catalog_binding",
+            catalog=catalog_name,
+            error=str(e),
+        )
+        return {
+            "bound": False,
+            "catalog_exists": False,
+            "schema_accessible": None,
+            "accessible_catalogs": [],
+            "message": f"Unexpected error: {str(e)}",
+            "diagnosis": f"Unexpected error checking catalog binding: {str(e)}",
+        }
+
+
+def _resolve_workspace_id(target_workspace: str) -> int | None:
+    """Extract a numeric workspace ID from a workspace URL or numeric string.
+
+    Supports:
+    - Numeric ID: ``"123456789"``
+    - Azure URL: ``"https://adb-123456789.19.azuredatabricks.net"``
+
+    Returns:
+        Workspace ID as int, or None if parsing fails.
+    """
+    target_workspace = target_workspace.strip()
+
+    if target_workspace.isdigit():
+        return int(target_workspace)
+
+    match = re.search(r"adb-(\d+)", target_workspace)
+    if match:
+        return int(match.group(1))
+
+    return None
+
+
+def is_catalog_bound_to_workspace(
+    workspace_url: str,
+    catalog_name: str,
+    target_workspace: str,
+) -> dict:
+    """Check whether a catalog is bound to a specific workspace.
+
+    Resolves the *target_workspace* to a numeric workspace ID (accepts a URL
+    like ``https://adb-123.azuredatabricks.net`` or a plain numeric ID), then:
+
+    1. Fetches the catalog to read its ``isolation_mode``.
+    2. If **OPEN** the catalog is accessible from every workspace — returns
+       ``bound=True`` with ``binding_type="READ_WRITE"``.
+    3. If **ISOLATED** calls ``w.workspace_bindings.get_bindings`` and checks
+       whether the target workspace appears in the bindings list.
+
+    Args:
+        workspace_url: Databricks workspace URL used for authentication.
+        catalog_name: Name of the catalog to check.
+        target_workspace: Workspace URL or numeric workspace ID to check
+            binding against.
+
+    Returns:
+        dict with keys: bound, binding_type, isolation_mode, catalog_name,
+        workspace_id, message, error (optional).
+    """
+    if not DATABRICKS_SDK_AVAILABLE:
+        return {
+            "bound": False,
+            "binding_type": None,
+            "isolation_mode": None,
+            "catalog_name": catalog_name,
+            "workspace_id": None,
+            "message": "Databricks SDK is not available",
+            "error": "sdk_unavailable",
+        }
+
+    workspace_id = _resolve_workspace_id(target_workspace)
+    if workspace_id is None:
+        return {
+            "bound": False,
+            "binding_type": None,
+            "isolation_mode": None,
+            "catalog_name": catalog_name,
+            "workspace_id": None,
+            "message": (
+                f"Cannot resolve workspace ID from '{target_workspace}'. "
+                f"Provide a numeric workspace ID or Azure URL (https://adb-<id>.azuredatabricks.net)."
+            ),
+            "error": "invalid_workspace",
+        }
+
+    try:
+        session_token = get_auth_token(datetime.now(timezone.utc))[0]
+        w_client = WorkspaceClient(host=workspace_url, token=session_token)
+
+        # 1. Get catalog details including isolation_mode
+        try:
+            catalog = w_client.catalogs.get(name=catalog_name)
+        except Exception as cat_err:
+            error_msg = str(cat_err).lower()
+            if "does not exist" in error_msg or "not found" in error_msg or "catalog_not_found" in error_msg:
+                return {
+                    "bound": False,
+                    "binding_type": None,
+                    "isolation_mode": None,
+                    "catalog_name": catalog_name,
+                    "workspace_id": workspace_id,
+                    "message": f"Catalog '{catalog_name}' does not exist",
+                    "error": "catalog_not_found",
+                }
+            if "permission" in error_msg or "forbidden" in error_msg or "unauthorized" in error_msg:
+                return {
+                    "bound": False,
+                    "binding_type": None,
+                    "isolation_mode": None,
+                    "catalog_name": catalog_name,
+                    "workspace_id": workspace_id,
+                    "message": (
+                        f"Permission denied accessing catalog '{catalog_name}'. "
+                        f"Service principal needs USE CATALOG privilege."
+                    ),
+                    "error": "permission_denied",
+                }
+            raise
+
+        isolation_mode = str(catalog.isolation_mode) if catalog.isolation_mode else "OPEN"
+        # Normalise enum repr (e.g. "CatalogIsolationMode.OPEN" -> "OPEN")
+        if "." in isolation_mode:
+            isolation_mode = isolation_mode.rsplit(".", 1)[-1]
+
+        logger.info(
+            "Catalog isolation mode",
+            catalog=catalog_name,
+            isolation_mode=isolation_mode,
+        )
+
+        # 2. OPEN catalogs are accessible from all workspaces
+        if isolation_mode == "OPEN":
+            return {
+                "bound": True,
+                "binding_type": "READ_WRITE",
+                "isolation_mode": "OPEN",
+                "catalog_name": catalog_name,
+                "workspace_id": workspace_id,
+                "message": (
+                    f"Catalog '{catalog_name}' is OPEN — accessible from all "
+                    f"workspaces including workspace {workspace_id}"
+                ),
+            }
+
+        # 3. ISOLATED — look up workspace bindings
+        try:
+            bindings = list(
+                w_client.workspace_bindings.get_bindings(
+                    securable_type="catalog",
+                    securable_name=catalog_name,
+                    max_results=0,
+                )
+            )
+        except Exception as bind_err:
+            error_msg = str(bind_err).lower()
+            if "permission" in error_msg or "forbidden" in error_msg or "unauthorized" in error_msg:
+                return {
+                    "bound": False,
+                    "binding_type": None,
+                    "isolation_mode": isolation_mode,
+                    "catalog_name": catalog_name,
+                    "workspace_id": workspace_id,
+                    "message": (
+                        f"Cannot read workspace bindings for catalog '{catalog_name}'. "
+                        f"The caller must be a metastore admin or catalog owner."
+                    ),
+                    "error": "bindings_permission_denied",
+                }
+            raise
+
+        for binding in bindings:
+            if binding.workspace_id == workspace_id:
+                binding_type = str(binding.binding_type) if binding.binding_type else "READ_WRITE"
+                if "." in binding_type:
+                    binding_type = binding_type.rsplit(".", 1)[-1]
+                logger.info(
+                    "Catalog is bound to workspace",
+                    catalog=catalog_name,
+                    workspace_id=workspace_id,
+                    binding_type=binding_type,
+                )
+                return {
+                    "bound": True,
+                    "binding_type": binding_type,
+                    "isolation_mode": isolation_mode,
+                    "catalog_name": catalog_name,
+                    "workspace_id": workspace_id,
+                    "message": (
+                        f"Catalog '{catalog_name}' is ISOLATED and workspace "
+                        f"{workspace_id} has {binding_type} access"
+                    ),
+                }
+
+        logger.info(
+            "Catalog is not bound to workspace",
+            catalog=catalog_name,
+            workspace_id=workspace_id,
+        )
+        return {
+            "bound": False,
+            "binding_type": None,
+            "isolation_mode": isolation_mode,
+            "catalog_name": catalog_name,
+            "workspace_id": workspace_id,
+            "message": (
+                f"Catalog '{catalog_name}' is ISOLATED and workspace " f"{workspace_id} is not in the bindings list"
+            ),
+        }
+
+    except Exception as e:
+        logger.error(
+            "Unexpected error in is_catalog_bound_to_workspace",
+            catalog=catalog_name,
+            target_workspace=target_workspace,
+            error=str(e),
+        )
+        return {
+            "bound": False,
+            "binding_type": None,
+            "isolation_mode": None,
+            "catalog_name": catalog_name,
+            "workspace_id": workspace_id,
+            "message": f"Unexpected error: {str(e)}",
+            "error": "unexpected_error",
+        }

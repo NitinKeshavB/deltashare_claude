@@ -4,6 +4,7 @@ Recipient Repository
 Repository for Delta Share recipient CRUD operations with SCD Type 2 tracking.
 """
 
+from datetime import datetime
 from typing import Any
 from typing import Dict
 from typing import List
@@ -64,6 +65,7 @@ class RecipientRepository(BaseRepository):
         ip_access_list: Optional[List[str]] = None,
         token_expiry_days: int = 30,
         token_rotation_enabled: bool = False,
+        token_expires_on: Optional[datetime] = None,
         description: Optional[str] = None,
         created_by: str = "orchestrator",
     ) -> UUID:
@@ -79,8 +81,9 @@ class RecipientRepository(BaseRepository):
             recipient_type: D2D or D2O
             recipient_databricks_org: Databricks org (D2D only)
             ip_access_list: IP allowlist (D2O only)
-            token_expiry_days: Token expiry in days
+            token_expiry_days: Token expiry in days (indicates rotation interval)
             token_rotation_enabled: Enable token rotation
+            token_expires_on: Absolute token expiration timestamp (D2O only)
             description: Recipient description/comment
             created_by: Who is creating
 
@@ -89,16 +92,10 @@ class RecipientRepository(BaseRepository):
         """
         import json
 
-        # Check if recipient already exists (from previous share pack or API).
-        # Reuse its recipient_id so the SCD2 layer properly expires the old version
-        # instead of hitting a unique index violation on recipient_name.
         existing = await self.list_by_recipient_name(recipient_name)
         if existing:
             recipient_id = existing[0]["recipient_id"]
         else:
-            # Also check soft-deleted records: reusing their recipient_id lets SCD2
-            # expire the deleted version and insert a fresh active one, rather than
-            # failing with a unique constraint violation on (recipient_name, is_current=true).
             deleted = await self.list_by_recipient_name(recipient_name, include_deleted=True)
             if deleted:
                 recipient_id = deleted[0]["recipient_id"]
@@ -113,6 +110,7 @@ class RecipientRepository(BaseRepository):
             "client_ip_addresses": json.dumps(_normalize_json_data(ip_access_list or [])),
             "token_expiry_days": token_expiry_days,
             "token_rotation": token_rotation_enabled,
+            "token_expires_on": token_expires_on,
             "description": description or "",
             "is_deleted": False,
             "request_source": "share_pack",
@@ -131,17 +129,13 @@ class RecipientRepository(BaseRepository):
         ip_access_list: Optional[List[str]] = None,
         token_expiry_days: int = 30,
         token_rotation_enabled: bool = False,
+        token_expires_on: Optional[datetime] = None,
         description: Optional[str] = None,
         created_by: str = "orchestrator",
         recipient_id: Optional[UUID] = None,
     ) -> UUID:
         """
         Create or update a recipient in the data model (SCD2 + audit trail).
-
-        If recipient_id is provided, use it. Otherwise look up by share_pack_id and
-        recipient_name; if not found in current share pack, search across ALL share packs
-        by recipient_name to avoid unique index violations.
-        Logs CREATED or UPDATED via BaseRepository.create_or_update (audit trail).
 
         Args:
             share_pack_id: Parent share pack ID
@@ -151,8 +145,9 @@ class RecipientRepository(BaseRepository):
             recipient_type: D2D or D2O
             recipient_databricks_org: Databricks org (D2D only)
             ip_access_list: IP allowlist (D2O only)
-            token_expiry_days: Token expiry in days
+            token_expiry_days: Token expiry in days (indicates rotation interval)
             token_rotation_enabled: Enable token rotation
+            token_expires_on: Absolute token expiration timestamp (D2O only)
             description: Recipient description/comment
             created_by: Who is creating/updating
             recipient_id: If provided, use this business key; else resolve by share_pack_id + recipient_name
@@ -163,18 +158,12 @@ class RecipientRepository(BaseRepository):
         import json
 
         if recipient_id is None:
-            # First: try current share pack
             existing_list = await self.list_by_share_pack(share_pack_id)
             match = next((r for r in existing_list if r.get("recipient_name") == recipient_name), None)
             if not match:
-                # Fallback: search across ALL share packs by name.
-                # This handles cross-share-pack updates and avoids unique index violations
-                # on (recipient_name) WHERE is_current=true AND is_deleted=false.
                 all_records = await self.list_by_recipient_name(recipient_name)
                 match = all_records[0] if all_records else None
             if not match:
-                # Final fallback: also check soft-deleted records to reuse their recipient_id.
-                # This prevents unique constraint violations when re-provisioning a deleted recipient.
                 deleted_records = await self.list_by_recipient_name(recipient_name, include_deleted=True)
                 match = deleted_records[0] if deleted_records else None
             recipient_id = match["recipient_id"] if match else uuid4()
@@ -194,6 +183,7 @@ class RecipientRepository(BaseRepository):
             "client_ip_addresses": json.dumps(_normalize_json_data(ip_access_list or [])),
             "token_expiry_days": token_expiry_days,
             "token_rotation": token_rotation_enabled,
+            "token_expires_on": token_expires_on,
             "description": description or "",
             "is_deleted": False,
             "request_source": "share_pack",
@@ -212,41 +202,94 @@ class RecipientRepository(BaseRepository):
         ip_access_list: Optional[List[str]] = None,
         description: Optional[str] = None,
         created_by: str = "api",
+        request_source: str = "api",
+        token_expiry_days: Optional[int] = None,
+        token_rotation_enabled: Optional[bool] = None,
+        token_expires_on: Optional[datetime] = None,
     ) -> UUID:
         """
-        Create or update a recipient record from direct API/APIM (share_pack_id=NULL, request_source=api).
+        Create or update a recipient record from API, YAML, or sync.
 
         If a current record exists with this recipient_name, upsert it; otherwise create new.
-        Preserves token_expiry_days and token_rotation from existing DB record when updating.
+        Token fields are carried forward from the existing DB record when the caller
+        does not provide explicit overrides (None).
+
+        Args:
+            recipient_name: Recipient display name
+            databricks_recipient_id: Databricks recipient ID
+            recipient_type: D2D or D2O
+            recipient_contact_email: Contact email
+            recipient_databricks_org: Databricks org (D2D)
+            ip_access_list: IP allowlist (D2O)
+            description: Recipient description
+            created_by: Who triggered this (api, orchestrator, sync)
+            request_source: Origin: api, share_pack, sync
+            token_expiry_days: Override token_expiry_days (None = carry forward)
+            token_rotation_enabled: Override token_rotation (None = carry forward)
+            token_expires_on: Override token_expires_on (None = carry forward)
+
+        Returns:
+            recipient_id (business key)
         """
         import json
 
         existing_list = await self.list_by_recipient_name(recipient_name)
         if existing_list:
-            recipient_id = existing_list[0]["recipient_id"]
-            change_reason = "Updated via API"
-            # Preserve token fields from existing record (not available from Databricks API)
-            token_expiry = existing_list[0].get("token_expiry_days", 30) or 30
-            token_rotation_val = existing_list[0].get("token_rotation", False)
+            prev = existing_list[0]
+            recipient_id = prev["recipient_id"]
+            change_reason = f"Updated via {request_source}"
+            _expiry = token_expiry_days if token_expiry_days is not None else (prev.get("token_expiry_days") or 0)
+            _rotation = (
+                token_rotation_enabled if token_rotation_enabled is not None else prev.get("token_rotation", False)
+            )
+            _expires_on = token_expires_on if token_expires_on is not None else prev.get("token_expires_on")
+            _share_pack_id = prev.get("share_pack_id")
+            _contact_email = (
+                recipient_contact_email
+                if recipient_contact_email is not None
+                else (prev.get("recipient_contact_email") or "")
+            )
+            _dbrx_org = (
+                recipient_databricks_org
+                if recipient_databricks_org is not None
+                else (prev.get("recipient_databricks_org") or "")
+            )
+            _description = description if description is not None else (prev.get("description") or "")
+            _ip_list = (
+                ip_access_list
+                if ip_access_list is not None
+                else (
+                    json.loads(prev.get("client_ip_addresses") or "[]")
+                    if isinstance(prev.get("client_ip_addresses"), str)
+                    else (prev.get("client_ip_addresses") or [])
+                )
+            )
         else:
             recipient_id = uuid4()
-            change_reason = "Created via API"
-            token_expiry = 30
-            token_rotation_val = False
+            change_reason = f"Created via {request_source}"
+            _expiry = token_expiry_days if token_expiry_days is not None else 0
+            _rotation = token_rotation_enabled if token_rotation_enabled is not None else False
+            _expires_on = token_expires_on
+            _share_pack_id = None
+            _contact_email = recipient_contact_email or ""
+            _dbrx_org = recipient_databricks_org or ""
+            _description = description or ""
+            _ip_list = ip_access_list or []
 
         fields = {
-            "share_pack_id": None,
+            "share_pack_id": _share_pack_id,
             "recipient_name": recipient_name,
             "recipient_databricks_id": databricks_recipient_id,
-            "recipient_contact_email": recipient_contact_email or "",
+            "recipient_contact_email": _contact_email,
             "recipient_type": recipient_type,
-            "recipient_databricks_org": recipient_databricks_org or "",
-            "client_ip_addresses": json.dumps(_normalize_json_data(ip_access_list or [])),
-            "token_expiry_days": token_expiry,
-            "token_rotation": token_rotation_val,
-            "description": description or "",
+            "recipient_databricks_org": _dbrx_org,
+            "client_ip_addresses": json.dumps(_normalize_json_data(_ip_list)),
+            "token_expiry_days": _expiry,
+            "token_rotation": _rotation,
+            "token_expires_on": _expires_on,
+            "description": _description,
             "is_deleted": False,
-            "request_source": "api",
+            "request_source": request_source,
         }
 
         await self.create_or_update(recipient_id, fields, created_by, change_reason)

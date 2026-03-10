@@ -7,9 +7,13 @@ rolled back and no DB writes are attempted.
 """
 
 import json
+from datetime import datetime
+from datetime import timedelta
+from datetime import timezone
 from typing import Any
 from typing import Dict
 from typing import List
+from typing import Optional
 from uuid import UUID
 
 from loguru import logger
@@ -41,9 +45,9 @@ async def persist_recipients_to_db(
             # DB record reflects the last successful provisioning. Skip the upsert to
             # avoid spurious SCD2 versions caused by metadata-only diffs (e.g.
             # share_pack_id gets a new UUID on every API call).
-            if action == "matching":
-                entry["action"] = "unchanged"
-                logger.info(f"Persisted recipient '{recipient_name}' to DB (unchanged)")
+            if action in ("matching", "skipped"):
+                entry["action"] = "unchanged" if action == "matching" else "skipped"
+                logger.info(f"Persisted recipient '{recipient_name}' to DB ({entry['action']})")
                 continue
 
             # Get current version before operation (to detect if versioning occurred)
@@ -54,19 +58,29 @@ async def persist_recipients_to_db(
                 current_record_id_before = current_before.get("record_id") if current_before else None
 
             # For updates: preserve optional metadata from the current DB record when not
-            # explicitly provided in the YAML. This prevents:
-            #   1. False SCD2 versions from description being overwritten with "" when the
-            #      YAML doesn't include a description field.
-            #   2. False SCD2 versions from token_expiry_days being reset to 0 when the
-            #      YAML doesn't include a token_expiry field.
-            # Note: ip_access_list is already correctly computed from _effective_ips_after_changes
-            # (preserves current IPs when neither recipient_ips_to_add nor recipient_ips_to_remove
-            # is specified), so no preservation is needed here for IPs.
+            # explicitly provided in the YAML.  None signals "not specified in YAML";
+            # any concrete value (including 0 or False) means "user explicitly set this".
             if action != "created" and current_before:
                 if not entry.get("description") and current_before.get("description"):
                     entry["description"] = current_before["description"]
-                if not entry.get("token_expiry_days") and current_before.get("token_expiry_days"):
+
+                # token_expiry_days: carry forward so we always know the rotation interval.
+                if entry.get("token_expiry_days") is None and current_before.get("token_expiry_days") is not None:
                     entry["token_expiry_days"] = current_before["token_expiry_days"]
+                if entry.get("token_rotation_enabled") is None:
+                    prev_rotation = current_before.get("token_rotation") or current_before.get(
+                        "token_rotation_enabled"
+                    )
+                    if prev_rotation is not None:
+                        entry["token_rotation_enabled"] = prev_rotation
+
+                # token_expires_on: always carry forward from previous version unless
+                # this update explicitly set a new value (deferred ops update it in-place).
+                if entry.get("token_expires_on") is None and current_before.get("token_expires_on") is not None:
+                    entry["token_expires_on"] = current_before["token_expires_on"]
+
+            _resolved_expiry = entry.get("token_expiry_days")
+            _resolved_rotation = entry.get("token_rotation_enabled")
 
             if action == "created":
                 await recipient_repo.create_from_config(
@@ -78,10 +92,11 @@ async def persist_recipients_to_db(
                     recipient_type=entry["recipient_type"],
                     recipient_databricks_org=entry.get("recipient_databricks_org"),
                     ip_access_list=entry.get("ip_access_list", []),
-                    token_expiry_days=entry.get("token_expiry_days", 0),
-                    token_rotation_enabled=entry.get("token_rotation_enabled", False),
+                    token_expiry_days=_resolved_expiry if _resolved_expiry is not None else 0,
+                    token_rotation_enabled=_resolved_rotation if _resolved_rotation is not None else False,
+                    token_expires_on=entry.get("token_expires_on"),
                     description=entry.get("description", ""),
-                    created_by="orchestrator",
+                    created_by=configurator,
                 )
             else:
                 await recipient_repo.upsert_from_config(
@@ -92,10 +107,11 @@ async def persist_recipients_to_db(
                     recipient_type=entry["recipient_type"],
                     recipient_databricks_org=entry.get("recipient_databricks_org"),
                     ip_access_list=entry.get("ip_access_list", []),
-                    token_expiry_days=entry.get("token_expiry_days", 0),
-                    token_rotation_enabled=entry.get("token_rotation_enabled", False),
+                    token_expiry_days=_resolved_expiry if _resolved_expiry is not None else 0,
+                    token_rotation_enabled=_resolved_rotation if _resolved_rotation is not None else False,
+                    token_expires_on=entry.get("token_expires_on"),
                     description=entry.get("description", ""),
-                    created_by="orchestrator",
+                    created_by=configurator,
                     recipient_id=None,
                 )
 
@@ -128,10 +144,143 @@ async def persist_recipients_to_db(
             )
 
 
+async def persist_activation_tokens_to_db(
+    activation_token_entries: List[Dict[str, Any]],
+    recipient_db_entries: List[Dict[str, Any]],
+    activation_token_repo: Any,
+    configurator: str = "orchestrator",
+) -> None:
+    """Persist D2O activation token entries after Databricks ops succeed.
+
+    Resolves recipient_id from recipient_db_entries by matching on recipient_name.
+    For token rotations, marks the previous token as ROTATED before recording the new one.
+
+    Args:
+        activation_token_entries: Token info dicts from recipient_flow._extract_token_info
+        recipient_db_entries: Recipient db_entries (to resolve recipient_id)
+        activation_token_repo: RecipientActivationTokenRepository instance
+        configurator: Who triggered the operation (email for share packs, 'api' for API)
+    """
+    # Build name -> recipient_id mapping from recipient_db_entries
+    name_to_recipient_id: Dict[str, UUID] = {}
+    for entry in recipient_db_entries:
+        rid = entry.get("recipient_id")
+        rname = entry.get("recipient_name")
+        if rid and rname:
+            name_to_recipient_id[rname] = rid
+
+    for token_entry in activation_token_entries:
+        recipient_name = token_entry["recipient_name"]
+        try:
+            # Resolve recipient_id
+            recipient_id = name_to_recipient_id.get(recipient_name)
+            if not recipient_id:
+                # Fallback: look up by name in the activation token repo
+                existing = await activation_token_repo.list_by_recipient_name(recipient_name)
+                if existing:
+                    recipient_id = existing[0]["recipient_id"]
+                else:
+                    # Look up from recipient repo (it must exist by now)
+                    recipient_id = UUID(int=0)
+                    logger.warning(f"Could not resolve recipient_id for activation token '{recipient_name}'")
+
+            change_reason = token_entry.get("change_reason", "Token generated")
+            _reason_lower = change_reason.lower()
+            is_rotation = "rotat" in _reason_lower
+            is_expiry_extension = (
+                "expiry" in _reason_lower and "rotat" not in _reason_lower and "creation" not in _reason_lower
+            )
+
+            _old_expires_at: Optional[datetime] = None
+            if is_rotation:
+                _old_expire_secs = token_entry.get("old_token_expire_in_seconds", 0)
+                _old_expires_at = datetime.now(timezone.utc)
+                if _old_expire_secs > 0:
+                    _old_expires_at = datetime.now(timezone.utc) + timedelta(seconds=_old_expire_secs)
+                await activation_token_repo.mark_rotated(
+                    recipient_name,
+                    created_by=configurator,
+                    old_token_expires_at=_old_expires_at,
+                )
+
+            if is_expiry_extension:
+                existing_tokens = await activation_token_repo.list_by_recipient_name(recipient_name)
+                if existing_tokens:
+                    current = existing_tokens[0]
+                    await activation_token_repo.record_token(
+                        recipient_id=recipient_id,
+                        recipient_name=recipient_name,
+                        activation_url=current.get("activation_url"),
+                        token_generated_at=current.get("token_generated_at"),
+                        token_expiry_in_days=token_entry.get("token_expiry_in_days"),
+                        token_expiry_in_databricks=token_entry.get("token_expiry_in_databricks"),
+                        token_status=current.get("token_status", "ACTIVE"),
+                        databricks_token_id=current.get("databricks_token_id"),
+                        activated=current.get("activated", False),
+                        request_source=token_entry.get("request_source", "share_pack"),
+                        created_by=configurator,
+                        change_reason=change_reason,
+                        activation_token_id=current.get("activation_token_id"),
+                    )
+                else:
+                    await activation_token_repo.record_token(
+                        recipient_id=recipient_id,
+                        recipient_name=recipient_name,
+                        activation_url=token_entry.get("activation_url"),
+                        token_generated_at=token_entry.get("token_generated_at"),
+                        token_expiry_in_days=token_entry.get("token_expiry_in_days"),
+                        token_expiry_in_databricks=token_entry.get("token_expiry_in_databricks"),
+                        token_status="ACTIVE",
+                        databricks_token_id=token_entry.get("databricks_token_id"),
+                        activated=token_entry.get("activated", False),
+                        request_source=token_entry.get("request_source", "share_pack"),
+                        created_by=configurator,
+                        change_reason=change_reason,
+                    )
+            else:
+                # Carry forward activation_url, token_generated_at,
+                # databricks_token_id, and old_token_expires_at from the
+                # existing DB record when the token_entry doesn't have them.
+                _prev: Dict[str, Any] = {}
+                _prev_list = await activation_token_repo.list_by_recipient_name(recipient_name)
+                if _prev_list:
+                    _prev = _prev_list[0]
+
+                _act_url = token_entry.get("activation_url") or _prev.get("activation_url")
+                _gen_at = token_entry.get("token_generated_at") or _prev.get("token_generated_at")
+                _tok_id = token_entry.get("databricks_token_id") or _prev.get("databricks_token_id")
+                _old_exp = _old_expires_at or _prev.get("old_token_expires_at")
+                _activated = token_entry.get("activated")
+                if _activated is None:
+                    _activated = _prev.get("activated", False)
+
+                await activation_token_repo.record_token(
+                    recipient_id=recipient_id,
+                    recipient_name=recipient_name,
+                    activation_url=_act_url,
+                    token_generated_at=_gen_at,
+                    token_expiry_in_days=token_entry.get("token_expiry_in_days"),
+                    token_expiry_in_databricks=token_entry.get("token_expiry_in_databricks"),
+                    old_token_expires_at=_old_exp,
+                    token_status=token_entry.get("token_status", "ACTIVE"),
+                    databricks_token_id=_tok_id,
+                    activated=_activated,
+                    request_source=token_entry.get("request_source", "share_pack"),
+                    created_by=configurator,
+                    change_reason=change_reason,
+                )
+
+            logger.info(f"Persisted activation token for '{recipient_name}' ({change_reason})")
+
+        except Exception as db_err:
+            logger.opt(exception=True).warning(f"Failed to persist activation token for '{recipient_name}': {db_err}")
+
+
 async def persist_shares_to_db(
     db_entries: List[Dict[str, Any]],
     share_pack_id: UUID,
     share_repo: Any,
+    configurator: str = "orchestrator",
 ) -> Dict[str, UUID]:
     """
     Persist share db_entries to the database after all Databricks ops succeed.
@@ -226,7 +375,7 @@ async def persist_shares_to_db(
                     ext_schema_name=entry.get("ext_schema_name", ""),
                     prefix_assetname=entry.get("prefix_assetname", ""),
                     share_tags=entry.get("share_tags", []),
-                    created_by="orchestrator",
+                    created_by=configurator,
                 )
             else:
                 returned_id = await share_repo.upsert_from_config(
@@ -240,7 +389,7 @@ async def persist_shares_to_db(
                     ext_schema_name=entry.get("ext_schema_name", ""),
                     prefix_assetname=entry.get("prefix_assetname", ""),
                     share_tags=entry.get("share_tags", []),
-                    created_by="orchestrator",
+                    created_by=configurator,
                     share_id=None,
                 )
 
@@ -310,6 +459,7 @@ async def persist_pipelines_to_db(
     share_name_to_id: Dict[str, UUID],
     share_repo: Any,
     pipeline_repo: Any,
+    configurator: str = "orchestrator",
 ) -> None:
     """Persist pipeline db_entries to the database after all Databricks ops succeed."""
     for entry in db_entries:
@@ -440,7 +590,7 @@ async def persist_pipelines_to_db(
                     serverless=entry.get("serverless", False),
                     tags=entry.get("tags", {}),
                     notification_emails=entry.get("notification_emails", []),
-                    created_by="orchestrator",
+                    created_by=configurator,
                 )
             else:
                 await pipeline_repo.upsert_from_config(
@@ -459,7 +609,7 @@ async def persist_pipelines_to_db(
                     serverless=entry.get("serverless", False),
                     tags=entry.get("tags"),
                     notification_emails=entry.get("notification_emails", []),
-                    created_by="orchestrator",
+                    created_by=configurator,
                 )
 
             # Check if versioning actually occurred
@@ -552,7 +702,7 @@ async def propagate_share_ids_to_pipelines(
                         serverless=bool(pipeline_rec.get("serverless", False)),
                         tags=tags,
                         notification_emails=notifs,
-                        created_by="orchestrator",
+                        created_by=configurator,
                         pipeline_id=pipeline_rec["pipeline_id"],
                     )
                     logger.info(

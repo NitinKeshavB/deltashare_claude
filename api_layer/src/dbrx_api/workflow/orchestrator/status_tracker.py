@@ -60,6 +60,29 @@ class StatusTracker:
         )
         logger.success(f"[{self.share_pack_id}] Provisioning COMPLETED: {message}")
 
+    async def complete_with_warnings(self, message: str, warnings: list[str]):
+        """
+        Mark share pack as COMPLETED with warning details in error_message.
+
+        Args:
+            message: Status message
+            warnings: List of warning messages to include
+        """
+        from dbrx_api.workflow.db.repository_share_pack import SharePackRepository
+
+        error_message = "Warnings:\n" + "\n".join(f"- {w}" for w in warnings)
+        repo = SharePackRepository(self.pool)
+        await repo.update_status(
+            self.share_pack_id,
+            "COMPLETED",
+            provisioning_status=message,
+            error_message=error_message,
+            updated_by="orchestrator",
+        )
+        logger.warning(f"[{self.share_pack_id}] Provisioning COMPLETED with {len(warnings)} warning(s): {message}")
+        for w in warnings:
+            logger.warning(f"[{self.share_pack_id}]   - {w}")
+
     async def fail(self, error: str, provisioning_status: str = "Provisioning failed"):
         """
         Mark share pack as FAILED.

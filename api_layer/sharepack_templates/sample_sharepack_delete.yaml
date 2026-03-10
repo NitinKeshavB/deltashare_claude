@@ -1,40 +1,182 @@
-# Share Pack Template - DELETE Strategy
+# ============================================================================
+# Share Pack Template - DELETE Strategy (All Combinations)
+# ============================================================================
+#
 # Name-only config: removes shares, recipients, and their pipelines.
-# metadata.workspace_url and strategy=DELETE are required; other metadata fields
-# are required by the parser but not used during DELETE provisioning.
+# metadata.workspace_url and strategy=DELETE are required.
+# Other metadata fields are required by the parser but not used during deletion.
 #
-# Config format:
-#   recipient: [name1, name2, ...]  or  [{name: "..."}, ...]
-#   share: [name1, name2, ...]  or  [{name: "...", pipelines?: [pipeline_name, ...]}, ...]
+# This template demonstrates every valid combination for the DELETE strategy:
 #
-# Execution order: pipelines -> shares -> recipients
-# ALL pipelines for each share are always deleted. If you list explicit pipeline names,
-# those are deleted first; remaining pipelines are then deleted. Listing some does NOT
-# preserve the rest. Omit 'pipelines' to delete all pipelines for the share automatically.
+#   Recipients:
+#     - String format: bare name in a list
+#     - Object format: {name: "..."} in a list
+#     - Mixed: both formats in the same list
+#     - Recipients-only delete (no shares)
+#
+#   Shares:
+#     - String format: bare name in a list
+#     - Object format without pipelines: {name: "..."}
+#     - Object format with empty pipelines: {name: "...", pipelines: []}
+#     - Object format with explicit pipeline names (string list)
+#     - Object format with explicit pipeline names (object list)
+#     - Mixed: all formats in the same list
+#     - Shares-only delete (no recipients)
+#
+#   Execution order: pipelines -> shares -> recipients
+#
+#   Pipeline behavior:
+#     - ALL pipelines for each share are ALWAYS deleted (schedule + pipeline)
+#     - If explicit pipeline names listed: those deleted first, then remaining
+#     - Listing only SOME pipeline names does NOT preserve the rest
+#     - Omit pipelines section to auto-delete all pipelines for the share
+#
+#   Discovery:
+#     - DB records checked first (active, non-deleted)
+#     - Falls back to Databricks search by share name when no DB records exist
+#     - Cross-share protection: shared Databricks pipelines are kept if another
+#       active share (not in this DELETE batch) references them
+# ============================================================================
 
 metadata:
-  requestor: test.user@jll.com
   strategy: DELETE
   workspace_url: "https://adb-1234567890123456.12.azuredatabricks.net"
-  servicenow: "INC0012350"
-  contact_email: test.user@jll.com
+  contact_email: data.team@jll.com
   business_line: "Data Platform Engineering"
   delta_share_region: AM
   configurator: data-platform-team@jll.com
   approver: analytics-leadership@jll.com
   executive_team: data-governance-team@jll.com
   approver_status: approved
+  requestor: cleanup-requestor@jll.com
+  servicenow: "INC0012350"
+
+# ============================================================================
+# Recipients
+# ============================================================================
+# All formats are equivalent - the parser extracts the name from each entry.
+# Recipients are deleted AFTER shares and pipelines (execution order).
 
 recipient:
+  # String format (bare names)
   - external_partner_recipient
-  - old_recipient_to_remove
+  - old_contractor_access
+
+  # Object format
+  - name: decommissioned_vendor
+  - name: expired_audit_recipient
+
+# ============================================================================
+# Shares
+# ============================================================================
+# All formats are equivalent for the share name.
+# Pipeline names are optional - all pipelines are deleted regardless.
 
 share:
+
+  # ── String format: bare share name ─────────────────────────────────────
+  # All pipelines for this share are discovered and deleted automatically.
+
+  - quarterly_sales_share
+
+  # ── Object format: no pipelines key ────────────────────────────────────
+  # Equivalent to string format. All pipelines auto-discovered and deleted.
+
+  - name: marketing_data_share
+
+  # ── Object format: empty pipelines list ────────────────────────────────
+  # Explicit empty list = all pipelines auto-discovered and deleted.
+  # Functionally identical to omitting the pipelines key entirely.
+
+  - name: reference_data_share
+    pipelines: []
+
+  # ── Object format: explicit pipeline names (string list) ───────────────
+  # These specific pipelines are deleted FIRST, then any remaining pipelines
+  # for the share are also deleted. Listing only some names does NOT
+  # preserve unlisted pipelines.
+  # Use this when you want to confirm specific pipeline names in the config.
+
   - name: sales_analytics_share
-    # Optional: list explicit pipeline names to delete first (all pipelines for share are still deleted)
-    # pipelines:
-    #   - sales_daily_sync
-    #   - sales_orders_sync
-  - name: quarterly_sales_share
-  # Or simple format: just share names
-  # - operations_realtime_share
+    pipelines:
+      - sales_daily_sync
+      - sales_orders_sync
+      - revenue_summary_sync
+
+  # ── Object format: explicit pipeline names (object list) ───────────────
+  # Pipeline entries can be objects with name_prefix or name field.
+  # Both formats are accepted and equivalent.
+
+  - name: realtime_events_share
+    pipelines:
+      - name_prefix: user_activity_stream
+      - name_prefix: system_events_stream
+      - name: legacy_events_sync
+
+  # ── Object format: partial pipeline list ───────────────────────────────
+  # WARNING: Listing only SOME pipelines does NOT preserve unlisted ones.
+  # The listed pipelines are deleted first, then ALL remaining pipelines
+  # for the share are deleted in a second pass.
+  # To avoid confusion, either list ALL pipelines or omit the section.
+
+  - name: finance_reporting_share
+    pipelines:
+      - quarterly_report_sync
+      # budget_forecast_sync is NOT listed but will STILL be deleted
+
+# ============================================================================
+# DELETE Strategy - Combination Reference
+# ============================================================================
+#
+# ┌───────────────────────┬─────────────────────────────────────────────────┐
+# │ Dimension             │ Valid Combinations                              │
+# ├───────────────────────┼─────────────────────────────────────────────────┤
+# │ Scope                 │ Recipients only (no share section)              │
+# │                       │ Shares only (no recipient section)              │
+# │                       │ Both recipients and shares                      │
+# │                       │ At least one of recipient or share is required  │
+# ├───────────────────────┼─────────────────────────────────────────────────┤
+# │ Recipient format      │ String: "recipient_name"                        │
+# │                       │ Object: {name: "recipient_name"}                │
+# │                       │ Mixed: both in same list                        │
+# ├───────────────────────┼─────────────────────────────────────────────────┤
+# │ Share format          │ String: "share_name"                            │
+# │                       │ Object: {name: "share_name"}                    │
+# │                       │ Object + empty pipelines: {name, pipelines: []} │
+# │                       │ Object + pipeline names: {name, pipelines: [...]}│
+# │                       │ Mixed: all formats in same list                 │
+# ├───────────────────────┼─────────────────────────────────────────────────┤
+# │ Pipeline names format │ String: "pipeline_name_prefix"                  │
+# │                       │ Object: {name_prefix: "..."} or {name: "..."}   │
+# │                       │ Mixed: both in same list                        │
+# ├───────────────────────┼─────────────────────────────────────────────────┤
+# │ Pipeline behavior     │ Omit pipelines: all auto-discovered and deleted │
+# │                       │ Empty list []: same as omitting                 │
+# │                       │ Partial list: listed deleted first, then rest   │
+# │                       │ Full list: all explicitly deleted               │
+# │                       │ ALL pipelines always deleted (no preservation)  │
+# ├───────────────────────┼─────────────────────────────────────────────────┤
+# │ Pipeline discovery    │ 1. Active DB records (is_deleted=false)         │
+# │                       │ 2. Fallback: Databricks search by share name    │
+# │                       │ Cross-share protection for shared pipelines     │
+# ├───────────────────────┼─────────────────────────────────────────────────┤
+# │ Execution order       │ 1. Pipelines (unschedule + delete)              │
+# │                       │ 2. Shares (delete from Databricks)              │
+# │                       │ 3. Recipients (delete from Databricks)          │
+# │                       │ 4. DB soft-deletes (all entities)               │
+# └───────────────────────┴─────────────────────────────────────────────────┘
+#
+# ADDITIONAL EXAMPLES:
+#
+# Recipients-only delete (no shares):
+#   recipient:
+#     - old_recipient_1
+#     - old_recipient_2
+#
+# Shares-only delete (no recipients):
+#   share:
+#     - old_share_1
+#     - name: old_share_2
+#       pipelines:
+#         - pipeline_a
+#         - pipeline_b

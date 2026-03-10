@@ -45,10 +45,40 @@ POST /api/recipients/d2o/{name}
 
 | Operation | Endpoint | Notes |
 |-----------|----------|-------|
-| Rotate Token | `PUT /recipients/{name}/tokens/rotate` | Generate new token |
+| Rotate Token | `PUT /recipients/{name}/tokens/rotate` | Expire old token immediately, generate new (never-expiring) token |
 | Add IP | `PUT /recipients/{name}/ipaddress/add` | Add IPs or CIDR blocks |
 | Revoke IP | `PUT /recipients/{name}/ipaddress/revoke` | Remove from allow list |
-| Update Expiration | `PUT /recipients/{name}/expiration_time/update` | Set token expiration (days) |
+| Update Expiration | `PUT /recipients/{name}/expiration_time/update` | Set token expiration (days from now) |
+
+### D2O Token Expiration (Share Pack)
+
+Token lifecycle is controlled via YAML/Excel fields: `token_expiry`, `token_expiry_unit`, `token_rotation`.
+
+**Two Databricks APIs:**
+- **`rotate_token(expire_in_seconds)`**: Sets grace period on current token, generates new never-expiring token. Max 2 active tokens.
+- **`update_expiration_time(days)`**: Extends/shortens current token life. No new token. Requires >= 1 day.
+
+**NEW creation** (no existing token to rotate from):
+
+| `token_rotation` | `token_expiry` | SDK Call | Result |
+|-------------------|----------------|----------|--------|
+| `true` | `> 0` (e.g. 30) | `update_expiration_time(30d)` | Token expires in 30 days; `rotation=true` stored for future |
+| `true` | `0` or omitted | None | Token never expires; `rotation=true` stored for future |
+| `false` | `> 0` | `update_expiration_time(days=N)` | Token set to N days |
+| `false` | `0` | None | Token never expires |
+| omitted | omitted | None | Token never expires (Databricks default) |
+
+**UPDATE** (existing recipient with active token):
+
+| `token_rotation` | `token_expiry` | SDK Call | Result |
+|-------------------|----------------|----------|--------|
+| `true` | `> 0` (e.g. 30) | `rotate_token(expire_in_seconds=30d)` | Old stays active 30 days (grace), new never expires |
+| `true` | `0` or omitted | `rotate_token(expire_in_seconds=0)` | Old expires now, new never expires |
+| `false` | `> 0` | `update_expiration_time(days=N)` | Current token set to N days |
+| `false` | `0` | `rotate_token(expire_in_seconds=0)` | Old expires immediately, new never expires (implicit rotation) |
+| omitted | omitted | None | Carry forward existing values |
+
+Token operations are deferred to the final step of provisioning (after recipients, shares, pipelines, and schedules) for rollback safety. Individual token failures are logged as warnings and do not halt provisioning.
 
 ---
 
@@ -58,7 +88,7 @@ POST /api/recipients/d2o/{name}
 
 - Create shares, recipients, and pipelines from scratch
 - Full YAML with recipients, shares, pipelines
-- All resources created in order: Recipients → Shares → Pipelines → Schedules
+- All resources created in order: Recipients → Shares → Pipelines → Schedules → D2O Token Operations
 
 ### UPDATE Strategy
 
@@ -131,7 +161,7 @@ share_assets:
    → Async processing
 
 3. Orchestrator consumes message
-   → Provisions in order: Recipients → Shares → Pipelines → Schedules
+   → Provisions in order: Recipients → Shares → Pipelines → Schedules → D2O Token Ops
    → Writes to PostgreSQL (SCD2) on success only
 
 4. GET /api/workflow/sharepack/{id}
@@ -140,4 +170,4 @@ share_assets:
 
 ---
 
-**Document Version:** 1.0 | **Last Updated:** 2025-02-25
+**Document Version:** 1.1 | **Last Updated:** 2026-03-10

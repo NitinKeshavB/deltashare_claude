@@ -1,77 +1,364 @@
-# Share Pack Template - UPDATE Strategy
-# Modifies existing shares using INCREMENTAL changes.
-# share_assets_to_add, share_assets_to_remove, recipients_to_add, recipients_to_remove.
-# Safer than declarative: only modifies what you specify.
+# ============================================================================
+# Share Pack Template - UPDATE Strategy (All Combinations)
+# ============================================================================
 #
-# desired_assets = (current | to_add) - to_remove
+# Modifies existing shares, recipients, and pipelines selectively.
+# Only resources present in the YAML are changed; everything else is untouched.
+# Rollback on failure: Databricks changes are rolled back if any pre-refresh step fails.
+#
+# This template demonstrates every valid combination for the UPDATE strategy:
+#
+#   Recipients:
+#     - D2O: declarative IPs, explicit IPs (add/remove), description update, token changes
+#     - D2D: description update, new D2D recipient added to existing share
+#
+#   Share assets:
+#     - Declarative (share_assets): full replacement of asset list
+#     - Explicit (share_assets_to_add / share_assets_to_remove): incremental add/remove
+#     - Mixed (share_assets + share_assets_to_add): declarative base + explicit additions
+#
+#   Share recipients:
+#     - Declarative (recipients): full replacement of recipient list
+#     - Explicit (recipients_to_add / recipients_to_remove): incremental add/remove
+#     - Mixed (recipients + recipients_to_add): declarative base + explicit additions
+#
+#   Pipelines (UPDATE can only modify existing pipelines, not create new ones):
+#     - Update mutable fields: target_asset, key_columns, notifications, tags
+#     - Immutable fields (source_asset, scd_type) cannot be changed
+#     - Schedule management: update cron, update timezone, remove schedule
+#
+#   Shares without pipelines (recipients-only or assets-only changes)
+#   Recipients-only update (no shares section)
+#
+# Formula: desired = (current | to_add) - to_remove
 # See SHARE_ASSETS_EXPLICIT_APPROACH.md for full documentation.
+# ============================================================================
 
 metadata:
-  requestor: test.user@jll.com
-  project_name: "SharePack Demo - UPDATE Strategy"
-  business_line: "Data Platform Engineering"
+  version: "1.0"
   strategy: UPDATE
-  description: "Update existing shares - explicit add/remove (recommended for production)"
-
+  workspace_url: "https://adb-1234567890123456.12.azuredatabricks.net"
+  contact_email: data.team@jll.com
+  business_line: "Data Platform Engineering"
   delta_share_region: AM
   configurator: data-platform-team@jll.com
   approver: analytics-leadership@jll.com
   executive_team: data-governance-team@jll.com
   approver_status: approved
-  workspace_url: "https://adb-1234567890123456.12.azuredatabricks.net"
+  requestor: update-requestor@jll.com
   servicenow: "INC0012348"
-  version: "1.0"
-  contact_email: test.user@jll.com
+  project_name: "SharePack Demo - All UPDATE Combinations"
+  description: "Demonstrates every valid UPDATE strategy combination"
+
+# ============================================================================
+# Recipients
+# ============================================================================
+# UPDATE can modify existing recipients and create new ones.
+# New recipients created here can be attached to shares in the share section.
 
 recipient:
-  - name: external_partner_recipient
+
+  # ── D2O: Explicit IP add/remove ────────────────────────────────────────
+  # Add new IPs and remove old IPs from an existing D2O recipient.
+  # recipient_ips_to_add and recipient_ips_to_remove must not overlap.
+
+  - name: existing_d2o_partner
     type: D2O
     recipient: partner@external-company.com
     recipient_ips_to_add:
-      - 198.51.100.60
+      - "198.51.100.60"
+      - "192.0.2.0/24"
     recipient_ips_to_remove:
-      - 198.51.100.50
-    token_expiry: 90
-    comment: "Add new IP, remove old IP"
-  - name: q1_analytics_team
+      - "198.51.100.50"
+      - "203.0.113.99"
+    token_expiry: 120              # Old token expires in 120 days; new activation URL never expires
+    token_expiry_unit: days        # seconds | minutes | hours | days (default: days)
+    token_rotation: true
+    comment: "Update IPs: add new office ranges, remove decommissioned; rotate token"
+
+  # ── D2O: Declarative IP replacement ────────────────────────────────────
+  # Replace the entire IP access list with a new complete list.
+  # WARNING: Any existing IP not in this list will be removed.
+
+  - name: existing_d2o_client
+    type: D2O
+    recipient: client@external-org.com
+    recipient_ips:
+      - "10.0.0.0/8"
+      - "172.16.0.0/12"
+    token_expiry: 6
+    token_expiry_unit: hours       # Token expires in 6 hours
+    comment: "Declarative IP replacement with 6-hour token expiry"
+
+  # ── D2O: Description and token update only (no IP changes) ─────────────
+  # Update description and token settings without touching IPs.
+
+  - name: existing_d2o_vendor
+    type: D2O
+    recipient: vendor@third-party.com
+    token_expiry: 180
+    token_rotation: false
+    comment: "Extended token expiry to 180 days, disabled rotation"
+
+  # ── D2O: No IPs, no token changes (description only) ──────────────────
+  # Update only the description/comment of an existing recipient.
+
+  - name: existing_d2o_minimal
+    type: D2O
+    recipient: minimal@external.com
+    comment: "Updated description - Q2 2025 review"
+
+  # ── D2D: Description update ────────────────────────────────────────────
+  # D2D recipients have no IPs or tokens to manage.
+  # Only description and contact email can be updated.
+
+  - name: existing_d2d_team
     type: D2D
-    recipient: q1-analytics@jll.com
+    recipient: updated-contact@jll.com
     recipient_databricks_org: "aws:us-west-2:a1b2c3d4-e5f6-7890-abcd-ef1234567890"
-    comment: "Q1 analytics team - to be added to share"
+    comment: "Updated contact email and description for Q2"
+
+  # ── New D2D recipient (created during UPDATE) ──────────────────────────
+  # New recipients can be created during UPDATE and attached to existing shares.
+
+  - name: new_analytics_team_q2
+    type: D2D
+    recipient: q2-analytics@jll.com
+    recipient_databricks_org: "azure:eastus:bbbbbbbb-cccc-dddd-eeee-ffffffffffff"
+    comment: "New Q2 analytics team - added during UPDATE"
+
+  # ── New D2O recipient with explicit IPs ────────────────────────────────
+
+  - name: new_external_auditor
+    type: D2O
+    recipient: auditor@audit-firm.com
+    recipient_ips_to_add:
+      - "100.64.0.0/16"
+    token_expiry: 30
+    token_rotation: false
+    comment: "New external auditor - short-lived token"
+
+# ============================================================================
+# Shares
+# ============================================================================
 
 share:
+
+  # ────────────────────────────────────────────────────────────────────────
+  # Share 1: Explicit assets add/remove + Explicit recipients add/remove
+  # ────────────────────────────────────────────────────────────────────────
+  # Recommended approach for production: only modifies what you specify.
+  # desired_assets = (current_assets | to_add) - to_remove
+
   - name: sales_analytics_share
-    comment: "Explicit add/remove - add Q1 2024 tables, remove deprecated"
+    comment: "Explicit add/remove - add Q1 2025 data, remove deprecated Q3 2024"
     share_assets_to_add:
-      - main_catalog.sales.transactions_2024_q1
-      - main_catalog.sales.behavior_2024_q1
+      - main_catalog.sales_schema.transactions_2025_q1
+      - main_catalog.sales_schema.customer_behavior_2025_q1
     share_assets_to_remove:
-      - main_catalog.sales.transactions_2023_q4
-      - main_catalog.sales.deprecated_view
+      - main_catalog.sales_schema.transactions_2024_q3
+      - main_catalog.sales_schema.deprecated_summary_view
     recipients_to_add:
-      - q1_analytics_team
+      - new_analytics_team_q2
     recipients_to_remove:
-      - old_recipient_to_remove
+      - decommissioned_old_team
     delta_share:
       ext_catalog_name: analytics_prod
-      ext_schema_name: quarterly_data
+      ext_schema_name: shared_sales
       tags:
-        - analytics
-        - q1_2024
+        - production
+        - q1_2025
     pipelines:
-      - name_prefix: transactions_2024_q1_sync
-        source_asset: main_catalog.sales.transactions_2024_q1
-        target_asset: transactions_2024_q1
+
+      # Update existing pipeline: change key_columns, notifications, tags
+      # NOTE: source_asset and scd_type are IMMUTABLE and cannot be changed.
+      - name_prefix: sales_daily_sync
+        source_asset: main_catalog.sales_schema.daily_sales
+        target_asset: prod_daily_sales_v2
         scd_type: "2"
-        key_columns: "transaction_id,created_at"
+        key_columns: "sale_id,sale_date,region"
+        serverless: true
+        notification:
+          - analytics-team@jll.com
+          - sales-ops@jll.com
+          - finance-team@jll.com
+        tags:
+          environment: production
+          dataset: daily_sales
+          updated_by: sharepack_q1_2025
         schedule:
-          cron: "0 0 3 * * ?"
-          timezone: "UTC"
-      - name_prefix: behavior_2024_q1_sync
-        source_asset: main_catalog.sales.behavior_2024_q1
-        target_asset: behavior_2024_q1
+          cron: "0 0 1 * * ?"
+          timezone: "America/New_York"
+
+      # Update existing pipeline: change schedule cron and timezone only
+      - name_prefix: sales_orders_sync
+        source_asset: main_catalog.sales_schema.customer_orders
+        target_asset: prod_customer_orders
         scd_type: "2"
-        key_columns: "user_id,event_timestamp"
+        key_columns: "order_id,customer_id,created_at"
         schedule:
-          cron: "0 0 4 * * ?"
+          cron: "0 30 */4 * * ?"
+          timezone: "America/Chicago"
+
+  # ────────────────────────────────────────────────────────────────────────
+  # Share 2: Declarative assets (full replacement) + Declarative recipients
+  # ────────────────────────────────────────────────────────────────────────
+  # WARNING: Declarative approach replaces the ENTIRE asset/recipient list.
+  # Any existing asset or recipient NOT in this list will be REMOVED.
+  # Use with caution in production.
+
+  - name: marketing_data_share
+    comment: "Declarative replacement - complete new desired state"
+    share_assets:
+      - main_catalog.marketing_schema.campaign_metrics_2025
+      - main_catalog.marketing_schema.lead_funnel_2025
+      - main_catalog.marketing_schema.attribution_model
+    recipients:
+      - existing_d2o_partner
+      - new_analytics_team_q2
+    delta_share:
+      ext_catalog_name: marketing_analytics
+      ext_schema_name: shared_marketing
+    pipelines:
+
+      # Update existing pipeline: remove its schedule entirely
+      - name_prefix: campaign_refresh
+        source_asset: main_catalog.marketing_schema.campaign_metrics
+        target_asset: campaign_metrics_latest
+        scd_type: "full_refresh"
+        schedule:
+          action: "remove"
+
+  # ────────────────────────────────────────────────────────────────────────
+  # Share 3: Mixed assets + Mixed recipients (declarative base + additions)
+  # ────────────────────────────────────────────────────────────────────────
+  # share_assets (declarative base) + share_assets_to_add (explicit additions)
+  # recipients (declarative base) + recipients_to_add (explicit additions)
+  # NOTE: Cannot combine declarative with _to_remove (logical conflict).
+
+  - name: finance_reporting_share
+    comment: "Mixed approach - declarative base plus explicit additions"
+    share_assets:
+      - main_catalog.finance_schema.quarterly_report
+      - main_catalog.finance_schema.budget_forecast
+    share_assets_to_add:
+      - main_catalog.finance_schema.annual_summary_2024
+      - main_catalog.finance_schema.expense_breakdown
+    recipients:
+      - existing_d2o_client
+    recipients_to_add:
+      - new_external_auditor
+
+  # ────────────────────────────────────────────────────────────────────────
+  # Share 4: Assets-only change (no recipient changes, no pipeline changes)
+  # ────────────────────────────────────────────────────────────────────────
+  # Only update the data objects in the share. Recipients and pipelines
+  # are left unchanged.
+
+  - name: reference_data_share
+    comment: "Assets-only update - add new reference tables"
+    share_assets_to_add:
+      - main_catalog.reference_schema.industry_codes_v2
+      - main_catalog.reference_schema.geo_hierarchy_2025
+
+  # ────────────────────────────────────────────────────────────────────────
+  # Share 5: Recipients-only change (no asset changes, no pipeline changes)
+  # ────────────────────────────────────────────────────────────────────────
+  # Only update the recipients attached to the share.
+
+  - name: operations_data_share
+    comment: "Recipients-only update - rotate access"
+    recipients_to_add:
+      - new_analytics_team_q2
+      - new_external_auditor
+    recipients_to_remove:
+      - expired_contractor_access
+
+  # ────────────────────────────────────────────────────────────────────────
+  # Share 6: Pipeline schedule update only (no asset/recipient changes)
+  # ────────────────────────────────────────────────────────────────────────
+  # Only update pipeline schedules. Share assets and recipients are untouched.
+
+  - name: realtime_events_share
+    comment: "Pipeline schedule updates only"
+    delta_share:
+      ext_catalog_name: events_prod
+      ext_schema_name: shared_events
+    pipelines:
+
+      # Update cron expression only (timezone stays the same)
+      - name_prefix: user_activity_batch
+        source_asset: main_catalog.events_schema.user_activity
+        target_asset: user_activity_daily
+        scd_type: "2"
+        key_columns: "event_id,user_id,timestamp"
+        schedule:
+          cron: "0 0 0 * * ?"
           timezone: "UTC"
+
+      # Update timezone only (cron stays the same)
+      - name_prefix: system_events_batch
+        source_asset: main_catalog.events_schema.system_events
+        target_asset: system_events_daily
+        scd_type: "1"
+        schedule:
+          cron: "0 0 6 * * ?"
+          timezone: "Europe/London"
+
+      # Remove schedule entirely (pipeline becomes unscheduled)
+      - name_prefix: deprecated_events_sync
+        source_asset: main_catalog.events_schema.legacy_events
+        target_asset: legacy_events_archive
+        scd_type: "1"
+        schedule:
+          action: "remove"
+
+# ============================================================================
+# UPDATE Strategy - Combination Reference
+# ============================================================================
+#
+# ┌───────────────────────┬─────────────────────────────────────────────────┐
+# │ Dimension             │ Valid Combinations                              │
+# ├───────────────────────┼─────────────────────────────────────────────────┤
+# │ Assets                │ Declarative: share_assets                      │
+# │                       │ Explicit: share_assets_to_add + _to_remove     │
+# │                       │ Mixed: share_assets + share_assets_to_add      │
+# │                       │ None: omit to leave assets unchanged           │
+# ├───────────────────────┼─────────────────────────────────────────────────┤
+# │ Recipients (share)    │ Declarative: recipients                        │
+# │                       │ Explicit: recipients_to_add + _to_remove       │
+# │                       │ Mixed: recipients + recipients_to_add          │
+# │                       │ None: omit to leave recipients unchanged       │
+# ├───────────────────────┼─────────────────────────────────────────────────┤
+# │ Recipient IPs (D2O)   │ Declarative: recipient_ips (full replacement)  │
+# │                       │ Explicit: recipient_ips_to_add + _to_remove    │
+# │                       │ None: omit to leave IPs unchanged              │
+# ├───────────────────────┼─────────────────────────────────────────────────┤
+# │ Recipient tokens      │ token_expiry (0 = default 120 days)            │
+# │                       │ token_rotation (true/false)                    │
+# │                       │ None: omit to leave tokens unchanged           │
+# ├───────────────────────┼─────────────────────────────────────────────────┤
+# │ Pipeline config       │ Update: target_asset, key_columns, tags,       │
+# │                       │   notifications, serverless                    │
+# │                       │ Immutable: source_asset, scd_type              │
+# │                       │ Note: UPDATE cannot create new pipelines       │
+# ├───────────────────────┼─────────────────────────────────────────────────┤
+# │ Pipeline schedule     │ Update cron: schedule.cron                     │
+# │                       │ Update timezone: schedule.timezone             │
+# │                       │ Remove: schedule.action = "remove"             │
+# │                       │ Create: auto-created if pipeline has no sched  │
+# ├───────────────────────┼─────────────────────────────────────────────────┤
+# │ Scope                 │ Recipients only (no share section)             │
+# │                       │ Shares only (no recipient section)             │
+# │                       │ Both recipients and shares                     │
+# │                       │ Per-share: any mix of assets/recipients/pipes  │
+# └───────────────────────┴─────────────────────────────────────────────────┘
+#
+# INVALID COMBINATIONS (validation errors):
+#   - share_assets + share_assets_to_remove (logical conflict)
+#   - recipients + recipients_to_remove (logical conflict)
+#   - recipient_ips_to_add overlapping with recipient_ips_to_remove
+#   - share_assets_to_add overlapping with share_assets_to_remove
+#   - recipients_to_add overlapping with recipients_to_remove
+#   - Changing source_asset on existing pipeline
+#   - Changing scd_type on existing pipeline

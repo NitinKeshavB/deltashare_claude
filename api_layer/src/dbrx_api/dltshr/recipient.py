@@ -469,6 +469,41 @@ def update_recipient_expiration_time(
     return response
 
 
+def update_recipient_expiration_time_seconds(
+    recipient_name: str,
+    expire_in_seconds: int,
+    dltshr_workspace_url: str,
+):
+    """Set a recipient's token to expire in the given number of seconds from now.
+
+    Unlike ``update_recipient_expiration_time`` (which takes days), this variant
+    accepts seconds for sub-day precision (e.g. minutes, hours).
+
+    Args:
+        recipient_name: Recipient name
+        expire_in_seconds: Seconds from now until the token expires (0 = immediate)
+        dltshr_workspace_url: Databricks workspace URL
+
+    Returns:
+        Updated RecipientInfo or error message string
+    """
+    try:
+        session_token = get_auth_token(datetime.now(timezone.utc))[0]
+        w_client = WorkspaceClient(host=dltshr_workspace_url, token=session_token)
+
+        expiration_datetime = datetime.now(timezone.utc) + timedelta(seconds=expire_in_seconds)
+        expiration_epoch_ms = int(expiration_datetime.timestamp() * 1000)
+
+        response = w_client.recipients.update(name=recipient_name, expiration_time=expiration_epoch_ms)
+    except Exception as ex:
+        error_msg = str(ex)
+        if "User is not an owner of Recipient" in error_msg:
+            return "Permission denied to update expiration time of recipient as user is not the owner"
+        raise
+
+    return response
+
+
 def delete_recipient(
     recipient_name: str,
     dltshr_workspace_url: str,

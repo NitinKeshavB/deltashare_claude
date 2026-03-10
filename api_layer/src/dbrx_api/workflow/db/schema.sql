@@ -281,6 +281,7 @@ CREATE TABLE IF NOT EXISTS deltashare.recipients (
     client_ip_addresses     JSONB DEFAULT '[]'::jsonb,
     token_expiry_days       INT,
     token_rotation          BOOLEAN DEFAULT false,
+    token_expires_on        TIMESTAMPTZ,                     -- Absolute token expiration (carried forward until rotation)
     request_source          VARCHAR(50) DEFAULT NULL,        -- Origin: share_pack, api, sync
 
     is_deleted              BOOLEAN NOT NULL DEFAULT false,
@@ -300,6 +301,57 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_recipients_name
     ON deltashare.recipients(recipient_name) WHERE is_current = true AND is_deleted = false;
 CREATE INDEX IF NOT EXISTS idx_recipients_share_pack
     ON deltashare.recipients(share_pack_id) WHERE is_current = true AND share_pack_id IS NOT NULL;
+
+-- ────────────────────────────────────────────────────────────────────────────
+-- 9b. RECIPIENT ACTIVATION TOKENS (D2O token lifecycle tracking)
+-- ────────────────────────────────────────────────────────────────────────────
+-- Tracks the full token lifecycle for D2O (open sharing) recipients.
+-- Versioned via SCD2 so that every token rotation, expiry change, or sync
+-- from Databricks is preserved as a separate historical version.
+-- The sync job (Celery) updates token_expiry_in_databricks daily.
+CREATE TABLE IF NOT EXISTS deltashare.recipient_activation_tokens (
+    record_id                   UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    activation_token_id         UUID NOT NULL,
+
+    -- FK to recipients (logical, not enforced — SCD2 tables use business keys)
+    recipient_id                UUID NOT NULL,
+    recipient_name              VARCHAR(255) NOT NULL,
+
+    -- Token details captured from Databricks RecipientTokenInfo
+    activation_url              TEXT,
+    token_generated_at          TIMESTAMPTZ,
+    token_expiry_in_days        INT,                                -- From YAML config
+    token_expiry_in_databricks  TIMESTAMPTZ,                        -- From Databricks (synced daily)
+    old_token_expires_at        TIMESTAMPTZ DEFAULT NULL,            -- When the previous token expires after rotation
+    token_status                VARCHAR(30) DEFAULT 'ACTIVE',       -- ACTIVE, EXPIRED, ROTATED, REVOKED
+
+    -- Databricks metadata
+    databricks_token_id         VARCHAR(255),                       -- RecipientTokenInfo.id
+    activated                   BOOLEAN DEFAULT false,              -- Has recipient downloaded creds?
+
+    -- Provenance
+    request_source              VARCHAR(50) DEFAULT NULL,           -- share_pack, api, sync
+
+    -- SCD2 columns
+    is_deleted                  BOOLEAN NOT NULL DEFAULT false,
+    effective_from              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    effective_to                TIMESTAMPTZ NOT NULL DEFAULT 'infinity',
+    is_current                  BOOLEAN NOT NULL DEFAULT true,
+    version                     INT NOT NULL DEFAULT 1,
+    created_by                  VARCHAR(255) NOT NULL,
+    change_reason               VARCHAR(500) DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_activation_tokens_current
+    ON deltashare.recipient_activation_tokens(activation_token_id) WHERE is_current = true;
+CREATE INDEX IF NOT EXISTS idx_activation_tokens_active
+    ON deltashare.recipient_activation_tokens(activation_token_id) WHERE is_current = true AND is_deleted = false;
+CREATE INDEX IF NOT EXISTS idx_activation_tokens_recipient
+    ON deltashare.recipient_activation_tokens(recipient_id) WHERE is_current = true AND is_deleted = false;
+CREATE INDEX IF NOT EXISTS idx_activation_tokens_recipient_name
+    ON deltashare.recipient_activation_tokens(recipient_name) WHERE is_current = true AND is_deleted = false;
+CREATE INDEX IF NOT EXISTS idx_activation_tokens_status
+    ON deltashare.recipient_activation_tokens(token_status) WHERE is_current = true AND is_deleted = false;
 
 -- ────────────────────────────────────────────────────────────────────────────
 -- 10. SHARES (Provisioned shares)

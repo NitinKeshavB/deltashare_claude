@@ -28,7 +28,7 @@ def parse_excel(file_content: Union[bytes, BinaryIO]) -> SharePackConfig:
 
     Expected sheets:
     - Metadata: key-value pairs (A=key, B=value)
-    - Recipients: columns = name, type, recipient, recipient_databricks_org, recipient_ips, token_expiry, token_rotation
+    - Recipients: columns = name, type, recipient, recipient_databricks_org, recipient_ips, token_expiry, token_expiry_unit, token_rotation
     - Shares: columns = share_name, asset, recipient, ext_catalog_name, ext_schema_name, prefix_assetname, share_tags
     - Pipelines: columns = share_name, name_prefix, asset_name, schedule_type, cron, timezone, notification, tags, serverless, scd_type, key_columns
 
@@ -148,16 +148,19 @@ def _parse_recipients_sheet(wb) -> list:
                     recipient_dict[header_clean] = [ip.strip() for ip in value.split(",") if ip.strip()]
                 else:
                     recipient_dict[header_clean] = []
-            # Handle token_expiry (integer, default 30 for D2O, not used for D2D)
             elif header_clean == "token_expiry":
                 if value is not None and value != "":
                     recipient_dict[header_clean] = int(value)
                 else:
-                    recipient_dict[header_clean] = 30  # Default value
-            # Handle token_rotation (boolean, default False for D2O, not used for D2D)
+                    recipient_dict[header_clean] = None
+            elif header_clean == "token_expiry_unit":
+                if value is not None and str(value).strip():
+                    recipient_dict[header_clean] = str(value).strip().lower()
+                else:
+                    recipient_dict[header_clean] = None
             elif header_clean == "token_rotation":
                 if value is None or value == "":
-                    recipient_dict[header_clean] = False  # Default value
+                    recipient_dict[header_clean] = None
                 elif isinstance(value, str):
                     recipient_dict[header_clean] = value.lower() in ("true", "yes", "1")
                 else:
