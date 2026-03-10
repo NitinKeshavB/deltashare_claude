@@ -213,8 +213,9 @@ class RecipientConfig(BaseModel):
     recipient_ips_to_add: List[str] = Field(default_factory=list)  # IPs to add (incremental)
     recipient_ips_to_remove: List[str] = Field(default_factory=list)  # IPs to remove (incremental)
 
-    token_expiry: int = 0  # Days (for D2O recipients) - 0 means use Databricks default (120 days)
-    token_rotation: bool = False
+    token_expiry: Optional[int] = None  # D2O only. None = not specified, 0 = expire immediately, >0 = custom value
+    token_expiry_unit: Optional[str] = None  # "seconds", "minutes", "hours", or "days" (default: days)
+    token_rotation: Optional[bool] = None  # None = not specified, True = rotate, False = no rotation
 
     class Config:
         populate_by_name = True  # Allow both 'description' and 'comment' to populate the field
@@ -238,11 +239,23 @@ class RecipientConfig(BaseModel):
 
     @field_validator("token_expiry")
     @classmethod
-    def validate_token_expiry(cls, v: int) -> int:
-        """Validate token expiry is non-negative (0 means use Databricks default of 120 days)."""
-        if v < 0:
-            raise ValueError("token_expiry must be non-negative (0 = Databricks default, >0 = custom days)")
+    def validate_token_expiry(cls, v: Optional[int]) -> Optional[int]:
+        """Validate token expiry is non-negative."""
+        if v is not None and v < 0:
+            raise ValueError("token_expiry must be non-negative (0 = expire immediately, >0 = custom expiry)")
         return v
+
+    @field_validator("token_expiry_unit")
+    @classmethod
+    def validate_token_expiry_unit(cls, v: Optional[str]) -> Optional[str]:
+        """Validate token expiry unit."""
+        if v is None:
+            return v
+        allowed = ("seconds", "minutes", "hours", "days")
+        v_lower = v.strip().lower()
+        if v_lower not in allowed:
+            raise ValueError(f"token_expiry_unit must be one of {allowed}, got '{v}'")
+        return v_lower
 
     @model_validator(mode="after")
     def validate_d2d_requirements(self):

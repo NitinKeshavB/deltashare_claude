@@ -1,51 +1,138 @@
-# Share Pack Template - NEW Strategy
+# ============================================================================
+# Share Pack Template - NEW Strategy (All Combinations)
+# ============================================================================
+#
 # Creates shares, recipients, and pipelines from scratch.
-# For UPDATE or DELETE, use sample_sharepack_update.yaml or sample_sharepack_delete.yaml.
+# For UPDATE or DELETE, see sample_sharepack_update.yaml / sample_sharepack_delete.yaml.
+#
+# This template demonstrates every valid combination for the NEW strategy:
+#   - D2D and D2O recipients (declarative IPs, explicit IPs, no IPs, token options)
+#   - Declarative, explicit, and mixed share asset management
+#   - Declarative, explicit, and mixed share recipient management
+#   - SCD Type 1, Type 2, and full_refresh pipelines
+#   - Cron and continuous schedules
+#   - Serverless and cluster compute
+#   - Pipeline target catalog/schema overrides
+#   - Shares with and without pipelines
+# ============================================================================
 
 metadata:
-  requestor: test.user@jll.com
-  project_name: "SharePack Demo - Q1 2024"
+  version: "1.0"
+  strategy: NEW
+  workspace_url: "https://adb-1234567890123456.12.azuredatabricks.net"
+  contact_email: data.team@jll.com
   business_line: "Data Platform Engineering"
-  strategy: NEW  # NEW, UPDATE, or DELETE
-  description: "Demo SharePack - full template (declarative)"
-
-  delta_share_region: AM
-  configurator: data-platform-team@jll.com
+  delta_share_region: AM                       # AM or EMEA
+  configurator: data-platform-team@jll.com     # AD group or comma-separated emails
   approver: analytics-leadership@jll.com
   executive_team: data-governance-team@jll.com
-  approver_status: approved
-  workspace_url: "https://adb-1234567890123456.12.azuredatabricks.net"
+  approver_status: approved                    # approved | declined | request_more_info | pending
+  requestor: requestor@jll.com
   servicenow: "INC0012345"
-  version: "1.0"
-  contact_email: test.user@jll.com
+  project_name: "SharePack Demo - All NEW Combinations"
+  description: "Demonstrates every valid NEW strategy combination"
+  client: "Internal Analytics"
+
+# ============================================================================
+# Recipients
+# ============================================================================
 
 recipient:
-  - name: external_partner_recipient
-    type: D2O
-    recipient: partner@external-company.com
-    recipient_ips_to_add:
-      - 203.0.113.0/24
-      - 198.51.100.50
-    token_expiry: 90
-    token_rotation: false
-    comment: "External partner for sales analytics"
 
-  - name: internal_analytics_team
+  # ── D2D Recipient (Databricks-to-Databricks) ──────────────────────────
+  # Requires: recipient_databricks_org (cloud:region:uuid format)
+  # Cannot use: recipient_ips (IP access lists are D2O-only)
+
+  - name: partner_d2d_basic
     type: D2D
-    recipient: analytics-team@jll.com
+    recipient_databricks_org: "azure:eastus:12345678-1234-1234-1234-123456789012"
+    comment: "D2D recipient - minimal config"
+
+  - name: partner_d2d_full
+    type: D2D
+    recipient: partner-team@partner-company.com
     recipient_databricks_org: "aws:us-west-2:a1b2c3d4-e5f6-7890-abcd-ef1234567890"
-    comment: "Internal analytics team workspace"
+    comment: "D2D recipient - with contact email"
+
+  # ── D2O Recipient - Declarative IPs ────────────────────────────────────
+  # recipient_ips: complete list of allowed IPs (desired state)
+
+  - name: client_d2o_declarative_ips
+    type: D2O
+    recipient: client-a@external-company.com
+    recipient_ips:
+      - "203.0.113.0/24"
+      - "198.51.100.50"
+      - "10.0.0.1"
+    token_expiry: 90               # Old token expires in 90 days; new activation URL never expires
+    token_expiry_unit: days        # seconds | minutes | hours | days (default: days)
+    token_rotation: true
+    comment: "D2O with declarative IP list, 90-day token with rotation"
+
+  # ── D2O Recipient - Explicit IPs ───────────────────────────────────────
+  # recipient_ips_to_add: IPs to add (for NEW, these become the initial IP list)
+
+  - name: client_d2o_explicit_ips
+    type: D2O
+    recipient: client-b@external-company.com
+    recipient_ips_to_add:
+      - "192.168.1.0/24"
+      - "172.16.0.100"
+    token_expiry: 12               # Token expires in 12 hours
+    token_expiry_unit: hours
+    token_rotation: false
+    comment: "D2O with explicit IPs to add and 12-hour token"
+
+  # ── D2O Recipient - No IPs (allow all) ────────────────────────────────
+  # Omitting recipient_ips and recipient_ips_to_add allows access from any IP
+
+  - name: client_d2o_no_ips
+    type: D2O
+    recipient: client-c@external-company.com
+    comment: "D2O with no IP restrictions (open access, never expires)"
+
+  # ── D2O Recipient - Immediate expire + new activation URL ──────────────
+  # token_expiry: 0 = expire current token immediately, rotate to get new URL
+
+  - name: client_d2o_immediate_expire
+    type: D2O
+    recipient: client-d@external-company.com
+    recipient_ips_to_add:
+      - "10.20.30.0/24"
+    token_expiry: 0                # Expire immediately and generate new activation URL (never expires)
+    comment: "D2O with immediate expire + new activation URL"
+
+  # ── D2O Recipient - Default token (no token_expiry specified) ──────────
+  # When token_expiry is omitted, Databricks creates a never-expiring token
+
+  - name: client_d2o_default_token
+    type: D2O
+    recipient: client-e@external-company.com
+    recipient_ips_to_add:
+      - "10.20.30.0/24"
+    comment: "D2O with no token_expiry specified (never expires by default)"
+
+# ============================================================================
+# Shares
+# ============================================================================
 
 share:
+
+  # ────────────────────────────────────────────────────────────────────────
+  # Share 1: Declarative assets + Declarative recipients + Pipelines
+  # ────────────────────────────────────────────────────────────────────────
+  # Uses share_assets (full desired state) and recipients (full desired state)
+  # Includes pipelines with SCD Type 2 (cron), SCD Type 1 (cron), and full_refresh
+
   - name: sales_analytics_share
-    comment: "Sales analytics - declarative approach"
-    recipients:
-      - external_partner_recipient
-      - internal_analytics_team
+    comment: "Sales analytics - declarative assets and recipients with pipelines"
     share_assets:
       - main_catalog.sales_schema.daily_sales
       - main_catalog.sales_schema.customer_orders
       - main_catalog.sales_schema.revenue_summary
+    recipients:
+      - partner_d2d_basic
+      - client_d2o_declarative_ips
     delta_share:
       ext_catalog_name: analytics_prod
       ext_schema_name: shared_sales
@@ -53,43 +140,216 @@ share:
         - production
         - sales_analytics
     pipelines:
+
+      # SCD Type 2 pipeline - serverless, cron schedule
       - name_prefix: sales_daily_sync
         source_asset: main_catalog.sales_schema.daily_sales
         target_asset: prod_daily_sales
         scd_type: "2"
         key_columns: "sale_id,sale_date"
-        serverless: false
+        serverless: true
+        schedule:
+          cron: "0 0 2 * * ?"
+          timezone: "America/New_York"
         notification:
           - analytics-team@jll.com
           - sales-ops@jll.com
         tags:
           environment: production
           dataset: daily_sales
-        schedule:
-          cron: "0 0 2 * * ?"
-          timezone: "America/New_York"
 
+      # SCD Type 2 pipeline - cluster compute, cron schedule
       - name_prefix: sales_orders_sync
         source_asset: main_catalog.sales_schema.customer_orders
         target_asset: prod_customer_orders
         scd_type: "2"
         key_columns: "order_id,customer_id,created_at"
-        serverless: true
-        notification:
-          - analytics-team@jll.com
+        serverless: false
+        cluster_config:
+          label: dltshr
+          node_type_id: Standard_D4s_v3
+          autoscale:
+            min_workers: 1
+            max_workers: 5
+            mode: ENHANCED
         schedule:
           cron: "0 0 */6 * * ?"
           timezone: "UTC"
+        notification:
+          - analytics-team@jll.com
 
+      # SCD Type 1 pipeline - serverless, cron schedule
       - name_prefix: revenue_summary_sync
         source_asset: main_catalog.sales_schema.revenue_summary
         target_asset: revenue_summary_daily
         scd_type: "1"
-        key_columns: ""
         serverless: true
-        notification:
-          - finance-team@jll.com
-          - analytics-team@jll.com
         schedule:
           cron: "0 0 * * * ?"
           timezone: "America/New_York"
+        notification:
+          - finance-team@jll.com
+          - analytics-team@jll.com
+
+  # ────────────────────────────────────────────────────────────────────────
+  # Share 2: Explicit assets + Explicit recipients + Pipelines
+  # ────────────────────────────────────────────────────────────────────────
+  # Uses share_assets_to_add (for NEW, these become the initial asset list)
+  # Uses recipients_to_add (for NEW, these become the initial recipient list)
+
+  - name: marketing_data_share
+    comment: "Marketing data - explicit add approach"
+    share_assets_to_add:
+      - main_catalog.marketing_schema.campaign_metrics
+      - main_catalog.marketing_schema.lead_funnel
+    recipients_to_add:
+      - partner_d2d_full
+      - client_d2o_explicit_ips
+    delta_share:
+      ext_catalog_name: marketing_analytics
+      ext_schema_name: shared_marketing
+    pipelines:
+
+      # Full refresh pipeline - serverless, cron schedule
+      - name_prefix: campaign_refresh
+        source_asset: main_catalog.marketing_schema.campaign_metrics
+        target_asset: campaign_metrics_latest
+        scd_type: "full_refresh"
+        serverless: true
+        schedule:
+          cron: "0 30 6 * * ?"
+          timezone: "America/Chicago"
+        notification:
+          - marketing-analytics@jll.com
+
+      # Continuous pipeline - serverless
+      - name_prefix: lead_funnel_stream
+        source_asset: main_catalog.marketing_schema.lead_funnel
+        target_asset: lead_funnel_live
+        scd_type: "2"
+        key_columns: "lead_id,stage,updated_at"
+        serverless: true
+        schedule: "continuous"
+        notification:
+          - marketing-analytics@jll.com
+          - sales-ops@jll.com
+
+  # ────────────────────────────────────────────────────────────────────────
+  # Share 3: Mixed assets + Mixed recipients + Pipeline with target override
+  # ────────────────────────────────────────────────────────────────────────
+  # Uses share_assets (declarative) + share_assets_to_add (explicit add)
+  # Uses recipients (declarative) + recipients_to_add (explicit add)
+  # Pipeline overrides ext_catalog_name and ext_schema_name per pipeline
+
+  - name: finance_reporting_share
+    comment: "Finance reporting - mixed approach with pipeline target overrides"
+    share_assets:
+      - main_catalog.finance_schema.quarterly_report
+    share_assets_to_add:
+      - main_catalog.finance_schema.budget_forecast
+    recipients:
+      - client_d2o_no_ips
+    recipients_to_add:
+      - client_d2o_default_token
+    delta_share:
+      ext_catalog_name: finance_prod
+      ext_schema_name: shared_finance
+    pipelines:
+
+      # Pipeline with default target (from delta_share config)
+      - name_prefix: quarterly_report_sync
+        source_asset: main_catalog.finance_schema.quarterly_report
+        target_asset: quarterly_report
+        scd_type: "2"
+        key_columns: "report_id,quarter,fiscal_year"
+        serverless: true
+        schedule:
+          cron: "0 0 3 1 * ?"
+          timezone: "UTC"
+        notification:
+          - finance-team@jll.com
+
+      # Pipeline with target catalog/schema override
+      - name_prefix: budget_forecast_sync
+        source_asset: main_catalog.finance_schema.budget_forecast
+        target_asset: budget_forecast_latest
+        scd_type: "1"
+        serverless: true
+        ext_catalog_name: finance_sandbox
+        ext_schema_name: forecast_staging
+        schedule:
+          cron: "0 0 5 * * ?"
+          timezone: "Europe/London"
+        notification:
+          - finance-team@jll.com
+          - budget-planning@jll.com
+        tags:
+          environment: staging
+          team: finance
+
+  # ────────────────────────────────────────────────────────────────────────
+  # Share 4: No pipelines (share-only, no delta_share config needed)
+  # ────────────────────────────────────────────────────────────────────────
+  # Shares data objects without creating DLT pipelines.
+  # delta_share is not required when pipelines are absent.
+
+  - name: reference_data_share
+    comment: "Reference data - no pipelines, share assets directly"
+    share_assets:
+      - main_catalog.reference_schema.country_codes
+      - main_catalog.reference_schema.currency_rates
+      - main_catalog.reference_schema.business_units
+    recipients:
+      - partner_d2d_basic
+      - partner_d2d_full
+      - client_d2o_declarative_ips
+      - client_d2o_no_ips
+
+  # ────────────────────────────────────────────────────────────────────────
+  # Share 5: Continuous-only pipelines on cluster compute
+  # ────────────────────────────────────────────────────────────────────────
+  # Demonstrates continuous streaming pipelines running on dedicated clusters
+
+  - name: realtime_events_share
+    comment: "Real-time event streaming - continuous pipelines on cluster"
+    share_assets_to_add:
+      - main_catalog.events_schema.user_activity
+      - main_catalog.events_schema.system_events
+    recipients_to_add:
+      - client_d2o_explicit_ips
+    delta_share:
+      ext_catalog_name: events_prod
+      ext_schema_name: shared_events
+    pipelines:
+
+      # Continuous pipeline on cluster compute
+      - name_prefix: user_activity_stream
+        source_asset: main_catalog.events_schema.user_activity
+        target_asset: user_activity_live
+        scd_type: "2"
+        key_columns: "event_id,user_id,timestamp"
+        serverless: false
+        cluster_config:
+          label: dltshr-streaming
+          node_type_id: Standard_D8s_v3
+          autoscale:
+            min_workers: 2
+            max_workers: 10
+            mode: ENHANCED
+        schedule: "continuous"
+        notification:
+          - platform-engineering@jll.com
+        tags:
+          environment: production
+          pipeline_type: streaming
+
+      # Continuous pipeline - serverless
+      - name_prefix: system_events_stream
+        source_asset: main_catalog.events_schema.system_events
+        target_asset: system_events_live
+        scd_type: "1"
+        serverless: true
+        schedule: "continuous"
+        notification:
+          - platform-engineering@jll.com
+          - sre-team@jll.com

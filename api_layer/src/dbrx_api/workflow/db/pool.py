@@ -35,6 +35,7 @@ class DomainDBPool:
         "requests",
         "share_packs",
         "recipients",
+        "recipient_activation_tokens",
         "shares",
         "pipelines",
         "users",
@@ -99,7 +100,7 @@ class DomainDBPool:
             logger.success("Workflow domain database initialized successfully")
 
         except Exception as e:
-            logger.error(f"Failed to initialize domain DB pool: {e}", exc_info=True)
+            logger.opt(exception=True).error("Failed to initialize domain DB pool: {}", str(e))
             if self.pool:
                 await self.pool.close()
                 self.pool = None
@@ -136,53 +137,43 @@ class DomainDBPool:
                     # Check if all expected tables exist
                     if existing_tables == self.EXPECTED_TABLES:
                         logger.info(
-                            f"Deltashare schema and all {table_count} expected tables exist - running incremental migrations only"
+                            "Deltashare schema and all {} expected tables exist "
+                            "- running incremental migrations only",
+                            table_count,
                         )
                         from dbrx_api.workflow.db.migrations import run_incremental_migrations
 
                         await run_incremental_migrations(self.pool)
                         return
 
-                    # Check for missing tables
                     missing_tables = self.EXPECTED_TABLES - existing_tables
                     extra_tables = existing_tables - self.EXPECTED_TABLES
 
-                    if missing_tables and not extra_tables:
-                        # Only missing tables (partial migration)
-                        logger.error(
-                            f"Deltashare schema exists but {len(missing_tables)} table(s) are missing: {missing_tables}. "
-                            f"This indicates a partial or failed migration. "
-                            f"Please manually drop the schema and restart: DROP SCHEMA deltashare CASCADE;"
+                    if extra_tables and not missing_tables:
+                        logger.warning(
+                            "Deltashare schema has {} extra table(s) not in EXPECTED_TABLES: {}. "
+                            "Running incremental migrations and continuing.",
+                            len(extra_tables),
+                            sorted(extra_tables),
                         )
-                        raise RuntimeError(
-                            f"Incomplete database schema: missing tables {missing_tables}. Manual intervention required."
-                        )
-                    elif extra_tables and not missing_tables:
-                        # Only extra tables (schema evolved, need to drop old tables)
-                        logger.error(
-                            f"Deltashare schema contains {len(extra_tables)} unexpected table(s): {extra_tables}. "
-                            f"Schema may have evolved. Expected tables: {self.EXPECTED_TABLES}. "
-                            f"Please update DomainDBPool.EXPECTED_TABLES or manually clean up the schema."
-                        )
-                        raise RuntimeError(f"Unexpected tables in schema: {extra_tables}. Schema evolution required.")
-                    elif missing_tables and extra_tables:
-                        # Both missing and extra tables (complex evolution)
-                        logger.error(
-                            f"Schema mismatch detected. Missing: {missing_tables}, Extra: {extra_tables}. "
-                            f"This may indicate schema evolution or migration failure. "
-                            f"Please review schema.sql and DomainDBPool.EXPECTED_TABLES."
-                        )
-                        raise RuntimeError(
-                            f"Schema evolution detected: missing {missing_tables}, extra {extra_tables}. "
-                            f"Manual migration required."
+                        from dbrx_api.workflow.db.migrations import run_incremental_migrations
+
+                        await run_incremental_migrations(self.pool)
+                        return
+
+                    if missing_tables:
+                        logger.warning(
+                            "Deltashare schema exists but {} table(s) are missing: {}. "
+                            "Running full schema.sql to create them (CREATE IF NOT EXISTS is safe).",
+                            len(missing_tables),
+                            sorted(missing_tables),
                         )
                     elif table_count == 0:
-                        # Schema exists but no tables - run migration
                         logger.warning("Deltashare schema exists but no tables found - running migrations")
+                else:
+                    logger.info("Deltashare schema not found - running migrations")
 
-                logger.info("Deltashare schema not found - running migrations")
-
-                # Read schema.sql and execute
+                # Read schema.sql and execute (all DDL is CREATE IF NOT EXISTS, safe to re-run)
                 from pathlib import Path
 
                 schema_path = Path(__file__).parent / "schema.sql"
@@ -190,11 +181,14 @@ class DomainDBPool:
                     raise FileNotFoundError(f"schema.sql not found at {schema_path}")
 
                 schema_sql = schema_path.read_text()
-
-                # Execute schema creation
                 await conn.execute(schema_sql)
 
                 logger.success("Workflow database migrations completed")
+
+                # Run incremental migrations (add columns, etc.) on top of full schema
+                from dbrx_api.workflow.db.migrations import run_incremental_migrations
+
+                await run_incremental_migrations(self.pool)
 
                 # Verify all expected tables exist
                 existing_tables_result = await conn.fetch(
@@ -208,27 +202,23 @@ class DomainDBPool:
                 existing_tables = {row["table_name"] for row in existing_tables_result}
                 table_count = len(existing_tables)
 
-                logger.info(f"Verification: {table_count} tables created in deltashare schema")
+                logger.info("Verification: {} tables created in deltashare schema", table_count)
 
-                if existing_tables != self.EXPECTED_TABLES:
-                    missing_tables = self.EXPECTED_TABLES - existing_tables
-                    extra_tables = existing_tables - self.EXPECTED_TABLES
-
+                still_missing = self.EXPECTED_TABLES - existing_tables
+                if still_missing:
                     logger.error(
-                        f"Expected {expected_count} tables but found {table_count}. "
-                        f"Missing: {missing_tables if missing_tables else 'None'}. "
-                        f"Extra: {extra_tables if extra_tables else 'None'}. "
-                        f"Existing: {sorted(existing_tables)}"
+                        "Migration completed but {} table(s) still missing: {}",
+                        len(still_missing),
+                        sorted(still_missing),
                     )
                     raise RuntimeError(
-                        f"Migration incomplete: expected {expected_count} tables, found {table_count}. "
-                        f"Missing: {missing_tables}, Extra: {extra_tables}"
+                        f"Migration incomplete: tables still missing after schema.sql: {sorted(still_missing)}"
                     )
 
-                logger.success(f"All {expected_count} workflow tables verified successfully")
+                logger.success("All {} workflow tables verified successfully", expected_count)
 
         except Exception as e:
-            logger.error(f"Migration failed: {e}", exc_info=True)
+            logger.opt(exception=True).error("Migration failed: {}", str(e))
             raise
 
     async def close(self) -> None:

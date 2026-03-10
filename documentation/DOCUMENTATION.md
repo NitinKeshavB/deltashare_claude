@@ -219,9 +219,39 @@ api_layer/
 | Auth Type | `DATABRICKS` | `TOKEN` |
 | Identifier | `cloud:region:uuid` | Auto-generated |
 | IP Access Lists | Not supported | Supported |
-| Token Rotation | Not supported | Supported |
-| Expiration Time | Not supported | Supported |
+| Token Rotation | Not supported | Supported (via share pack or API) |
+| Expiration Time | Not supported | Supported (`token_expiry` + `token_expiry_unit`) |
 | Use Case | Partner Databricks workspaces | Non-Databricks clients |
+
+**D2O Token Expiration Behavior:**
+
+Token lifecycle is controlled via `token_expiry`, `token_expiry_unit` (`seconds`/`minutes`/`hours`/`days`), and `token_rotation` in share packs.
+
+Two Databricks APIs are used:
+- **`rotate_token(expire_in_seconds)`**: Sets grace period on current token, generates new **never-expiring** token. Max 2 active tokens.
+- **`update_expiration_time(days)`**: Extends/shortens current token life. No new token. Requires >= 1 day.
+
+**NEW creation** (no existing token to rotate from):
+
+| Scenario | SDK Call | Result |
+|----------|---------|--------|
+| `token_rotation=true` + `token_expiry=30` | `update_expiration_time(30d)` | Token expires in 30 days; `rotation=true` stored for future |
+| `token_rotation=true` + no expiry | None | Token never expires; `rotation=true` stored for future |
+| `token_rotation=false` + `token_expiry=30` | `update_expiration_time(30d)` | Token set to 30 days |
+| `token_rotation=false` + `token_expiry=0` | None | Token never expires |
+| No token tags | None | Token never expires (Databricks default) |
+
+**UPDATE** (existing recipient with active token):
+
+| Scenario | SDK Call | Result |
+|----------|---------|--------|
+| `token_rotation=true` + `token_expiry=30` | `rotate_token(expire_in_seconds=30d)` | Old stays active 30 days (grace), new never expires |
+| `token_rotation=true` + no expiry | `rotate_token(expire_in_seconds=0)` | Old expires now, new never expires |
+| `token_rotation=false` + `token_expiry=30` | `update_expiration_time(30d)` | Current token set to 30 days |
+| `token_rotation=false` + `token_expiry=0` | `rotate_token(expire_in_seconds=0)` | Old expires immediately, new never expires (implicit rotation) |
+| No token tags | None | Carry forward existing values |
+
+All token operations are persisted to `deltashare.recipients` (`token_expires_on`) and `deltashare.recipient_activation_tokens` (full lifecycle with `token_status`, `old_token_expires_at`) via SCD2 versioning. Individual token failures are logged as warnings and do not halt provisioning.
 
 ### 3.4 Catalogs (3 endpoints)
 
@@ -473,7 +503,10 @@ The application auto-detects the configuration source:
 | `delete_recipient()` | Delete recipient | `bool \| str` |
 | `add_recipient_ip()` | Add IP to D2O recipient | `RecipientInfo \| str` |
 | `revoke_recipient_ip()` | Remove IP from D2O recipient | `RecipientInfo \| str` |
-| `rotate_recipient_token()` | Generate new token for D2O | `RecipientInfo \| str` |
+| `rotate_recipient_token()` | Rotate token: set grace period on current token (`expire_in_seconds`), generate new never-expiring token | `RecipientInfo \| str` |
+| `update_recipient_expiration_time()` | Set token expiry in days from now | `RecipientInfo \| str` |
+| `update_recipient_expiration_time_seconds()` | Set token expiry in seconds from now (sub-day precision) | `RecipientInfo \| str` |
+| `update_recipient_description()` | Update recipient description | `RecipientInfo \| str` |
 
 ### 6.3 Pipeline Operations (`jobs/dbrx_pipelines.py`)
 

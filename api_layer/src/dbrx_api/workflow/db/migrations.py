@@ -51,7 +51,7 @@ async def run_migrations(pool: asyncpg.Pool) -> None:
             await conn.execute(schema_sql)
             logger.info("✅ Workflow database migrations completed successfully")
             logger.info("   - Created deltashare schema")
-            logger.info("   - Created 16 tables (11 SCD2 + 5 append-only)")
+            logger.info("   - Created 17 tables (12 SCD2 + 5 append-only)")
             logger.info("   - Created all indexes")
 
         except Exception as e:
@@ -121,6 +121,82 @@ async def _run_incremental_migrations_impl(conn: asyncpg.Connection) -> None:
     except Exception as idx_err:
         logger.warning(f"idx_pipelines_target_table (may already exist): {idx_err}")
 
+    # Add token_expires_on column to recipients table (existing DBs)
+    try:
+        await conn.execute(
+            """
+            ALTER TABLE deltashare.recipients
+            ADD COLUMN IF NOT EXISTS token_expires_on TIMESTAMPTZ
+            """
+        )
+    except Exception as tok_err:
+        logger.warning(f"Column token_expires_on on recipients (may already exist): {tok_err}")
+
+    # Create recipient_activation_tokens table if not exists (existing DBs)
+    try:
+        await conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS deltashare.recipient_activation_tokens (
+                record_id                   UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                activation_token_id         UUID NOT NULL,
+                recipient_id                UUID NOT NULL,
+                recipient_name              VARCHAR(255) NOT NULL,
+                activation_url              TEXT,
+                token_generated_at          TIMESTAMPTZ,
+                token_expiry_in_days        INT,
+                token_expiry_in_databricks  TIMESTAMPTZ,
+                token_status                VARCHAR(30) DEFAULT 'ACTIVE',
+                databricks_token_id         VARCHAR(255),
+                activated                   BOOLEAN DEFAULT false,
+                request_source              VARCHAR(50) DEFAULT NULL,
+                is_deleted                  BOOLEAN NOT NULL DEFAULT false,
+                effective_from              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                effective_to                TIMESTAMPTZ NOT NULL DEFAULT 'infinity',
+                is_current                  BOOLEAN NOT NULL DEFAULT true,
+                version                     INT NOT NULL DEFAULT 1,
+                created_by                  VARCHAR(255) NOT NULL,
+                change_reason               VARCHAR(500) DEFAULT ''
+            )
+            """
+        )
+        # Create indexes
+        for idx_sql in (
+            """CREATE INDEX IF NOT EXISTS idx_activation_tokens_current
+               ON deltashare.recipient_activation_tokens(activation_token_id)
+               WHERE is_current = true""",
+            """CREATE INDEX IF NOT EXISTS idx_activation_tokens_active
+               ON deltashare.recipient_activation_tokens(activation_token_id)
+               WHERE is_current = true AND is_deleted = false""",
+            """CREATE INDEX IF NOT EXISTS idx_activation_tokens_recipient
+               ON deltashare.recipient_activation_tokens(recipient_id)
+               WHERE is_current = true AND is_deleted = false""",
+            """CREATE INDEX IF NOT EXISTS idx_activation_tokens_recipient_name
+               ON deltashare.recipient_activation_tokens(recipient_name)
+               WHERE is_current = true AND is_deleted = false""",
+            """CREATE INDEX IF NOT EXISTS idx_activation_tokens_status
+               ON deltashare.recipient_activation_tokens(token_status)
+               WHERE is_current = true AND is_deleted = false""",
+        ):
+            await conn.execute(idx_sql)
+    except Exception as rat_err:
+        logger.warning(f"recipient_activation_tokens table (may already exist): {rat_err}")
+
+    # Add old_token_expires_at column to recipient_activation_tokens (existing DBs)
+    try:
+        await conn.execute(
+            """
+            ALTER TABLE deltashare.recipient_activation_tokens
+            ADD COLUMN IF NOT EXISTS old_token_expires_at TIMESTAMPTZ DEFAULT NULL
+            """
+        )
+    except Exception as otea_err:
+        logger.warning(f"Column old_token_expires_at on recipient_activation_tokens (may already exist): {otea_err}")
+
+    # NOTE: Legacy old_token columns (old_token_grace_seconds,
+    # token_old_expiry_seconds, token_old_expiry_date) are no longer written by the
+    # application.  Previous migrations may have added them to existing databases;
+    # they are harmless dead columns and will be dropped in a future cleanup release.
+
     # Allow NULL share_pack_id / share_id for API-created rows
     for table, col in (
         ("recipients", "share_pack_id"),
@@ -164,6 +240,7 @@ async def verify_schema(pool: asyncpg.Pool) -> dict:
         "share_packs",
         "requests",
         "recipients",
+        "recipient_activation_tokens",
         "shares",
         "pipelines",
         # Append-only tables

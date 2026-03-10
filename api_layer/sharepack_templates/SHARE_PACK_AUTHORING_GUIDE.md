@@ -76,8 +76,9 @@ Creates all resources from scratch. Use when provisioning a new data sharing set
 | `recipient_ips` | list | No (D2O) | Complete list of IPs/CIDR (declarative) |
 | `recipient_ips_to_add` | list | No (D2O) | IPs to add (explicit) |
 | `recipient_ips_to_remove` | list | No (D2O) | IPs to remove (explicit) |
-| `token_expiry` | int | No (D2O) | Days (0 = Databricks default 120) |
-| `token_rotation` | bool | No | Enable token rotation |
+| `token_expiry` | int | No (D2O) | With `token_rotation=true`: grace period for old token (how long before it expires). With `token_rotation=false`: set/extend current token lifetime. Must be >= 1 day without rotation. Omit = no token changes. |
+| `token_expiry_unit` | string | No (D2O) | Unit for `token_expiry`: `seconds`, `minutes`, `hours`, `days` (default: `days`) |
+| `token_rotation` | bool | No (D2O) | When `true`: generate new never-expiring token; old token stays active for `token_expiry` grace period (or expires immediately if `token_expiry` is 0/omitted) |
 
 ### Share Options (NEW)
 
@@ -268,8 +269,9 @@ share:
 | `recipient_ips` | No | Complete IP list (declarative) |
 | `recipient_ips_to_add` | No | IPs to add (explicit) |
 | `recipient_ips_to_remove` | No | IPs to remove (explicit) |
-| `token_expiry` | No | Days (0 = default 120) |
-| `token_rotation` | No | Enable token rotation |
+| `token_expiry` | No | With rotation: grace period for old token. Without rotation: set/extend current token lifetime (>= 1 day). |
+| `token_expiry_unit` | No | Unit for `token_expiry`: `seconds`, `minutes`, `hours`, `days` (default: `days`) |
+| `token_rotation` | No | When `true`: generate new never-expiring token; old token gets `token_expiry` grace period |
 
 ---
 
@@ -344,6 +346,111 @@ desired_recipients = (current_recipients | recipients_to_add) - recipients_to_re
 
 ---
 
+## D2O Token Expiration and Rotation
+
+D2O recipients use TOKEN authentication. Token lifecycle is controlled by `token_expiry`, `token_expiry_unit`, and `token_rotation`.
+
+### Databricks APIs Used
+
+**`rotate_recipient_token(expire_in_seconds)`** — Rotation API
+- Sets `expire_in_seconds` on the **current** active token (grace period for the customer to switch)
+- Always generates a **new** token that **never expires**
+- `expire_in_seconds=0` → current token expires immediately
+- Max 2 active tokens at any time
+
+**`update_recipient_expiration_time(expiration_time_in_days)`** — Expiry API
+- Extends or shortens the life of the **current** token — no new token generated
+- `expiration_time_in_days` must be >= 1
+- Once a token expires it cannot be reactivated
+
+### Token Behavior by Strategy
+
+**NEW strategy** (recipient just created — no existing token to rotate from):
+
+| `token_rotation` | `token_expiry` | SDK Call | Result |
+|-------------------|----------------|----------|--------|
+| omitted | omitted | None | Token never expires (Databricks default) |
+| `false` | `30` | `update_expiration_time(30d)` | Current token expires in 30 days |
+| `false` | `0` | None | Token never expires (no rotation needed, nothing to expire) |
+| `true` | `30` | `update_expiration_time(30d)` | Current token expires in 30 days; `token_rotation=true` stored for future scheduling |
+| `true` | `0` or omitted | None | Token never expires; `token_rotation=true` stored for future scheduling |
+
+> On NEW creation there is no old token to rotate from, so `rotate_token` is never called.
+> `token_expiry > 0` uses `update_expiration_time` on the freshly created token.
+
+**UPDATE strategy** (existing recipient with active token in use):
+
+| `token_rotation` | `token_expiry` | SDK Call | Result |
+|-------------------|----------------|----------|--------|
+| omitted | omitted | None | No changes; carry forward existing values |
+| `false` | `30` | `update_expiration_time(30d)` | Current token set to expire in 30 days |
+| `false` | `0` | `rotate_token(expire_in_seconds=0)` | Old token expires immediately, new token never expires (implicit rotation) |
+| `true` | `30` | `rotate_token(expire_in_seconds=30d)` | Old token stays active 30 days (grace), new token never expires |
+| `true` | `0` or omitted | `rotate_token(expire_in_seconds=0)` | Old token expires immediately, new token never expires |
+
+**DELETE strategy:** Tokens are revoked when the recipient is deleted.
+
+### Database Tracking
+
+| Table | Column | Meaning |
+|-------|--------|---------|
+| `recipients` | `token_expiry_days` | Configured rotation/expiry interval (from YAML) |
+| `recipients` | `token_rotation` | Whether rotation is enabled |
+| `recipients` | `token_expires_on` | When the active token expires. With rotation: `9999-12-31` (new token never expires). Without rotation: `now + token_expiry`. |
+| `recipient_activation_tokens` | `token_expiry_in_databricks` | Actual expiry timestamp from Databricks (synced daily) |
+| `recipient_activation_tokens` | `old_token_expires_at` | When the previous (rotated-out) token expires (grace period end) |
+| `recipient_activation_tokens` | `token_status` | `ACTIVE`, `ROTATED`, `REVOKED`, `EXPIRED` |
+
+### Example: Rotate with 30-day grace period
+
+```yaml
+recipient:
+  - name: external_client
+    type: D2O
+    token_expiry: 30
+    token_rotation: true
+```
+
+Result: Old token stays active for 30 days (grace period for customer to switch). New token generated — never expires. Database: `token_expires_on = 9999-12-31`, `old_token_expires_at = now + 30 days`.
+
+### Example: Set expiry without rotation
+
+```yaml
+recipient:
+  - name: external_client
+    type: D2O
+    token_expiry: 90
+    token_rotation: false
+```
+
+Result: Current token's lifetime set to 90 days from now. No new token generated. Database: `token_expires_on = now + 90 days`.
+
+### Example: Immediate rotation (no grace period)
+
+```yaml
+recipient:
+  - name: external_client
+    type: D2O
+    token_rotation: true
+```
+
+Result: Old token expires immediately. New token generated — never expires.
+
+### Example: Sub-day grace period
+
+```yaml
+recipient:
+  - name: external_client
+    type: D2O
+    token_expiry: 12
+    token_expiry_unit: hours
+    token_rotation: true
+```
+
+Result: Old token stays active for 12 hours (grace). New token generated — never expires.
+
+---
+
 ## Complete Examples
 
 ### NEW Strategy - Full Provisioning
@@ -374,7 +481,8 @@ recipient:
     recipient_ips_to_add:
       - "192.168.1.0/24"
       - "10.0.0.100"
-    token_expiry: 90
+    token_expiry: 90           # Old token stays active 90 days (grace period)
+    token_rotation: true       # Rotate: new token never expires
 
 share:
   - name: analytics_share

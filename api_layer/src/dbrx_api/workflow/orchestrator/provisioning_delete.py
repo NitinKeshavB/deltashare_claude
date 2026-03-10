@@ -30,6 +30,7 @@ from dbrx_api.dltshr.share import get_shares
 from dbrx_api.jobs.dbrx_pipelines import delete_pipeline
 from dbrx_api.jobs.dbrx_pipelines import list_pipelines_with_search_criteria
 from dbrx_api.jobs.dbrx_schedule import delete_schedule_for_pipeline
+from dbrx_api.workflow.db.repository_activation_token import RecipientActivationTokenRepository
 from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
 from dbrx_api.workflow.db.repository_recipient import RecipientRepository
 from dbrx_api.workflow.db.repository_share import ShareRepository
@@ -634,8 +635,9 @@ async def _process_recipient(
     recipient_repo: RecipientRepository,
     share_pack_id: str,
     pending_soft_deletes: List[_SoftDelete],
+    activation_token_repo: Optional[RecipientActivationTokenRepository] = None,
 ) -> None:
-    """Delete a single recipient from Databricks and queue its DB soft-delete."""
+    """Delete a single recipient from Databricks, mark activation tokens as REVOKED, and queue DB soft-delete."""
     existing = get_recipients(recipient_name, workspace_url)
     if existing is None:
         logger.info("Recipient '{}' does not exist in Databricks, skipping deletion", recipient_name)
@@ -647,12 +649,36 @@ async def _process_recipient(
                     f"DELETE strategy: share pack {share_pack_id} (not found in Databricks)",
                 )
             )
+        # Still mark activation tokens as REVOKED for DB consistency
+        if activation_token_repo:
+            try:
+                await activation_token_repo.mark_revoked(
+                    recipient_name,
+                    created_by="orchestrator",
+                    change_reason=f"Recipient deleted via DELETE strategy (share pack {share_pack_id})",
+                )
+            except Exception as tok_err:
+                logger.warning("Failed to revoke activation token for '{}': {}", recipient_name, tok_err)
         return
 
     result = delete_recipient(recipient_name=recipient_name, dltshr_workspace_url=workspace_url)
     if isinstance(result, str):
         raise RuntimeError(f"Failed to delete recipient {recipient_name}: {result}")
     logger.info("Deleted recipient: {}", recipient_name)
+
+    # Mark D2O activation tokens as REVOKED
+    if activation_token_repo:
+        try:
+            revoked_id = await activation_token_repo.mark_revoked(
+                recipient_name,
+                created_by="orchestrator",
+                change_reason=f"Recipient deleted via DELETE strategy (share pack {share_pack_id})",
+            )
+            if revoked_id:
+                logger.info("Marked activation token as REVOKED for recipient '{}'", recipient_name)
+        except Exception as tok_err:
+            logger.warning("Failed to revoke activation token for '{}': {}", recipient_name, tok_err)
+
     for rec in await recipient_repo.list_by_recipient_name(recipient_name):
         pending_soft_deletes.append(
             (recipient_repo, rec["recipient_id"], f"DELETE strategy: share pack {share_pack_id}")
@@ -829,6 +855,7 @@ async def provision_sharepack_delete(pool: Any, share_pack: Dict[str, Any]) -> N
             )
 
         recipient_repo = RecipientRepository(pool)
+        activation_token_repo = RecipientActivationTokenRepository(pool)
         share_repo = ShareRepository(pool)
         pipeline_repo = PipelineRepository(pool)
         pending_soft_deletes: List[_SoftDelete] = []
@@ -877,6 +904,7 @@ async def provision_sharepack_delete(pool: Any, share_pack: Dict[str, Any]) -> N
                 recipient_repo,
                 str(share_pack_id),
                 pending_soft_deletes,
+                activation_token_repo=activation_token_repo,
             )
 
         current_step = "Step 4/4: Persisting DB soft-deletes"

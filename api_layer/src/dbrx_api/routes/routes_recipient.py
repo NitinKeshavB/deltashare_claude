@@ -1,4 +1,7 @@
 import ipaddress
+from datetime import datetime
+from datetime import timedelta
+from datetime import timezone
 from typing import Optional
 
 from databricks.sdk.service.sharing import AuthenticationType
@@ -29,8 +32,20 @@ from loguru import logger
 ROUTER_RECIPIENT = APIRouter(tags=["Recipients"])
 
 
-async def _sync_recipient_to_db(request: Request, recipient_name: str, workspace_url: str) -> None:
-    """Best-effort: re-read recipient from Databricks and sync current state to workflow DB."""
+async def _sync_recipient_to_db(
+    request: Request,
+    recipient_name: str,
+    workspace_url: str,
+    request_source: str = "api",
+    token_expiry_days: Optional[int] = None,
+    token_rotation_enabled: Optional[bool] = None,
+    token_expires_on: Optional[datetime] = None,
+) -> None:
+    """Best-effort: re-read recipient from Databricks and sync current state to workflow DB.
+
+    Token-related overrides (when provided) are written to the recipients table;
+    when None, existing DB values are carried forward — making this idempotent.
+    """
     if not (hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None):
         return
     try:
@@ -59,11 +74,182 @@ async def _sync_recipient_to_db(request: Request, recipient_name: str, workspace
             description=desc,
             recipient_databricks_org=dbrx_org,
             created_by="api",
+            request_source=request_source,
+            token_expiry_days=token_expiry_days,
+            token_rotation_enabled=token_rotation_enabled,
+            token_expires_on=token_expires_on,
         )
         logger.info("Synced recipient state to workflow DB after API update", recipient_name=recipient_name)
     except Exception as db_err:
         logger.warning(
             "Best-effort DB sync failed for recipient (Databricks op succeeded)",
+            recipient_name=recipient_name,
+            error=str(db_err),
+        )
+
+
+async def _sync_activation_token_to_db(
+    request: Request,
+    recipient_info: RecipientInfo,
+    recipient_name: str,
+    change_reason: str = "Token generated via API",
+    is_rotation: bool = False,
+    token_expiry_in_days: Optional[int] = None,
+    old_token_expire_in_seconds: int = 0,
+) -> None:
+    """Best-effort: persist D2O activation token details to workflow DB.
+
+    When is_rotation=True, the previous ACTIVE token is marked ROTATED and a new
+    record is created.  ``token_expiry_in_days`` is written as-is; when None the
+    previous token record's value is carried forward.  ``old_token_expire_in_seconds``
+    is used to calculate the old token's actual expiry timestamp in the ROTATED record.
+    """
+    if not (hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None):
+        return
+    try:
+        from uuid import uuid4
+
+        from dbrx_api.workflow.db.repository_activation_token import RecipientActivationTokenRepository
+        from dbrx_api.workflow.db.repository_recipient import RecipientRepository
+
+        pool = request.app.state.domain_db_pool.pool
+        token_repo = RecipientActivationTokenRepository(pool)
+
+        recip_repo = RecipientRepository(pool)
+        existing = await recip_repo.list_by_recipient_name(recipient_name)
+        recipient_id = existing[0]["recipient_id"] if existing else uuid4()
+
+        _old_expires_at: Optional[datetime] = None
+        if is_rotation:
+            if old_token_expire_in_seconds > 0:
+                _old_expires_at = datetime.now(timezone.utc) + timedelta(seconds=old_token_expire_in_seconds)
+            elif old_token_expire_in_seconds == 0:
+                _old_expires_at = datetime.now(timezone.utc)
+            await token_repo.mark_rotated(
+                recipient_name,
+                created_by="api",
+                old_token_expires_at=_old_expires_at,
+            )
+
+        # Carry forward token_expiry_in_days from the previous token record if not provided
+        _token_expiry_in_days = token_expiry_in_days
+        if _token_expiry_in_days is None:
+            prev_tokens = await token_repo.list_by_recipient_name(recipient_name)
+            if prev_tokens:
+                _token_expiry_in_days = prev_tokens[0].get("token_expiry_in_days")
+
+        activation_url = None
+        generated_at = datetime.now(timezone.utc)
+        expiry_dt = None
+        token_id = None
+        activated = bool(getattr(recipient_info, "activated", False))
+
+        tokens = getattr(recipient_info, "tokens", None)
+        if tokens:
+            token = tokens[-1]
+            activation_url = getattr(token, "activation_url", None) or getattr(recipient_info, "activation_url", None)
+            created_ms = getattr(token, "created_at", None)
+            if created_ms:
+                generated_at = datetime.fromtimestamp(created_ms / 1000, tz=timezone.utc)
+            expiry_ms = getattr(token, "expiration_time", None)
+            if expiry_ms:
+                expiry_dt = datetime.fromtimestamp(expiry_ms / 1000, tz=timezone.utc)
+            token_id = getattr(token, "id", None)
+        else:
+            activation_url = getattr(recipient_info, "activation_url", None)
+
+        await token_repo.record_token(
+            recipient_id=recipient_id,
+            recipient_name=recipient_name,
+            activation_url=activation_url,
+            token_generated_at=generated_at,
+            token_expiry_in_days=_token_expiry_in_days,
+            token_expiry_in_databricks=expiry_dt,
+            old_token_expires_at=_old_expires_at,
+            token_status="ACTIVE",
+            databricks_token_id=token_id,
+            activated=activated,
+            request_source="api",
+            created_by="api",
+            change_reason=change_reason,
+        )
+        logger.info("Synced activation token to workflow DB", recipient_name=recipient_name)
+    except Exception as db_err:
+        logger.warning(
+            "Best-effort activation token DB sync failed (Databricks op succeeded)",
+            recipient_name=recipient_name,
+            error=str(db_err),
+        )
+
+
+async def _sync_activation_token_expiry_extension_to_db(
+    request: Request,
+    recipient_info: RecipientInfo,
+    recipient_name: str,
+    expiration_time_in_days: int,
+) -> None:
+    """Best-effort: update D2O activation token expiry when extended (no rotation)."""
+    if not (hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None):
+        return
+    try:
+        from dbrx_api.workflow.db.repository_activation_token import RecipientActivationTokenRepository
+        from dbrx_api.workflow.db.repository_recipient import RecipientRepository
+
+        pool = request.app.state.domain_db_pool.pool
+        token_repo = RecipientActivationTokenRepository(pool)
+        recip_repo = RecipientRepository(pool)
+
+        existing_tokens = await token_repo.list_by_recipient_name(recipient_name)
+
+        # Resolve the Databricks expiry from the RecipientInfo response
+        expiry_dt = datetime.now(timezone.utc) + timedelta(days=expiration_time_in_days)
+        tokens = getattr(recipient_info, "tokens", None)
+        if tokens:
+            expiry_ms = getattr(tokens[-1], "expiration_time", None)
+            if expiry_ms:
+                expiry_dt = datetime.fromtimestamp(expiry_ms / 1000, tz=timezone.utc)
+
+        if existing_tokens:
+            current = existing_tokens[0]
+            await token_repo.record_token(
+                recipient_id=current["recipient_id"],
+                recipient_name=recipient_name,
+                activation_url=current.get("activation_url"),
+                token_generated_at=current.get("token_generated_at"),
+                token_expiry_in_days=expiration_time_in_days,
+                token_expiry_in_databricks=expiry_dt,
+                token_status=current.get("token_status", "ACTIVE"),
+                databricks_token_id=current.get("databricks_token_id"),
+                activated=current.get("activated", False),
+                request_source="api",
+                created_by="api",
+                change_reason="Token expiry extended via API",
+                activation_token_id=current.get("activation_token_id"),
+            )
+        else:
+            from uuid import uuid4
+
+            existing_recip = await recip_repo.list_by_recipient_name(recipient_name)
+            recipient_id = existing_recip[0]["recipient_id"] if existing_recip else uuid4()
+            await token_repo.record_token(
+                recipient_id=recipient_id,
+                recipient_name=recipient_name,
+                token_expiry_in_days=expiration_time_in_days,
+                token_expiry_in_databricks=expiry_dt,
+                token_status="ACTIVE",
+                request_source="api",
+                created_by="api",
+                change_reason="Token expiry extended via API (first record)",
+            )
+
+        logger.info(
+            "Synced activation token expiry extension to workflow DB",
+            recipient_name=recipient_name,
+            expiration_time_in_days=expiration_time_in_days,
+        )
+    except Exception as db_err:
+        logger.warning(
+            "Best-effort activation token expiry DB sync failed (Databricks op succeeded)",
             recipient_name=recipient_name,
             error=str(db_err),
         )
@@ -221,9 +407,11 @@ async def delete_recipient_by_name(
         # Update data model: soft-delete all recipient records with this name (SCD2 + audit trail)
         if hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None:
             try:
+                from dbrx_api.workflow.db.repository_activation_token import RecipientActivationTokenRepository
                 from dbrx_api.workflow.db.repository_recipient import RecipientRepository
 
-                repo = RecipientRepository(request.app.state.domain_db_pool.pool)
+                pool = request.app.state.domain_db_pool.pool
+                repo = RecipientRepository(pool)
                 records = await repo.list_by_recipient_name(recipient_name)
                 for rec in records:
                     await repo.soft_delete(
@@ -238,6 +426,16 @@ async def delete_recipient_by_name(
                         recipient_name=recipient_name,
                         count=len(records),
                     )
+
+                # Mark activation tokens as REVOKED for D2O recipients
+                token_repo = RecipientActivationTokenRepository(pool)
+                revoked_id = await token_repo.mark_revoked(
+                    recipient_name,
+                    created_by="api",
+                    change_reason="Recipient deleted via API",
+                )
+                if revoked_id:
+                    logger.info("Marked activation token as REVOKED", recipient_name=recipient_name)
             except Exception as db_err:
                 logger.warning(
                     "Failed to soft-delete recipient in data model (Databricks delete succeeded)",
@@ -441,6 +639,15 @@ async def create_recipient_databricks_to_opensharing(
     if recipient:
         response.status_code = status.HTTP_201_CREATED
         logger.info("D2O recipient created successfully", recipient_name=recipient_name, owner=recipient.owner)
+
+        _never_expires = datetime(9999, 12, 31, 23, 59, 59, tzinfo=timezone.utc)
+        _initial_token_expires_on = _never_expires
+        _tokens = getattr(recipient, "tokens", None)
+        if _tokens:
+            _exp_ms = getattr(_tokens[-1], "expiration_time", None)
+            if _exp_ms:
+                _initial_token_expires_on = datetime.fromtimestamp(_exp_ms / 1000, tz=timezone.utc)
+
         if hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None:
             try:
                 from dbrx_api.workflow.db.repository_recipient import RecipientRepository
@@ -456,6 +663,7 @@ async def create_recipient_databricks_to_opensharing(
                     ip_access_list=parsed_ip_list,
                     description=description,
                     created_by="api",
+                    token_expires_on=_initial_token_expires_on,
                 )
                 logger.info("Logged D2O recipient to workflow DB", recipient_name=recipient_name)
             except Exception as db_err:
@@ -464,6 +672,9 @@ async def create_recipient_databricks_to_opensharing(
                     recipient_name=recipient_name,
                     error=str(db_err),
                 )
+        await _sync_activation_token_to_db(
+            request, recipient, recipient_name, change_reason="Token generated on D2O recipient creation"
+        )
     return recipient
 
 
@@ -558,7 +769,26 @@ async def rotate_recipient_tokens(
     else:
         response.status_code = status.HTTP_200_OK
         logger.info("Recipient token rotated successfully", recipient_name=recipient_name)
-        await _sync_recipient_to_db(request, recipient_name, workspace_url)
+
+        # rotate_token's new token always starts with no expiry (never expires).
+        # The old token's lifetime is controlled by expire_in_seconds.
+        _new_token_expires_on = datetime(9999, 12, 31, 23, 59, 59, tzinfo=timezone.utc)
+
+        await _sync_recipient_to_db(
+            request,
+            recipient_name,
+            workspace_url,
+            token_rotation_enabled=True,
+            token_expires_on=_new_token_expires_on,
+        )
+        await _sync_activation_token_to_db(
+            request,
+            recipient,
+            recipient_name,
+            change_reason="Token rotated via API",
+            is_rotation=True,
+            old_token_expire_in_seconds=expire_in_seconds,
+        )
         return recipient
 
 
@@ -970,5 +1200,22 @@ async def update_recipients_expiration_time(
                 recipient_name=recipient_name,
                 expiration_time_in_days=expiration_time_in_days,
             )
-            await _sync_recipient_to_db(request, recipient_name, workspace_url)
+
+            _new_token_expires_on = datetime.now(timezone.utc) + timedelta(days=expiration_time_in_days)
+            _tokens = getattr(recipient, "tokens", None)
+            if _tokens:
+                _exp_ms = getattr(_tokens[-1], "expiration_time", None)
+                if _exp_ms:
+                    _new_token_expires_on = datetime.fromtimestamp(_exp_ms / 1000, tz=timezone.utc)
+
+            await _sync_recipient_to_db(
+                request,
+                recipient_name,
+                workspace_url,
+                token_expiry_days=expiration_time_in_days,
+                token_expires_on=_new_token_expires_on,
+            )
+            await _sync_activation_token_expiry_extension_to_db(
+                request, recipient, recipient_name, expiration_time_in_days
+            )
         return recipient

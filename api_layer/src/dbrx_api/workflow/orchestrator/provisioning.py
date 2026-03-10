@@ -13,9 +13,11 @@ from typing import List
 from urllib.parse import urlparse
 
 import requests
+from dbrx_api.workflow.db.repository_activation_token import RecipientActivationTokenRepository
 from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
 from dbrx_api.workflow.db.repository_recipient import RecipientRepository
 from dbrx_api.workflow.db.repository_share import ShareRepository
+from dbrx_api.workflow.orchestrator.db_persist import persist_activation_tokens_to_db
 from dbrx_api.workflow.orchestrator.db_persist import persist_pipelines_to_db
 from dbrx_api.workflow.orchestrator.db_persist import persist_recipients_to_db
 from dbrx_api.workflow.orchestrator.db_persist import persist_shares_to_db
@@ -25,6 +27,7 @@ from dbrx_api.workflow.orchestrator.pipeline_flow import delete_pipelines_for_re
 from dbrx_api.workflow.orchestrator.pipeline_flow import ensure_pipelines
 from dbrx_api.workflow.orchestrator.pipeline_flow import refresh_and_attach_pipeline_targets
 from dbrx_api.workflow.orchestrator.recipient_flow import _rollback_recipients
+from dbrx_api.workflow.orchestrator.recipient_flow import apply_deferred_token_operations
 from dbrx_api.workflow.orchestrator.recipient_flow import ensure_recipients
 from dbrx_api.workflow.orchestrator.share_flow import _rollback_shares
 from dbrx_api.workflow.orchestrator.share_flow import ensure_shares
@@ -737,6 +740,7 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
 
     # Initialize repositories
     recipient_repo = RecipientRepository(pool)
+    activation_token_repo = RecipientActivationTokenRepository(pool)
     share_repo = ShareRepository(pool)
     pipeline_repo = PipelineRepository(pool)
 
@@ -750,6 +754,7 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
     current_step = ""
     recipient_rollback_list = []
     recipient_db_entries = []
+    activation_token_entries: List[Dict[str, Any]] = []
     share_rollback_list = []
     share_db_entries = []
     pipeline_rollback_list = []
@@ -774,7 +779,7 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
         logger.info(f"Target workspace: {workspace_url}")
 
         # Validate metadata before proceeding
-        current_step = "Step 0/9: Validating metadata and configuration"
+        current_step = "Step 0/10: Validating metadata and configuration"
         await tracker.update(current_step)
         validate_metadata(config["metadata"])
         propagate_shared_pipeline_configs(config)
@@ -782,7 +787,7 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
         await validate_pipeline_source_uniqueness(config, pipeline_repo)
 
         # Step 1: Initialize and detect scope
-        current_step = "Step 1/9: Initializing provisioning"
+        current_step = "Step 1/10: Initializing provisioning"
         await tracker.update(current_step)
 
         has_recipients = bool(config.get("recipient"))
@@ -790,23 +795,27 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
         logger.info(f"Provisioning scope: recipients={has_recipients}, shares={has_shares}")
 
         # Step 2: Ensure recipients (Databricks only — no DB writes)
+        # Token operations (rotation, expiry) are deferred to after pipelines.
+        recipient_warnings: list[str] = []
+        deferred_token_ops: list = []
         if has_recipients:
-            current_step = "Step 2/9: Creating/updating recipients"
+            current_step = "Step 2/10: Creating/updating recipients (non-token ops)"
             await tracker.update(current_step)
-            await ensure_recipients(
+            recipient_warnings, deferred_token_ops = await ensure_recipients(
                 workspace_url=workspace_url,
                 recipients_config=config["recipient"],
                 rollback_list=recipient_rollback_list,
                 db_entries=recipient_db_entries,
                 created_resources=created_resources,
+                activation_token_entries=activation_token_entries,
             )
         else:
             logger.info("No recipients in config - skipping recipient provisioning")
-            await tracker.update("Step 2/9: Skipping recipients (not in config)")
+            await tracker.update("Step 2/10: Skipping recipients (not in config)")
 
         # Step 3: Validate recipient references in shares
         if has_shares:
-            current_step = "Step 3/9: Validating recipient references"
+            current_step = "Step 3/10: Validating recipient references"
             await tracker.update(current_step)
             logger.info("Validating that all recipients referenced in shares exist...")
 
@@ -857,13 +866,13 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
 
             logger.success("All recipient references validated successfully")
         else:
-            await tracker.update("Step 3/9: Skipping recipient validation (no shares)")
+            await tracker.update("Step 3/10: Skipping recipient validation (no shares)")
 
         # Step 4: Create/update shares WITHOUT assets (Databricks only — no DB writes)
         # Assets are NOT attached here.  Shares are created with recipients only.
-        # Target assets will be attached after pipeline refresh (Step 5.5).
+        # Target assets will be attached after pipeline refresh (Step 6).
         if has_shares:
-            current_step = "Step 4/9: Creating/updating shares (without assets — pipeline-first)"
+            current_step = "Step 4/10: Creating/updating shares (without assets — pipeline-first)"
             await tracker.update(current_step)
             await ensure_shares(
                 workspace_url=workspace_url,
@@ -895,11 +904,11 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                     )
         else:
             logger.info("No shares in config - skipping share provisioning")
-            await tracker.update("Step 4/9: Skipping shares (not in config)")
+            await tracker.update("Step 4/10: Skipping shares (not in config)")
 
         # Step 5: Create/update pipelines and schedules (Databricks only — no DB writes)
         if has_shares:
-            current_step = "Step 5/9: Creating/updating DLT pipelines and schedules"
+            current_step = "Step 5/10: Creating/updating DLT pipelines and schedules"
             await tracker.update(current_step)
             await ensure_pipelines(
                 workspace_url=workspace_url,
@@ -909,7 +918,7 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                 created_resources=created_resources,
             )
 
-            # Step 5.5: Refresh newly created pipelines and attach TARGET assets to shares.
+            # Step 6: Refresh newly created pipelines and attach TARGET assets to shares.
             # - Newly created pipelines (action="created") are refreshed (full_refresh)
             #   so that the target table is materialised in Databricks.
             # - Already-existing pipelines skip refresh (target already exists).
@@ -919,7 +928,7 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
             # NOTE: From this point onward, failures must NOT trigger rollback.
             past_refresh_point = True
             if pipeline_db_entries:
-                current_step = "Step 5.5/9: Refreshing pipelines and attaching target assets to shares"
+                current_step = "Step 6/10: Refreshing pipelines and attaching target assets to shares"
                 await tracker.update(current_step)
                 failed_refreshes = await refresh_and_attach_pipeline_targets(
                     workspace_url=workspace_url,
@@ -932,34 +941,49 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                     failed_names = [f["pipeline_name"] for f in failed_refreshes]
                     logger.warning(f"Pipeline refresh failures (targets not attached): {failed_names}")
         else:
-            await tracker.update("Step 5/9: Skipping pipelines (no shares in config)")
+            await tracker.update("Step 5/10: Skipping pipelines (no shares in config)")
 
-        # Step 6: ALL Databricks ops succeeded → persist to DB
-        current_step = "Step 6/9: Persisting to database"
+        # Step 7: Apply deferred D2O token operations (rotation, expiry).
+        # These run AFTER all other Databricks ops so that rollback of
+        # recipients/shares/pipelines stays clean if those fail first.
+        token_warnings: list[str] = []
+        if deferred_token_ops:
+            current_step = "Step 7/10: Applying D2O token operations (rotation/expiry)"
+            await tracker.update(current_step)
+            token_warnings = apply_deferred_token_operations(
+                deferred_token_ops, workspace_url, activation_token_entries, recipient_db_entries
+            )
+
+        # Step 8: ALL Databricks ops succeeded → persist to DB
+        current_step = "Step 8/10: Persisting to database"
         await tracker.update(current_step)
 
         configurator = config["metadata"]["configurator"]
         if recipient_db_entries:
             await persist_recipients_to_db(recipient_db_entries, share_pack_id, configurator, recipient_repo)
+        if activation_token_entries:
+            await persist_activation_tokens_to_db(
+                activation_token_entries, recipient_db_entries, activation_token_repo, configurator
+            )
         share_name_to_id = {}
         if share_db_entries:
-            share_name_to_id = await persist_shares_to_db(share_db_entries, share_pack_id, share_repo)
+            share_name_to_id = await persist_shares_to_db(share_db_entries, share_pack_id, share_repo, configurator)
         if pipeline_db_entries:
             await persist_pipelines_to_db(
-                pipeline_db_entries, share_pack_id, share_name_to_id, share_repo, pipeline_repo
+                pipeline_db_entries, share_pack_id, share_name_to_id, share_repo, pipeline_repo, configurator
             )
         # Propagate current share_ids to any pipeline records that pre-date this
         # provisioning run and still reference a stale (old) share_id.
         if share_name_to_id:
             await propagate_share_ids_to_pipelines(share_name_to_id, pipeline_repo)
 
-        # Step 7: Clean up orphaned pipelines (whose assets were removed from shares)
+        # Step 9: Clean up orphaned pipelines (whose assets were removed from shares)
         # NOTE: Cleanup only makes sense for UPDATE strategy where assets might be removed.
         # For NEW strategy, everything is brand new - there can't be orphaned pipelines.
         logger.info("Skipping pipeline cleanup for NEW strategy (no assets removed)")
-        await tracker.update("Step 7/9: Skipping pipeline cleanup (NEW strategy - not applicable)")
+        await tracker.update("Step 9/10: Skipping pipeline cleanup (NEW strategy - not applicable)")
 
-        # Step 8: Determine if any changes were made
+        # Step 10: Determine if any changes were made
         # Check if all db_entries have action='unchanged' (no changes)
         all_unchanged = True
         total_created = 0
@@ -992,12 +1016,18 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                 total_updated += 1
                 all_unchanged = False
 
-        # Step 9: Mark as completed or failed with appropriate message
+        # Collect all warnings from provisioning steps
+        all_warnings = list(recipient_warnings) + token_warnings
+
+        # Mark as completed or failed with appropriate message
         num_refresh_failures = len(failed_refreshes)
         if all_unchanged:
             completion_message = "Already up to date with share pack data"
             logger.info(f"Share pack {share_pack_id} is already up to date - no changes needed")
-            await tracker.complete(completion_message)
+            if all_warnings:
+                await tracker.complete_with_warnings(completion_message, all_warnings)
+            else:
+                await tracker.complete(completion_message)
         elif num_refresh_failures:
             # Partial success: resources created but some pipelines failed refresh/attachment.
             # Mark as FAILED with detailed retry YAML so the user knows how to fix it.
@@ -1027,7 +1057,10 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                 f"{len(created_resources['shares'])} shares, "
                 f"{len(created_resources['pipelines'])} pipelines"
             )
-            await tracker.complete(completion_message)
+            if all_warnings:
+                await tracker.complete_with_warnings(completion_message, all_warnings)
+            else:
+                await tracker.complete(completion_message)
 
     except Exception as e:
         if past_refresh_point:
@@ -1043,15 +1076,30 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
             logger.warning(f"Resources created before failure: {created_resources}")
 
             try:
+                # Best-effort: apply deferred token ops if not yet done
+                if deferred_token_ops:
+                    try:
+                        apply_deferred_token_operations(
+                            deferred_token_ops, workspace_url, activation_token_entries, recipient_db_entries
+                        )
+                    except Exception as tok_err:
+                        logger.warning(f"Deferred token ops failed during post-refresh recovery: {tok_err}")
+
                 configurator = config["metadata"]["configurator"]
                 if recipient_db_entries:
                     await persist_recipients_to_db(recipient_db_entries, share_pack_id, configurator, recipient_repo)
+                if activation_token_entries:
+                    await persist_activation_tokens_to_db(
+                        activation_token_entries, recipient_db_entries, activation_token_repo, configurator
+                    )
                 share_name_to_id: Dict[str, Any] = {}
                 if share_db_entries:
-                    share_name_to_id = await persist_shares_to_db(share_db_entries, share_pack_id, share_repo)
+                    share_name_to_id = await persist_shares_to_db(
+                        share_db_entries, share_pack_id, share_repo, configurator
+                    )
                 if pipeline_db_entries:
                     await persist_pipelines_to_db(
-                        pipeline_db_entries, share_pack_id, share_name_to_id, share_repo, pipeline_repo
+                        pipeline_db_entries, share_pack_id, share_name_to_id, share_repo, pipeline_repo, configurator
                     )
                 if share_name_to_id:
                     await propagate_share_ids_to_pipelines(share_name_to_id, pipeline_repo)

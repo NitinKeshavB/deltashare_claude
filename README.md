@@ -32,12 +32,17 @@ JLLT-EDP-DeltaShare/
 │   │   │   ├── routes_recipient.py
 │   │   │   ├── routes_catalog.py
 │   │   │   ├── routes_pipelines.py
+│   │   │   ├── routes_jobs.py
 │   │   │   ├── routes_schedule.py
 │   │   │   ├── routes_metrics.py
 │   │   │   └── routes_workflow.py
 │   │   ├── schemas/               # Pydantic models
 │   │   ├── dltshr/                # Delta Sharing SDK
 │   │   ├── jobs/                  # Databricks Jobs/Pipelines/Catalogs
+│   │   │   ├── dbrx_pipelines.py
+│   │   │   ├── dbrx_jobs.py
+│   │   │   ├── dbrx_schedule.py
+│   │   │   └── dbrx_catalog.py
 │   │   ├── dbrx_auth/             # Databricks authentication
 │   │   ├── monitoring/            # Logging (Blob, PostgreSQL, Datadog)
 │   │   ├── metrics/               # Pipeline metrics collection
@@ -52,7 +57,7 @@ JLLT-EDP-DeltaShare/
 │   │   ├── settings.py            # Configuration
 │   │   ├── dependencies.py        # FastAPI dependencies
 │   │   └── errors.py              # Exception handlers
-│   ├── tests/                     # Test suite (26 test files)
+│   ├── tests/                     # Test suite (31 test files)
 │   ├── Makefile                   # Development commands
 │   └── run.sh                     # Task runner
 ├── pyproject.toml                 # Python project configuration
@@ -86,14 +91,14 @@ make run-dev
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | GET | `/health` | Health check |
-| GET | `/health/ready` | Readiness check |
+| POST | `/health/logging/test` | Test blob storage logging |
 
 ### Shares
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | GET | `/shares` | List all shares |
 | GET | `/shares/{name}` | Get share details |
-| POST | `/shares` | Create new share |
+| POST | `/shares/{name}` | Create new share |
 | DELETE | `/shares/{name}` | Delete share |
 | PUT | `/shares/{name}/dataobject/add` | Add tables/views |
 | PUT | `/shares/{name}/dataobject/revoke` | Remove tables/views |
@@ -108,25 +113,34 @@ make run-dev
 | POST | `/recipients/d2d/{name}` | Create D2D recipient |
 | POST | `/recipients/d2o/{name}` | Create D2O (TOKEN) recipient |
 | DELETE | `/recipients/{name}` | Delete recipient |
+| PUT | `/recipients/{name}/tokens/rotate` | Rotate access token |
 | PUT | `/recipients/{name}/ipaddress/add` | Add IP addresses |
 | PUT | `/recipients/{name}/ipaddress/revoke` | Remove IP addresses |
-| POST | `/recipients/{name}/tokens/rotate` | Rotate access token |
+| PUT | `/recipients/{name}/description/update` | Update recipient description |
+| PUT | `/recipients/{name}/expiration_time/update` | Update token expiration |
 
 ### Catalogs
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | GET | `/catalogs` | List Unity Catalog catalogs |
 | GET | `/catalogs/{name}` | Get catalog details |
+| POST | `/catalogs/{name}` | Create Unity Catalog |
+| GET | `/catalogs/{name}/binding` | Check catalog workspace binding |
+| GET | `/catalogs/{name}/workspace-bindings` | Check workspace bindings |
 
 ### Pipelines
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | GET | `/pipelines` | List all DLT pipelines |
 | GET | `/pipelines/{name}` | Get pipeline details |
-| POST | `/pipelines` | Create DLT pipeline |
-| PATCH | `/pipelines/{name}/continuous` | Update continuous mode |
-| POST | `/pipelines/{name}/full-refresh` | Full refresh |
-| DELETE | `/pipelines/{pipeline_id}` | Delete pipeline |
+| POST | `/pipelines/{name}` | Create DLT pipeline |
+| DELETE | `/pipelines/{name}` | Delete pipeline |
+| PUT | `/pipelines/{name}/configuration` | Update pipeline configuration |
+| PUT | `/pipelines/{name}/libraries` | Update pipeline libraries |
+| PUT | `/pipelines/{name}/notifications/add` | Add notification recipients |
+| PUT | `/pipelines/{name}/notifications/remove` | Remove notification recipients |
+| PUT | `/pipelines/{name}/continuous` | Update continuous mode |
+| POST | `/pipelines/{name}/full-refresh` | Trigger full refresh |
 
 ### Schedules
 | Method | Endpoint | Description |
@@ -134,14 +148,31 @@ make run-dev
 | GET | `/schedules` | List all schedules (auto-paginated) |
 | GET | `/schedules/pipeline/{name}` | List schedules for pipeline |
 | POST | `/pipelines/{name}/schedules` | Create schedule |
-| PATCH | `/pipelines/{name}/schedules/{job}/cron` | Update cron |
+| PATCH | `/pipelines/{name}/schedules/{job}/cron` | Update cron expression |
 | PATCH | `/pipelines/{name}/schedules/{job}/timezone` | Update timezone |
+| PATCH | `/pipelines/{name}/schedules/{job}/pause` | Pause/unpause schedule |
 | DELETE | `/pipelines/{name}/schedules/{job}` | Delete schedule |
+| DELETE | `/pipelines/{name}/schedules` | Delete all schedules for pipeline |
+| PUT | `/pipelines/{name}/schedules/{job}/notifications` | Add schedule notifications |
+| DELETE | `/pipelines/{name}/schedules/{job}/notifications` | Remove schedule notifications |
+
+### Jobs
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/jobs` | List non-pipeline jobs (auto-paginated) |
+| POST | `/jobs/merge-incremental/{name}` | Create merge incremental job |
+| POST | `/jobs/merge-full-refresh/{name}` | Create merge full refresh job |
+| PUT | `/jobs/{name}/notifications` | Add job notifications |
+| DELETE | `/jobs/{name}/notifications` | Remove job notifications |
+| PATCH | `/jobs/{name}/libraries` | Update job python_file path |
+| PATCH | `/jobs/{name}/schedule/cron` | Update job cron expression |
+| PATCH | `/jobs/{name}/schedule/timezone` | Update job timezone |
+| PATCH | `/jobs/{name}/schedule/pause` | Pause/unpause job schedule |
 
 ### Metrics
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/pipelines/{pipeline_id}/metrics` | Get pipeline execution metrics |
+| GET | `/pipelines/{name}/metrics` | Get pipeline execution metrics |
 | GET | `/pipelines/{name}/job-runs/metrics` | Get job run metrics |
 
 ### Workflow (Feature-Flagged)
@@ -201,6 +232,6 @@ pre-commit run --all-files
 - [Share Pack Authoring Guide](api_layer/sharepack_templates/SHARE_PACK_AUTHORING_GUIDE.md) - NEW, UPDATE, DELETE strategies with all options
 - [Share Assets - Explicit Approach](api_layer/sharepack_templates/SHARE_ASSETS_EXPLICIT_APPROACH.md) - Incremental add/remove for share assets
 - [Confluence](https://jlldigitalproductengineering.atlassian.net/wiki/spaces/DP/pages/20491567149/Enterprise+Delta+Share+Application)
-- [Confluence Documentation (Markdown)](docs/confluence/) - Confluence-ready docs (7 pages)
+- [Confluence Documentation (Markdown)](documentation/docs/confluence/) - Confluence-ready docs (7 pages)
 - [API Docs (Swagger)](http://localhost:8000/) - Local development (requires running server)
-- [API Docs (Static HTML)](docs/html/api-docs.html) - Standalone ReDoc (generate with `make generate-api-docs-html`)
+- [API Docs (Static HTML)](documentation/docs/html/api-docs.html) - Standalone ReDoc (generate with `make generate-api-docs-html`)

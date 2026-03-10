@@ -65,6 +65,7 @@ def _create_recipients_sheet_full(wb) -> None:
         "recipient_databricks_org",
         "recipient_ips",
         "token_expiry",
+        "token_expiry_unit",
         "token_rotation",
     ]
     for c, h in enumerate(headers, start=1):
@@ -80,6 +81,7 @@ def _create_recipients_sheet_full(wb) -> None:
             "",
             "203.0.113.0/24,198.51.100.50",
             90,
+            "days",
             False,
         ),
         (
@@ -88,7 +90,8 @@ def _create_recipients_sheet_full(wb) -> None:
             "analytics-team@jll.com",
             "aws:us-west-2:a1b2c3d4-e5f6-7890-abcd-ef1234567890",
             "",
-            30,
+            "",
+            "",
             False,
         ),
     ]

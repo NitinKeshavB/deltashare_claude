@@ -34,7 +34,7 @@ Every mutable table includes:
 
 ---
 
-### 1.1 SCD2 mutable entities (11 tables)
+### 1.1 SCD2 mutable entities (12 tables)
 
 | Table | Business key | Main attributes |
 |-------|--------------|-----------------|
@@ -46,7 +46,8 @@ Every mutable table includes:
 | **databricks_objects** | `object_id` | `workspace_url`, `full_name`, `object_type` (TABLE/VIEW/SCHEMA/CATALOG/NOTEBOOK/VOLUME), `catalog_name`, `schema_name`, `table_name`, `owner` |
 | **share_packs** | `share_pack_id` | `share_pack_name`, `requested_by`, `strategy` (NEW/UPDATE/DELETE), `share_pack_status`, `provisioning_status`, `error_message`, `config` (JSONB), `file_format`, `original_filename`, `tenant_id`, `project_id` |
 | **requests** | `request_id` | `project_id`, `share_pack_id`, `requested_by`, `approved_by`, `assigned_to`, `service_now_ticket`, `ado_ticket`, `request_description`, `status`, `request_type`, `approver_status`, `assigned_datetime`, `approved_datetime` |
-| **recipients** | `recipient_id` | `share_pack_id`, `recipient_name`, `recipient_contact_email`, `recipient_type` (D2D/D2O), `recipient_databricks_org`, `recipient_databricks_id`, `description`, `client_ip_addresses` (JSONB), `token_expiry_days`, `token_rotation`, `request_source` |
+| **recipients** | `recipient_id` | `share_pack_id`, `recipient_name`, `recipient_contact_email`, `recipient_type` (D2D/D2O), `recipient_databricks_org`, `recipient_databricks_id`, `description`, `client_ip_addresses` (JSONB), `token_expiry_days`, `token_rotation`, `token_expires_on` (TIMESTAMPTZ — when active token expires; `9999-12-31` = never), `request_source` |
+| **recipient_activation_tokens** | `activation_token_id` | `recipient_id`, `recipient_name`, `activation_url`, `token_generated_at`, `token_expiry_in_days` (from YAML), `token_expiry_in_databricks` (TIMESTAMPTZ — actual Databricks expiry), `old_token_expires_at` (TIMESTAMPTZ — when rotated-out token expires), `token_status` (ACTIVE/ROTATED/REVOKED/EXPIRED), `databricks_token_id`, `activated` (has recipient downloaded creds?), `request_source` |
 | **shares** | `share_id` | `share_pack_id`, `share_name`, `databricks_share_id`, `share_assets` (JSONB), `recipients` (JSONB), `ext_catalog_name`, `ext_schema_name`, `prefix_assetname`, `share_tags` (JSONB), `request_source` |
 | **pipelines** | `pipeline_id` | `share_pack_id`, `share_id`, `pipeline_name`, `databricks_pipeline_id`, `databricks_job_id`, `name_prefix`, `asset_name`, `source_table`, `target_table`, `scd_type`, `key_columns`, `schedule_type`, `cron_expression`, `cron_timezone`, `notification_list` (JSONB), `tags` (JSONB), `serverless`, `request_source` |
 
@@ -71,6 +72,7 @@ Every mutable table includes:
 - **share_packs** → **tenants** (`tenant_id`), **projects** (`project_id`) (optional)
 - **requests** → **projects** (`project_id`), **share_packs** (`share_pack_id`)
 - **recipients** → **share_packs** (`share_pack_id`)
+- **recipient_activation_tokens** → **recipients** (`recipient_id`, `recipient_name`) — D2O token lifecycle history
 - **shares** → **share_packs** (`share_pack_id`)
 - **pipelines** → **share_packs** (`share_pack_id`), **shares** (`share_id`)
 - **job_metrics** → **pipelines** (logical link via `pipeline_id` / `databricks_pipeline_id`)
@@ -164,7 +166,7 @@ These Pydantic models represent the **canonical share pack** structure parsed fr
 
 | Model | Description |
 |-------|-------------|
-| **RecipientConfig** | `name`, `type` (D2D/D2O), `recipient` (email), `description`/`comment`, `recipient_databricks_org` (D2D), `recipient_ips` / `recipient_ips_to_add` / `recipient_ips_to_remove` (D2O), `token_expiry`, `token_rotation`. |
+| **RecipientConfig** | `name`, `type` (D2D/D2O), `recipient` (email), `description`/`comment`, `recipient_databricks_org` (D2D), `recipient_ips` / `recipient_ips_to_add` / `recipient_ips_to_remove` (D2O), `token_expiry` (int — lifetime value; 0 = expire immediately; omit = never), `token_expiry_unit` (`seconds`/`minutes`/`hours`/`days`), `token_rotation` (bool — rotate: expire old immediately, generate new with `token_expiry` lifetime). |
 
 ### 3.4 Shares and pipelines
 
@@ -211,6 +213,7 @@ erDiagram
     share_packs ||--o{ recipients : "contains"
     share_packs ||--o{ shares : "contains"
     share_packs ||--o{ requests : "tracked_by"
+    recipients ||--o{ recipient_activation_tokens : "token_lifecycle"
     shares ||--o{ pipelines : "has"
     pipelines }o--|| shares : "belongs_to"
     job_metrics }o--|| pipelines : "metrics_for"
@@ -225,9 +228,10 @@ erDiagram
 
 | Table        | Share pack (YAML/Excel) provisioning | Direct API/APIM (REST) create/update |
 |-------------|---------------------------------------|--------------------------------------|
-| **recipients** | Yes — logged via `RecipientRepository.create_from_config` / `upsert_from_config` in `recipient_flow.py` during NEW/UPDATE. | No — create/update recipient APIs only call Databricks SDK; they do **not** insert into `deltashare.recipients`. Delete recipient API does soft-delete in DB when the recipient name exists in the table. |
+| **recipients** | Yes — logged via `RecipientRepository.create_from_config` / `upsert_from_config` in `recipient_flow.py` during NEW/UPDATE. Includes `token_expires_on` reflecting when the active token expires. | Yes — API-driven recipient updates (create, rotate, update expiry) also persist to `deltashare.recipients` via `_sync_recipient_to_db`. Values not explicitly provided are carried forward from the previous SCD2 version. |
+| **recipient_activation_tokens** | Yes — logged via `RecipientActivationTokenRepository` after all deferred token operations complete. Tracks rotation history with `token_status` (ACTIVE/ROTATED/REVOKED) and `old_token_expires_at`. | Yes — API token operations (rotate, update expiry) also persist to `deltashare.recipient_activation_tokens` via `_sync_activation_token_to_db`. |
 | **shares**     | Yes — logged via `ShareRepository.create_from_config` / `upsert_from_config` in `share_flow.py` during NEW/UPDATE. | No — create/update share APIs only call Databricks SDK; they do **not** insert into `deltashare.shares`. |
 | **pipelines**  | Yes — logged via `PipelineRepository.create_from_config` / `upsert_from_config` in `pipeline_flow.py` during NEW/UPDATE. Includes schedule fields (`schedule_type`, `cron_expression`, `cron_timezone`, `databricks_job_id`). | No — create/update pipeline APIs only call Databricks SDK; they do **not** insert into `deltashare.pipelines`. |
 | **Schedules**   | No separate table. Schedule data is stored on **pipelines** (`schedule_type`, `cron_expression`, `cron_timezone`, `databricks_job_id`). So any pipeline row logged from share pack provisioning includes its schedule. | Same — no separate schedule table; schedule is part of pipeline. API-created pipelines are not logged to the DB. |
 
-**Summary:** Only resources created or updated through **share pack templates** (upload YAML/Excel → workflow queue → orchestrator) are written to the workflow data model tables `recipients`, `shares`, and `pipelines`. Resources created or updated via **direct REST APIs** (or APIM in front of them) exist only in Databricks unless they were previously provisioned via a share pack (in which case later updates via API still do not update the DB).
+**Summary:** Resources created or updated through **share pack templates** (upload YAML/Excel → workflow queue → orchestrator) are written to the workflow data model tables `recipients`, `recipient_activation_tokens`, `shares`, and `pipelines`. For `recipients` and `recipient_activation_tokens`, **direct REST API** operations (create, rotate, update expiry) also persist to the DB idempotently. For `shares` and `pipelines`, API-created resources are not logged to the DB unless previously provisioned via a share pack.
