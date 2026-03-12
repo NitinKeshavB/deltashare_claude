@@ -23,15 +23,127 @@ from dbrx_api.jobs.dbrx_pipelines import find_pipelines_by_source_and_target
 from dbrx_api.jobs.dbrx_pipelines import get_pipeline_by_name
 from dbrx_api.jobs.dbrx_pipelines import list_pipelines_with_search_criteria
 from dbrx_api.jobs.dbrx_pipelines import trigger_and_wait_pipeline_refresh
+from dbrx_api.jobs.dbrx_pipelines import update_pipeline_continuous
 from dbrx_api.jobs.dbrx_pipelines import update_pipeline_target_configuration
+from dbrx_api.jobs.dbrx_schedule import add_schedule_notifications
 from dbrx_api.jobs.dbrx_schedule import create_schedule_for_pipeline
 from dbrx_api.jobs.dbrx_schedule import delete_schedule_for_pipeline
 from dbrx_api.jobs.dbrx_schedule import list_schedules
+from dbrx_api.jobs.dbrx_schedule import remove_schedule_notifications
 from dbrx_api.jobs.dbrx_schedule import update_schedule_for_pipeline
 from dbrx_api.jobs.dbrx_schedule import update_timezone_for_schedule
 from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
 from dbrx_api.workflow.orchestrator.share_flow import _assets_to_objects_dict
 from loguru import logger
+
+
+def _sanitize_cluster_config(cfg: Optional[dict]) -> Optional[dict]:
+    """Strip the ``label`` key from cluster_config before persisting to DB.
+
+    The cluster label is always hardcoded to ``"default"`` at runtime; stale
+    values such as ``"dltshr"`` stored in the DB previously can cause the
+    Databricks API to reject updates.
+    """
+    if cfg is None or not isinstance(cfg, dict):
+        return cfg
+    sanitized = {k: v for k, v in cfg.items() if k != "label"}
+    return sanitized or None
+
+
+def _collect_schedule_notification_emails(schedules: List[Dict[str, Any]]) -> List[str]:
+    """Extract all email addresses from schedule-level (job) notifications.
+
+    Merges ``on_start``, ``on_success``, and ``on_failure`` lists into a single
+    deduplicated list, preserving order.
+    """
+    emails: list[str] = []
+    for sched in schedules:
+        notif = sched.get("notifications") or {}
+        email_notif = notif.get("email_notifications") or {}
+        for key in ("on_start", "on_success", "on_failure"):
+            emails.extend(email_notif.get(key) or [])
+    return list(dict.fromkeys(emails))
+
+
+def _collect_schedule_notification_structured(schedules: List[Dict[str, Any]]) -> Dict[str, List[str]]:
+    """Build a structured notification dict from schedule-level (job) notifications.
+
+    Returns a dict with ``on_start``, ``on_success``, ``on_failure`` keys,
+    each holding a deduplicated list of email recipients.
+    """
+    on_start: list[str] = []
+    on_success: list[str] = []
+    on_failure: list[str] = []
+    for sched in schedules:
+        notif = sched.get("notifications") or {}
+        email_notif = notif.get("email_notifications") or {}
+        on_start.extend(email_notif.get("on_start") or [])
+        on_success.extend(email_notif.get("on_success") or [])
+        on_failure.extend(email_notif.get("on_failure") or [])
+    return {
+        "on_start": list(dict.fromkeys(on_start)),
+        "on_success": list(dict.fromkeys(on_success)),
+        "on_failure": list(dict.fromkeys(on_failure)),
+    }
+
+
+def _build_pipeline_notification_structured(email_recipients: List[str]) -> Dict[str, List[str]]:
+    """Build a structured notification dict for pipeline-level (continuous/no-schedule) notifications.
+
+    Pipeline-level Databricks notifications apply to all alert types uniformly,
+    so every recipient appears under each key.
+    """
+    deduped = list(dict.fromkeys(email_recipients))
+    return {
+        "on_start": list(deduped),
+        "on_success": list(deduped),
+        "on_failure": list(deduped),
+    }
+
+
+def _ensure_pipeline_catalog_and_schema(
+    workspace_url: str,
+    pipeline_name: str,
+    pipeline_config: Dict[str, Any],
+    share_config: Dict[str, Any],
+) -> None:
+    """Ensure the pipeline's target catalog/schema exist with SP privileges.
+
+    Only triggers when the pipeline defines its own ext_catalog_name or
+    ext_schema_name that differs from the share-level delta_share values
+    (which are already handled at Step 4 of provisioning).  When both
+    levels match, this is a no-op.
+    """
+    delta_share = share_config.get("delta_share") or {}
+    share_cat = delta_share.get("ext_catalog_name", "")
+    share_sch = delta_share.get("ext_schema_name", "")
+
+    pipe_cat = pipeline_config.get("ext_catalog_name", "")
+    pipe_sch = pipeline_config.get("ext_schema_name", "")
+
+    if not pipe_cat and not pipe_sch:
+        return
+
+    resolved_cat = pipe_cat or share_cat
+    resolved_sch = pipe_sch or share_sch
+    if not resolved_cat or not resolved_sch:
+        return
+
+    if resolved_cat == share_cat and resolved_sch == share_sch:
+        return
+
+    from dbrx_api.jobs.dbrx_catalog import ensure_catalog_and_schema
+
+    logger.info(
+        f"Pipeline '{pipeline_name}': ensuring catalog '{resolved_cat}' and "
+        f"schema '{resolved_cat}.{resolved_sch}' (pipeline-level override)"
+    )
+    result = ensure_catalog_and_schema(
+        workspace_url=workspace_url,
+        catalog_name=resolved_cat,
+        schema_name=resolved_sch,
+    )
+    logger.info(f"Pipeline '{pipeline_name}': {result['message']}")
 
 
 def _resolve_source_asset(pipeline_config: Dict[str, Any], pipeline_name: str) -> str:
@@ -54,7 +166,13 @@ def _extract_cron_timezone(
     pipeline_config: Dict[str, Any],
     pipeline_name: str,
 ) -> Tuple[str, str]:
-    """Extract (cron_expression, timezone) from schedule; empty cron if continuous."""
+    """Extract (cron_expression, timezone) from schedule; empty cron if continuous.
+
+    When ``continuous=True`` the schedule block is ignored entirely — a
+    continuous pipeline cannot have a cron schedule.
+    """
+    if pipeline_config.get("continuous", False):
+        return "", "UTC"
     schedule = pipeline_config.get("schedule")
     if isinstance(schedule, str) and str(schedule).strip().lower() == "continuous":
         return "", "UTC"
@@ -189,12 +307,24 @@ def _create_pipeline_and_schedule(
     if not target_catalog or not target_schema:
         raise ValueError(f"Pipeline '{pipeline_name}': delta_share must contain ext_catalog_name and ext_schema_name.")
 
+    _ensure_pipeline_catalog_and_schema(workspace_url, pipeline_name, pipeline_config, share_config)
+
     configuration = {
         "pipelines.source_table": source_asset,
         "pipelines.target_table": target_asset,
         "pipelines.keys": pipeline_config.get("key_columns", ""),
         "pipelines.scd_type": pipeline_config.get("scd_type", "2"),
     }
+
+    # Merge notification + notification_to_add into a single deduplicated list.
+    base_notifications = pipeline_config.get("notification", [])
+    to_add = pipeline_config.get("notification_to_add") or []
+    merged_notifications = list(dict.fromkeys(base_notifications + to_add))
+
+    # When a schedule will be created, notifications go to the schedule/job
+    # level — keep pipeline-level notifications empty so they are not duplicated.
+    cron_expr_preview, _ = _extract_cron_timezone(pipeline_config, pipeline_name)
+    pipeline_notifications = [] if cron_expr_preview else merged_notifications
 
     if pipeline_config.get("serverless", True):
         result = create_dlt_pipeline_serverless(
@@ -203,9 +333,10 @@ def _create_pipeline_and_schedule(
             target_catalog_name=target_catalog,
             target_schema_name=target_schema,
             configuration=configuration,
-            notifications_list=pipeline_config.get("notification", []),
+            notifications_list=pipeline_notifications,
             tags=pipeline_config.get("tags", {}),
             serverless=True,
+            continuous=pipeline_config.get("continuous", False),
         )
     else:
         result = create_dlt_pipeline_cluster(
@@ -214,7 +345,7 @@ def _create_pipeline_and_schedule(
             target_catalog_name=target_catalog,
             target_schema_name=target_schema,
             configuration=configuration,
-            notifications_list=pipeline_config.get("notification", []),
+            notifications_list=pipeline_notifications,
             tags=pipeline_config.get("tags", {}),
             cluster_config=pipeline_config.get("cluster_config"),
         )
@@ -236,22 +367,27 @@ def _create_pipeline_and_schedule(
                 raise RuntimeError(f"Pipeline '{pipeline_name}' reported as existing but could not be found")
 
             cron_expr, tz = _extract_cron_timezone(pipeline_config, pipeline_name)
+            _exists_sched = list_schedules(dltshr_workspace_url=workspace_url, pipeline_id=existing_pipeline_id)
+            if _exists_sched:
+                _exists_notif = _collect_schedule_notification_structured(_exists_sched)
+            else:
+                _exists_notif = _build_pipeline_notification_structured(merged_notifications)
             db_entry = {
                 "action": "already_exists",
                 "share_name": share_name,
                 "pipeline_name": pipeline_name,
                 "databricks_pipeline_id": existing_pipeline_id,
-                "asset_name": target_asset,
                 "source_table": source_asset,
-                "target_table": target_asset,
+                "target_table": f"{target_catalog}.{target_schema}.{target_asset}",
                 "scd_type": pipeline_config.get("scd_type", "2"),
                 "key_columns": pipeline_config.get("key_columns", ""),
                 "schedule_type": "CRON" if cron_expr else "CONTINUOUS",
                 "cron_expression": cron_expr,
                 "timezone": tz,
-                "serverless": pipeline_config.get("serverless", False),
+                "serverless": pipeline_config.get("serverless", True),
+                "cluster_config": _sanitize_cluster_config(pipeline_config.get("cluster_config")),
                 "tags": pipeline_config.get("tags"),
-                "notification_emails": pipeline_config.get("notification", []),
+                "notification_emails": _exists_notif,
             }
 
             return existing_pipeline_id, db_entry
@@ -261,6 +397,7 @@ def _create_pipeline_and_schedule(
     created_resources["pipelines"].append(pipeline_name)
 
     cron_expr, timezone = _extract_cron_timezone(pipeline_config, pipeline_name)
+    notification_types = pipeline_config.get("notification_type", ["start", "failure", "success"])
     if cron_expr:
         job_name = f"{pipeline_name}_schedule"
         schedule_result = create_schedule_for_pipeline(
@@ -270,7 +407,7 @@ def _create_pipeline_and_schedule(
             cron_expression=cron_expr,
             time_zone=timezone,
             paused=False,
-            email_notifications=pipeline_config.get("notification", []),
+            email_notifications=merged_notifications,
             tags=pipeline_config.get("tags", {}),
             description=pipeline_config.get("description"),
         )
@@ -281,7 +418,7 @@ def _create_pipeline_and_schedule(
                     job_name,
                     pipeline_name,
                 )
-                schedules_after, _ = list_schedules(
+                schedules_after = list_schedules(
                     dltshr_workspace_url=workspace_url,
                     pipeline_id=pipeline_id,
                 )
@@ -306,6 +443,31 @@ def _create_pipeline_and_schedule(
         else:
             created_resources.setdefault("schedules", []).append(f"{pipeline_name} (created)")
 
+        # Apply schedule-level notifications with the user's chosen types
+        # (create_schedule_for_pipeline only sets on_failure/on_success by default)
+        if merged_notifications and notification_types:
+            sched_list = list_schedules(dltshr_workspace_url=workspace_url, pipeline_id=pipeline_id)
+            if sched_list:
+                _sched_job_id = sched_list[0]["job_id"]
+                add_notif_result = add_schedule_notifications(
+                    dltshr_workspace_url=workspace_url,
+                    job_id=str(_sched_job_id),
+                    email_notifications=merged_notifications,
+                    email_notification_type=notification_types,
+                )
+                if isinstance(add_notif_result, str):
+                    logger.warning(f"Failed to add schedule notifications for {pipeline_name}: {add_notif_result}")
+
+    # Build structured notification snapshot for DB after all Databricks operations.
+    if cron_expr:
+        _create_sched_list = list_schedules(dltshr_workspace_url=workspace_url, pipeline_id=pipeline_id)
+        if _create_sched_list:
+            create_notif_struct = _collect_schedule_notification_structured(_create_sched_list)
+        else:
+            create_notif_struct = _build_pipeline_notification_structured(merged_notifications)
+    else:
+        create_notif_struct = _build_pipeline_notification_structured(merged_notifications)
+
     pipeline_id_db = uuid4()
     db_entry = {
         "action": "created",
@@ -313,17 +475,18 @@ def _create_pipeline_and_schedule(
         "share_name": share_name,
         "pipeline_name": pipeline_name,
         "databricks_pipeline_id": pipeline_id,
-        "asset_name": target_asset,
         "source_table": source_asset,
-        "target_table": target_asset,
+        "target_table": f"{target_catalog}.{target_schema}.{target_asset}",
         "scd_type": pipeline_config.get("scd_type", "2"),
         "key_columns": pipeline_config.get("key_columns", ""),
         "schedule_type": "CRON" if cron_expr else "CONTINUOUS",
         "cron_expression": cron_expr,
         "timezone": timezone,
-        "serverless": pipeline_config.get("serverless", False),
+        "serverless": pipeline_config.get("serverless", True),
+        "continuous": pipeline_config.get("continuous", False),
+        "cluster_config": _sanitize_cluster_config(pipeline_config.get("cluster_config")),
         "tags": pipeline_config.get("tags", {}),
-        "notification_emails": pipeline_config.get("notification", []),
+        "notification_emails": create_notif_struct,
     }
 
     return pipeline_id, db_entry
@@ -352,11 +515,47 @@ def _update_pipeline_and_schedule(
     if new_source and existing_source and new_source != existing_source:
         raise ValueError(
             f"Cannot change source_asset for pipeline '{pipeline_name}'. "
-            "Source asset is immutable; delete and recreate to change it."
+            f"Current: '{existing_source}', requested: '{new_source}'. "
+            "source_asset is immutable after creation. "
+            "Delete the pipeline and recreate it to change the source asset."
         )
 
+    existing_scd_type = existing_config.get("pipelines.scd_type")
+    new_scd_type = pipeline_config.get("scd_type")
+    if new_scd_type and existing_scd_type and str(new_scd_type) != str(existing_scd_type):
+        raise ValueError(
+            f"Cannot change scd_type for pipeline '{pipeline_name}'. "
+            f"Current: '{existing_scd_type}', requested: '{new_scd_type}'. "
+            "scd_type is immutable after creation. "
+            "Delete the pipeline and recreate it to change the SCD type."
+        )
+
+    existing_target = existing_config.get("pipelines.target_table", "")
+    existing_keys = existing_config.get("pipelines.keys", "")
     new_target = pipeline_config.get("target_asset") or (existing_source.split(".")[-1] if existing_source else "")
-    new_keys = pipeline_config.get("key_columns") or existing_config.get("pipelines.keys", "")
+    new_keys = pipeline_config.get("key_columns") or existing_keys
+
+    needs_refresh = False
+    if new_target and existing_target and new_target != existing_target:
+        logger.info(
+            f"Pipeline '{pipeline_name}': target_asset changed "
+            f"('{existing_target}' → '{new_target}') — will trigger full refresh after update."
+        )
+        needs_refresh = True
+    if new_keys and existing_keys and new_keys != existing_keys:
+        logger.info(
+            f"Pipeline '{pipeline_name}': key_columns changed "
+            f"('{existing_keys}' → '{new_keys}') — will trigger full refresh after update."
+        )
+        needs_refresh = True
+
+    if pipeline_config.get("full_refresh", False) and not needs_refresh:
+        logger.info(
+            f"Pipeline '{pipeline_name}': full_refresh=true requested by user — "
+            "will trigger full refresh after update."
+        )
+        needs_refresh = True
+
     configuration = existing_config.copy()
     configuration["pipelines.target_table"] = new_target
     configuration["pipelines.keys"] = new_keys
@@ -372,30 +571,112 @@ def _update_pipeline_and_schedule(
         or delta_share.get("ext_schema_name")
         or (existing.spec.target if existing.spec else None)
     )
+
+    _ensure_pipeline_catalog_and_schema(workspace_url, pipeline_name, pipeline_config, share_config)
+
     libraries = existing.spec.libraries if existing.spec else None
 
-    # Notifications: only apply when explicitly provided in YAML (non-empty list).
-    # When absent/empty, preserve existing Databricks notifications to avoid clearing them.
+    # ── Notifications strategy ──────────────────────────────────────────────
+    # When a schedule exists or will be created, notifications go to the
+    # schedule/job level only (on_start, on_failure, on_success).
+    # Pipeline-level notifications (on-update-failure etc.) are used only
+    # when there is NO schedule.
+    #
+    # When a schedule is about to be DELETED (continuous=True or
+    # schedule.action=remove), the existing schedule-level emails must be
+    # migrated to the pipeline before the job is removed.
+    #
+    # Priority:
+    #   notification       → replaces existing recipients entirely
+    #   notification_to_add → appends to existing recipients (merge)
+    #   notification_to_remove → subtracts from the effective list
     notifications_list = pipeline_config.get("notification", [])
-    if notifications_list:
-        from databricks.sdk.service.pipelines import Notifications
+    notification_to_add = pipeline_config.get("notification_to_add") or []
+    notification_types = pipeline_config.get("notification_type", ["start", "failure", "success"])
+    notification_to_remove = pipeline_config.get("notification_to_remove")
 
-        notifications = [
-            Notifications(
-                email_recipients=notifications_list,
-                alerts=[
-                    "on-update-failure",
-                    "on-update-fatal-failure",
-                    "on-update-success",
-                    "on-flow-failure",
-                ],
-            )
-        ]
-    else:
-        # Preserve existing notifications — treat absent/empty list as "no change"
+    cron_expr, timezone = _extract_cron_timezone(pipeline_config, pipeline_name)
+    has_schedule = bool(cron_expr)
+
+    desired_continuous = pipeline_config.get("continuous", False)
+    raw_schedule = pipeline_config.get("schedule")
+    schedule_being_removed = desired_continuous or (
+        isinstance(raw_schedule, dict) and raw_schedule.get("action") == "remove"
+    )
+    effective_notification_emails: list[str] = []
+
+    existing_continuous = getattr(existing.spec, "continuous", False) or False
+    switching_from_continuous_to_scheduled = existing_continuous and not desired_continuous and has_schedule
+    pipeline_emails_for_schedule: list[str] = []
+
+    if switching_from_continuous_to_scheduled:
+        # Migrating continuous → scheduled: collect pipeline-level emails to
+        # forward them to the new schedule, then CLEAR pipeline notifications.
+        if existing.spec and getattr(existing.spec, "notifications", None):
+            for n in existing.spec.notifications:
+                pipeline_emails_for_schedule.extend(getattr(n, "email_recipients", None) or [])
+            pipeline_emails_for_schedule = list(dict.fromkeys(pipeline_emails_for_schedule))
+        logger.info(
+            f"Pipeline '{pipeline_name}': migrating {len(pipeline_emails_for_schedule)} "
+            f"pipeline-level email(s) to schedule (continuous → scheduled): {pipeline_emails_for_schedule}"
+        )
+        notifications = []
+    elif has_schedule and not schedule_being_removed:
+        # Schedule path: no pipeline-level notifications; preserve existing
         notifications = (
             existing.spec.notifications if existing.spec and getattr(existing.spec, "notifications", None) else None
         )
+    else:
+        from databricks.sdk.service.pipelines import Notifications
+
+        existing_recipients: list[str] = []
+        if existing.spec and getattr(existing.spec, "notifications", None):
+            for n in existing.spec.notifications:
+                existing_recipients.extend(getattr(n, "email_recipients", None) or [])
+
+        if schedule_being_removed:
+            pre_delete_schedules = list_schedules(dltshr_workspace_url=workspace_url, pipeline_id=pipeline_id)
+            schedule_emails = _collect_schedule_notification_emails(pre_delete_schedules)
+            if schedule_emails:
+                logger.info(
+                    f"Pipeline '{pipeline_name}': migrating {len(schedule_emails)} schedule-level "
+                    f"email(s) to pipeline before schedule deletion: {schedule_emails}"
+                )
+                existing_recipients = list(dict.fromkeys(existing_recipients + schedule_emails))
+
+        if notifications_list:
+            effective_recipients = list(dict.fromkeys(notifications_list))
+        else:
+            effective_recipients = list(dict.fromkeys(existing_recipients))
+
+        if notification_to_add:
+            effective_recipients = list(dict.fromkeys(effective_recipients + notification_to_add))
+
+        if notification_to_remove and effective_recipients:
+            emails_to_drop: set[str] = set()
+            for emails in notification_to_remove.values():
+                emails_to_drop.update(emails or [])
+            effective_recipients = [e for e in effective_recipients if e not in emails_to_drop]
+
+        if effective_recipients:
+            notifications = [
+                Notifications(
+                    email_recipients=effective_recipients,
+                    alerts=[
+                        "on-update-failure",
+                        "on-update-fatal-failure",
+                        "on-update-success",
+                        "on-flow-failure",
+                    ],
+                )
+            ]
+        else:
+            notifications = (
+                existing.spec.notifications
+                if existing.spec and getattr(existing.spec, "notifications", None)
+                else None
+            )
+        effective_notification_emails = list(effective_recipients)
 
     # Tags: only apply when explicitly provided in YAML (non-None).
     # When absent, preserve existing Databricks tags to avoid clearing them.
@@ -403,12 +684,22 @@ def _update_pipeline_and_schedule(
     if tags_from_yaml is not None:
         effective_tags = tags_from_yaml
     else:
-        # Preserve existing tags from Databricks clusters — treat absent as "no change"
         effective_tags = None
         _spec = existing.spec
         if _spec and getattr(_spec, "clusters", None) and len(_spec.clusters) > 0:
             _ct = getattr(_spec.clusters[0], "custom_tags", None)
             effective_tags = dict(_ct) if _ct else None
+
+    desired_serverless = pipeline_config.get("serverless")
+    existing_serverless = getattr(existing.spec, "serverless", None)
+    if desired_serverless is not None and desired_serverless != existing_serverless:
+        direction = "cluster -> serverless" if desired_serverless else "serverless -> cluster"
+        logger.info(
+            f"Switching compute for {pipeline_name}: {direction} "
+            f"(serverless: {existing_serverless} -> {desired_serverless})",
+        )
+
+    desired_cluster_config = pipeline_config.get("cluster_config") if desired_serverless is False else None
 
     result = update_pipeline_target_configuration(
         dltshr_workspace_url=workspace_url,
@@ -420,15 +711,132 @@ def _update_pipeline_and_schedule(
         libraries=libraries,
         notifications=notifications,
         tags=effective_tags,
-        serverless=pipeline_config.get("serverless"),
+        serverless=desired_serverless,
+        cluster_config=desired_cluster_config,
     )
     if isinstance(result, str):
         raise RuntimeError(f"Failed to update pipeline {pipeline_name}: {result}")
 
+    if desired_continuous != existing_continuous:
+        logger.info(
+            f"Updating continuous mode for {pipeline_name}: " f"{existing_continuous} -> {desired_continuous}",
+        )
+        cont_result = update_pipeline_continuous(
+            dltshr_workspace_url=workspace_url,
+            pipeline_name=pipeline_name,
+            continuous=desired_continuous,
+        )
+        if isinstance(cont_result, str):
+            raise RuntimeError(f"Failed to update continuous mode for {pipeline_name}: {cont_result}")
+
     created_resources["pipelines"].append(f"{pipeline_name} (updated)")
 
-    cron_expr, timezone = _extract_cron_timezone(pipeline_config, pipeline_name)
-    schedules, _ = list_schedules(dltshr_workspace_url=workspace_url, pipeline_id=pipeline_id)
+    # ── Continuous mode: implicitly remove any existing schedules ─────────
+    if desired_continuous:
+        existing_schedules = list_schedules(dltshr_workspace_url=workspace_url, pipeline_id=pipeline_id)
+        if existing_schedules:
+            logger.info(
+                f"Pipeline '{pipeline_name}' is now continuous — "
+                f"removing {len(existing_schedules)} existing schedule(s)"
+            )
+            del_result = delete_schedule_for_pipeline(
+                dltshr_workspace_url=workspace_url,
+                pipeline_id=pipeline_id,
+            )
+            if isinstance(del_result, str) and "error" in del_result.lower():
+                raise RuntimeError(f"Failed to remove schedules for continuous pipeline {pipeline_name}: {del_result}")
+            created_resources.setdefault("schedules", []).append(f"{pipeline_name} (removed — continuous)")
+            logger.success(f"Removed schedules for continuous pipeline '{pipeline_name}'")
+
+        source_asset = _resolve_source_asset(pipeline_config, pipeline_name)
+        target_asset = pipeline_config.get("target_asset") or source_asset.split(".")[-1]
+
+        continuous_notif_struct = _build_pipeline_notification_structured(effective_notification_emails)
+
+        return {
+            "action": "updated",
+            "share_name": share_name,
+            "pipeline_name": pipeline_name,
+            "pipeline_id": pipeline_id,
+            "databricks_pipeline_id": pipeline_id,
+            "databricks_job_id": "",
+            "source_table": source_asset,
+            "target_table": f"{ext_catalog}.{ext_schema}.{target_asset}",
+            "scd_type": pipeline_config.get("scd_type", "2"),
+            "key_columns": pipeline_config.get("key_columns", ""),
+            "schedule_type": "CONTINUOUS",
+            "cron_expression": "",
+            "timezone": "UTC",
+            "serverless": pipeline_config.get("serverless", True),
+            "continuous": True,
+            "cluster_config": _sanitize_cluster_config(pipeline_config.get("cluster_config")),
+            "tags": effective_tags,
+            "notification_emails": continuous_notif_struct,
+            "needs_refresh": needs_refresh,
+        }
+
+    # ── Explicit schedule removal: schedule={action: remove} ────────────────
+    if isinstance(raw_schedule, dict) and raw_schedule.get("action") == "remove":
+        existing_schedules = list_schedules(dltshr_workspace_url=workspace_url, pipeline_id=pipeline_id)
+        if existing_schedules:
+            logger.info(
+                f"Pipeline '{pipeline_name}': removing {len(existing_schedules)} schedule(s) "
+                "(schedule.action=remove)"
+            )
+            del_result = delete_schedule_for_pipeline(
+                dltshr_workspace_url=workspace_url,
+                pipeline_id=pipeline_id,
+            )
+            if isinstance(del_result, str) and "error" in del_result.lower():
+                raise RuntimeError(f"Failed to remove schedules for {pipeline_name}: {del_result}")
+            created_resources.setdefault("schedules", []).append(f"{pipeline_name} (removed)")
+            logger.success(f"Removed schedules for pipeline '{pipeline_name}'")
+        else:
+            logger.info(f"Pipeline '{pipeline_name}': no schedules to remove")
+
+        source_asset = _resolve_source_asset(pipeline_config, pipeline_name)
+        target_asset = pipeline_config.get("target_asset") or source_asset.split(".")[-1]
+
+        sched_remove_notif_struct = _build_pipeline_notification_structured(effective_notification_emails)
+
+        return {
+            "action": "updated",
+            "share_name": share_name,
+            "pipeline_name": pipeline_name,
+            "pipeline_id": pipeline_id,
+            "databricks_pipeline_id": pipeline_id,
+            "databricks_job_id": "",
+            "source_table": source_asset,
+            "target_table": f"{ext_catalog}.{ext_schema}.{target_asset}",
+            "scd_type": pipeline_config.get("scd_type", "2"),
+            "key_columns": pipeline_config.get("key_columns", ""),
+            "schedule_type": "NONE",
+            "cron_expression": "",
+            "timezone": "UTC",
+            "serverless": pipeline_config.get("serverless", True),
+            "continuous": False,
+            "cluster_config": _sanitize_cluster_config(pipeline_config.get("cluster_config")),
+            "tags": effective_tags,
+            "notification_emails": sched_remove_notif_struct,
+            "needs_refresh": needs_refresh,
+        }
+
+    # ── Schedule management ──────────────────────────────────────────────────
+    schedules = list_schedules(dltshr_workspace_url=workspace_url, pipeline_id=pipeline_id)
+    schedule_job_id = None
+
+    # Build effective email list for the schedule, seeded from pipeline
+    # emails when migrating continuous → scheduled.
+    if notifications_list:
+        _sched_base = list(dict.fromkeys(notifications_list))
+    elif pipeline_emails_for_schedule:
+        _sched_base = list(dict.fromkeys(pipeline_emails_for_schedule))
+    else:
+        _sched_base = []
+    if notification_to_add:
+        _sched_base = list(dict.fromkeys(_sched_base + notification_to_add))
+    _sched_create_emails = _sched_base
+
     if cron_expr:
         if not schedules:
             job_name = f"{pipeline_name}_schedule"
@@ -439,7 +847,7 @@ def _update_pipeline_and_schedule(
                 cron_expression=cron_expr,
                 time_zone=timezone,
                 paused=False,
-                email_notifications=pipeline_config.get("notification", []),
+                email_notifications=_sched_create_emails,
                 tags=pipeline_config.get("tags", {}),
                 description=pipeline_config.get("description"),
             )
@@ -449,55 +857,146 @@ def _update_pipeline_and_schedule(
                     job_name,
                     pipeline_name,
                 )
-                schedules, _ = list_schedules(
+                schedules = list_schedules(
                     dltshr_workspace_url=workspace_url,
                     pipeline_id=pipeline_id,
                 )
                 if schedules:
-                    update_schedule_for_pipeline(
+                    schedule_job_id = schedules[0]["job_id"]
+                    cron_result = update_schedule_for_pipeline(
                         dltshr_workspace_url=workspace_url,
-                        job_id=schedules[0]["job_id"],
+                        job_id=schedule_job_id,
                         cron_expression=cron_expr,
                     )
-                    update_timezone_for_schedule(
+                    if isinstance(cron_result, str) and "error" in cron_result.lower():
+                        raise RuntimeError(f"Failed to update schedule cron for {pipeline_name}: {cron_result}")
+                    tz_result = update_timezone_for_schedule(
                         dltshr_workspace_url=workspace_url,
-                        job_id=schedules[0]["job_id"],
+                        job_id=schedule_job_id,
                         time_zone=timezone,
                     )
+                    if isinstance(tz_result, str) and "error" in tz_result.lower():
+                        raise RuntimeError(f"Failed to update schedule timezone for {pipeline_name}: {tz_result}")
+            elif isinstance(create_result, str) and "error" in create_result.lower():
+                raise RuntimeError(f"Failed to create schedule for {pipeline_name}: {create_result}")
+            else:
+                # Newly created schedule — retrieve its job_id for notification updates
+                schedules = list_schedules(
+                    dltshr_workspace_url=workspace_url,
+                    pipeline_id=pipeline_id,
+                )
+                if schedules:
+                    schedule_job_id = schedules[0]["job_id"]
             created_resources.setdefault("schedules", []).append(f"{pipeline_name} (schedule created)")
         else:
-            job_id = schedules[0]["job_id"]
-            update_schedule_for_pipeline(
+            schedule_job_id = schedules[0]["job_id"]
+            cron_result = update_schedule_for_pipeline(
                 dltshr_workspace_url=workspace_url,
-                job_id=job_id,
+                job_id=schedule_job_id,
                 cron_expression=cron_expr,
             )
-            update_timezone_for_schedule(
+            if isinstance(cron_result, str) and "error" in cron_result.lower():
+                raise RuntimeError(f"Failed to update schedule cron for {pipeline_name}: {cron_result}")
+            tz_result = update_timezone_for_schedule(
                 dltshr_workspace_url=workspace_url,
-                job_id=job_id,
+                job_id=schedule_job_id,
                 time_zone=timezone,
             )
+            if isinstance(tz_result, str) and "error" in tz_result.lower():
+                raise RuntimeError(f"Failed to update schedule timezone for {pipeline_name}: {tz_result}")
             created_resources.setdefault("schedules", []).append(f"{pipeline_name} (schedule updated)")
+
+    # ── Schedule-level notifications (add / remove) ──────────────────────────
+    schedule_notif_emails = list(_sched_create_emails)
+    if schedule_job_id:
+        if schedule_notif_emails and notification_types:
+            add_result = add_schedule_notifications(
+                dltshr_workspace_url=workspace_url,
+                job_id=str(schedule_job_id),
+                email_notifications=schedule_notif_emails,
+                email_notification_type=notification_types,
+            )
+            if isinstance(add_result, str):
+                logger.warning(f"Failed to add schedule notifications for {pipeline_name}: {add_result}")
+            else:
+                logger.info(f"Updated schedule notifications for {pipeline_name}: {notification_types}")
+
+        if notification_to_remove:
+            for notif_key, emails in notification_to_remove.items():
+                if not emails:
+                    continue
+                notif_type = notif_key.replace("on_", "")
+                rm_result = remove_schedule_notifications(
+                    dltshr_workspace_url=workspace_url,
+                    job_id=str(schedule_job_id),
+                    email_notifications=emails,
+                    email_notification_type=[notif_type],
+                )
+                if isinstance(rm_result, str):
+                    logger.warning(f"Failed to remove {notif_key} notifications for {pipeline_name}: {rm_result}")
+                else:
+                    logger.info(f"Removed {notif_key} notifications from {pipeline_name}: {emails}")
+
+    # ── Build accurate notification struct for the DB entry ─────────────────
+    # Priority: if a schedule exists (job_id obtained), re-read its actual
+    # notification state from Databricks (ground truth after add/remove).
+    # Otherwise fall back to pipeline-level effective_notification_emails
+    # which already incorporates notification_to_add / notification_to_remove.
+    if schedule_job_id:
+        post_schedules = list_schedules(dltshr_workspace_url=workspace_url, pipeline_id=pipeline_id)
+        if post_schedules:
+            actual_notif_struct = _collect_schedule_notification_structured(post_schedules)
+        else:
+            actual_notif_struct = _build_pipeline_notification_structured(effective_notification_emails)
+    elif schedules:
+        actual_notif_struct = _collect_schedule_notification_structured(schedules)
+    else:
+        actual_notif_struct = _build_pipeline_notification_structured(effective_notification_emails)
 
     source_asset = _resolve_source_asset(pipeline_config, pipeline_name)
     target_asset = pipeline_config.get("target_asset") or source_asset.split(".")[-1]
-    db_entry = {
+
+    if cron_expr:
+        effective_schedule_type = "CRON"
+        effective_cron = cron_expr
+        effective_tz = timezone
+    elif desired_continuous:
+        effective_schedule_type = "CONTINUOUS"
+        effective_cron = ""
+        effective_tz = "UTC"
+    elif schedules:
+        effective_schedule_type = "CRON"
+        _existing_cs = schedules[0].get("cron_schedule") or {}
+        effective_cron = _existing_cs.get("cron_expression", "")
+        effective_tz = _existing_cs.get("timezone", "UTC")
+    else:
+        effective_schedule_type = "NONE"
+        effective_cron = ""
+        effective_tz = "UTC"
+
+    db_entry: Dict[str, Any] = {
         "action": "updated",
         "share_name": share_name,
         "pipeline_name": pipeline_name,
         "databricks_pipeline_id": pipeline_id,
-        "asset_name": target_asset,
         "source_table": source_asset,
-        "target_table": target_asset,
+        "target_table": f"{ext_catalog}.{ext_schema}.{target_asset}",
         "scd_type": pipeline_config.get("scd_type", "2"),
         "key_columns": pipeline_config.get("key_columns", ""),
-        "schedule_type": "CRON" if cron_expr else "CONTINUOUS",
-        "cron_expression": cron_expr,
-        "timezone": timezone,
-        "serverless": pipeline_config.get("serverless", False),
-        "tags": pipeline_config.get("tags"),
-        "notification_emails": pipeline_config.get("notification", []),
+        "schedule_type": effective_schedule_type,
+        "cron_expression": effective_cron,
+        "timezone": effective_tz,
+        "serverless": pipeline_config.get("serverless", True),
+        "continuous": pipeline_config.get("continuous", False),
+        "cluster_config": _sanitize_cluster_config(pipeline_config.get("cluster_config")),
+        "tags": effective_tags,
+        "notification_emails": actual_notif_struct,
+        "needs_refresh": needs_refresh,
     }
+    if schedule_job_id:
+        db_entry["databricks_job_id"] = str(schedule_job_id)
+    elif schedules:
+        db_entry["databricks_job_id"] = str(schedules[0].get("job_id", ""))
 
     return db_entry
 
@@ -508,11 +1007,16 @@ async def ensure_pipelines(
     rollback_list: List[Tuple[str, ...]],
     db_entries: List[Dict[str, Any]],
     created_resources: Optional[Dict[str, List]] = None,
+    pipeline_repo: Optional[PipelineRepository] = None,
 ) -> None:
-    """
-    Ensure all pipelines exist with desired config and schedules (strategy-agnostic).
+    """Ensure all pipelines exist with desired config and schedules (strategy-agnostic).
+
     Databricks operations only — no DB writes. Populates mutable rollback_list and db_entries.
     On failure, raises without rollback — the orchestrator handles all rollback.
+
+    Cross-share guard: If a pipeline already exists in Databricks AND is
+    associated with another share in the DB, new creation is blocked.  The
+    user must reference the existing pipeline via ``reuse: true`` instead.
 
     Raises:
         Exception: On first pipeline create/update failure (orchestrator handles rollback).
@@ -541,7 +1045,77 @@ async def ensure_pipelines(
                 pipeline_name=pipeline_name,
             )
 
+            # ── Cross-share reuse guard ──────────────────────────────────
+            # Applies to BOTH reuse=true AND reuse=false when the pipeline
+            # exists in Databricks and is already tracked by another share.
+            if existing is not None and pipeline_repo is not None:
+                is_reuse = pipeline_config.get("reuse", False)
+                try:
+                    db_records = await pipeline_repo.list_by_databricks_pipeline_id(
+                        existing.pipeline_id,
+                        include_deleted=False,
+                    )
+                    this_share_pipelines = await pipeline_repo.list_by_share_name(share_name)
+                    this_share_pids = {r.get("databricks_pipeline_id") for r in this_share_pipelines}
+
+                    belongs_to_other_share = db_records and existing.pipeline_id not in this_share_pids
+
+                    if belongs_to_other_share and not is_reuse:
+                        raise ValueError(
+                            f"Pipeline '{pipeline_name}' already exists in Databricks "
+                            f"(pipeline_id={existing.pipeline_id}) and is associated with "
+                            f"{len(db_records)} other share record(s). "
+                            f"Creating a duplicate pipeline is not allowed.\n\n"
+                            f"To attach this existing pipeline to share '{share_name}', "
+                            f"use 'reuse: true' in the pipeline config:\n\n"
+                            f"  pipelines:\n"
+                            f"    - name_prefix: {pipeline_name}\n"
+                            f"      reuse: true\n"
+                            f"      source_asset: <source_asset_3tier>\n"
+                            f"      target_asset: <target_table_name>\n\n"
+                            f"Then in a subsequent UPDATE YAML, you can modify schedule, "
+                            f"notifications, compute type, etc."
+                        )
+
+                    if belongs_to_other_share and is_reuse:
+                        _reuse_forbidden_keys = {
+                            "schedule",
+                            "notification",
+                            "notification_to_add",
+                            "notification_to_remove",
+                            "notification_type",
+                            "tags",
+                            "cluster_config",
+                            "serverless",
+                            "continuous",
+                            "full_refresh",
+                        }
+                        overrides_found = [
+                            k for k in _reuse_forbidden_keys if k in pipeline_config and pipeline_config[k] is not None
+                        ]
+                        if overrides_found:
+                            raise ValueError(
+                                f"Pipeline '{pipeline_name}' with 'reuse: true' must not "
+                                f"include modifying fields. The following fields are not "
+                                f"allowed in a reuse config: {', '.join(sorted(overrides_found))}.\n\n"
+                                f"'reuse: true' attaches the existing pipeline as-is. "
+                                f"To modify schedule, notifications, compute type, etc., "
+                                f"submit a separate UPDATE YAML after the reuse is provisioned."
+                            )
+                except ValueError:
+                    raise
+                except Exception as guard_err:
+                    logger.debug(
+                        f"Cross-share reuse guard check failed for '{pipeline_name}': {guard_err}. "
+                        "Proceeding with update."
+                    )
+
             if existing is None:
+                if pipeline_config.get("reuse", False):
+                    raise ValueError(
+                        f"Pipeline '{pipeline_name}' has 'reuse: true' but does not exist in Databricks. "
+                        f"Remove 'reuse: true' and provide full pipeline configuration to create it."
+                    )
                 pipeline_id, db_entry = _create_pipeline_and_schedule(
                     workspace_url=workspace_url,
                     share_name=share_name,
@@ -554,6 +1128,77 @@ async def ensure_pipelines(
                     rollback_list.append(("created", workspace_url, pipeline_id, pipeline_name))
                 if db_entry:
                     db_entries.append(db_entry)
+            elif pipeline_config.get("reuse", False):
+                # ── Reuse path: attach existing pipeline to this share (DB only) ──
+                pipeline_id = existing.pipeline_id
+                spec = existing.spec
+                existing_config = dict(spec.configuration) if spec and spec.configuration else {}
+                source_asset = pipeline_config.get("source_asset") or existing_config.get("pipelines.source_table", "")
+                target_asset = pipeline_config.get("target_asset") or ""
+                ext_catalog = spec.catalog if spec else ""
+                ext_schema = spec.target if spec else ""
+                if target_asset and ext_catalog and ext_schema:
+                    full_target = f"{ext_catalog}.{ext_schema}.{target_asset}"
+                else:
+                    full_target = ""
+
+                existing_serverless = getattr(spec, "serverless", True) if spec else True
+                existing_continuous = getattr(spec, "continuous", False) if spec else False
+
+                schedules = list_schedules(
+                    dltshr_workspace_url=workspace_url,
+                    pipeline_id=pipeline_id,
+                )
+                sched_job_id = schedules[0]["job_id"] if schedules else ""
+                cron_expr = ""
+                tz = "UTC"
+                if schedules and schedules[0].get("cron_schedule"):
+                    cs = schedules[0]["cron_schedule"]
+                    cron_expr = cs.get("cron_expression", "")
+                    tz = cs.get("timezone", "UTC")
+
+                if schedules:
+                    reuse_notif_struct = _collect_schedule_notification_structured(schedules)
+                else:
+                    _pipeline_emails: List[str] = []
+                    if spec and getattr(spec, "notifications", None):
+                        for _n in spec.notifications:
+                            _pipeline_emails.extend(getattr(_n, "email_recipients", None) or [])
+                    _pipeline_emails = list(dict.fromkeys(_pipeline_emails))
+                    reuse_notif_struct = _build_pipeline_notification_structured(_pipeline_emails)
+
+                existing_tags: Optional[Dict[str, str]] = None
+                if spec and getattr(spec, "clusters", None) and len(spec.clusters) > 0:
+                    ct = getattr(spec.clusters[0], "custom_tags", None)
+                    existing_tags = dict(ct) if ct else None
+
+                reuse_pipeline_id = uuid4()
+                db_entry: Dict[str, Any] = {
+                    "action": "created",
+                    "pipeline_id": reuse_pipeline_id,
+                    "share_name": share_name,
+                    "pipeline_name": pipeline_name,
+                    "databricks_pipeline_id": pipeline_id,
+                    "databricks_job_id": str(sched_job_id) if sched_job_id else "",
+                    "source_table": source_asset,
+                    "target_table": full_target,
+                    "scd_type": pipeline_config.get("scd_type", "2"),
+                    "key_columns": pipeline_config.get("key_columns", ""),
+                    "schedule_type": "CONTINUOUS" if existing_continuous else ("CRON" if cron_expr else "NONE"),
+                    "cron_expression": cron_expr,
+                    "timezone": tz,
+                    "serverless": existing_serverless,
+                    "continuous": existing_continuous,
+                    "cluster_config": None,
+                    "tags": existing_tags,
+                    "notification_emails": reuse_notif_struct,
+                }
+                db_entries.append(db_entry)
+                logger.success(
+                    f"Pipeline '{pipeline_name}': reused existing Databricks pipeline "
+                    f"(pipeline_id={pipeline_id}) for share '{share_name}'. "
+                    "No Databricks changes made — DB record created for cross-share linkage."
+                )
             else:
                 pipeline_id = existing.pipeline_id
                 # Capture previous state for rollback if a later step fails
@@ -570,7 +1215,7 @@ async def ensure_pipelines(
                     ct = getattr(spec.clusters[0], "custom_tags", None)
                     prev_tags = dict(ct) if ct else None
                 prev_serverless = getattr(spec, "serverless", None) if spec else None
-                schedules, _ = list_schedules(
+                schedules = list_schedules(
                     dltshr_workspace_url=workspace_url,
                     pipeline_id=pipeline_id,
                 )
@@ -619,38 +1264,52 @@ async def delete_pipelines_for_removed_assets(
     ext_catalog_name: Optional[str] = None,
     ext_schema_name: Optional[str] = None,
     share_repo: Optional[Any] = None,
+    target_assets: Optional[List[str]] = None,
 ) -> List[str]:
     """Delete DLT pipelines (and their schedules) for assets removed from a share.
 
-    Strategy: DB-first, Databricks API fallback.
-    1. Query the DB pipeline table via pipeline_repo to find pipeline records for this
-       share + source_table combination — uses the stored databricks_pipeline_id directly.
-    2. For any removed assets not found in the DB, fall back to scanning Databricks pipelines
-       filtered by source_table AND (if available) ext_catalog_name + ext_schema_name.
+    Two separate removal channels:
 
-    The DB-first approach is preferred: it is fast (indexed query), reliable (no N+1 Databricks
-    API calls), and scoped to this share via share_id FK. The Databricks fallback handles cases
-    where the pipeline was created outside a share pack (no DB record).
+    * **removed_assets** — treated as **source** asset names. Matched
+      against ``source_table`` in DB pipeline records.  If a source name
+      maps to more than one pipeline (1:many), a ``ValueError`` is raised
+      asking the user to use ``target_assets_to_remove`` instead.
+
+    * **target_assets** — treated as **target** asset names (3-tier:
+      ``ext_catalog.ext_schema.target_table``).  Matched **only** against
+      ``target_table`` in DB records.  Always unambiguous: one pipeline
+      per target.
+
+    Keeping the two channels separate eliminates the risk of a target name
+    being mistaken for a source name of a different pipeline.
+
+    Databricks API fallback (Phase 2) is used only for ``removed_assets``
+    entries not found in the DB.
 
     Args:
-        workspace_url: Databricks workspace URL
-        share_name: Share name — used to scope the DB lookup to this share only
-        removed_assets: Full source asset names being removed (e.g. catalog.schema.table)
-        pipeline_repo: PipelineRepository instance for DB-first lookup (optional)
-        ext_catalog_name: Share's target catalog — used only for Databricks API fallback scope
-        ext_schema_name: Share's target schema — used only for Databricks API fallback scope
+        workspace_url: Databricks workspace URL.
+        share_name: Share name (scopes DB lookup).
+        removed_assets: Source asset names to remove.
+        pipeline_repo: PipelineRepository for DB-first lookup.
+        ext_catalog_name: Share's target catalog (Databricks fallback).
+        ext_schema_name: Share's target schema (Databricks fallback).
+        share_repo: Optional ShareRepository for cross-share protection.
+        target_assets: Target asset names to remove (precise, no ambiguity).
 
     Returns:
         List of pipeline names that were deleted.
+
+    Raises:
+        ValueError: When a source name matches multiple pipelines.
     """
-    if not removed_assets:
+    if not removed_assets and not target_assets:
         return []
 
-    {a.strip().lower() for a in removed_assets if a}
     deleted: List[str] = []
-    assets_not_in_db: List[str] = list(removed_assets)  # start with all; remove as DB matches found
+    already_deleted_db_ids: set = set()
+    assets_not_in_db: List[str] = list(removed_assets) if removed_assets else []
 
-    # ── Phase 1: DB-first lookup ────────────────────────────────────────────────
+    db_pipelines: List[Dict[str, Any]] = []
     if pipeline_repo is not None:
         try:
             db_pipelines = await pipeline_repo.list_by_share_name(share_name)
@@ -658,25 +1317,86 @@ async def delete_pipelines_for_removed_assets(
             logger.warning(f"DB lookup for pipelines failed, will use Databricks fallback: {db_err}")
             db_pipelines = []
 
+    # ── Phase 0: target_assets — strict target_table match ──────────────────
+    for tgt_asset in target_assets or []:
+        tgt_lower = tgt_asset.strip().lower()
+        matches = [p for p in db_pipelines if (p.get("target_table") or "").strip().lower() == tgt_lower]
+        if not matches:
+            logger.warning(
+                f"target_assets_to_remove: no DB pipeline record with "
+                f"target_table='{tgt_asset}' in share '{share_name}' — skipping"
+            )
+            continue
+        for row in matches:
+            db_id = row.get("pipeline_id")
+            if db_id in already_deleted_db_ids:
+                continue
+            dbrx_pipeline_id = row.get("databricks_pipeline_id")
+            pipeline_name = row.get("pipeline_name") or dbrx_pipeline_id
+            if not dbrx_pipeline_id:
+                logger.warning(f"DB record for pipeline '{pipeline_name}' has no " "databricks_pipeline_id — skipping")
+                continue
+            logger.info(f"Found pipeline '{pipeline_name}' via target_table match " f"for target asset '{tgt_asset}'")
+            await _delete_single_pipeline(
+                workspace_url,
+                dbrx_pipeline_id,
+                pipeline_name,
+                tgt_asset,
+                deleted,
+                pipeline_repo=pipeline_repo,
+                current_pipeline_db_id=db_id,
+                share_repo=share_repo,
+                current_share_name=share_name,
+            )
+            already_deleted_db_ids.add(db_id)
+
+    # ── Phase 1: removed_assets — source_table match (DB-first) ─────────────
+    if pipeline_repo is not None and removed_assets:
         assets_not_in_db = []
         for asset in removed_assets:
             asset_lower = asset.strip().lower()
-            matches = [p for p in db_pipelines if (p.get("source_table") or "").strip().lower() == asset_lower]
-            if not matches:
-                logger.debug(f"No DB record for removed asset '{asset}' in share '{share_name}' — will try Databricks")
+
+            source_matches = [p for p in db_pipelines if (p.get("source_table") or "").strip().lower() == asset_lower]
+
+            if not source_matches:
+                logger.debug(
+                    f"No DB record for source asset '{asset}' in share " f"'{share_name}' — will try Databricks"
+                )
                 assets_not_in_db.append(asset)
                 continue
 
-            for row in matches:
+            # Ambiguity guard: >1 pipeline for same source → refuse
+            if len(source_matches) > 1:
+                target_details = [
+                    f"  - pipeline '{r.get('pipeline_name', '?')}' → " f"target_table '{r.get('target_table', '?')}'"
+                    for r in source_matches
+                ]
+                raise ValueError(
+                    f"Cannot remove source asset '{asset}' from share "
+                    f"'{share_name}': {len(source_matches)} pipelines use "
+                    f"this source with different targets.\n\n" + "\n".join(target_details) + "\n\n"
+                    "To remove a specific pipeline, use "
+                    "'target_assets_to_remove' with the 3-tier target name.\n\n"
+                    "Example:\n"
+                    "  target_assets_to_remove:\n"
+                    + "".join(f"    - {r.get('target_table', 'ext_cat.ext_sch.target')}\n" for r in source_matches)
+                )
+
+            logger.debug(f"Matched removed asset '{asset}' by source_table (1 pipeline)")
+
+            for row in source_matches:
+                db_id = row.get("pipeline_id")
+                if db_id in already_deleted_db_ids:
+                    continue
                 dbrx_pipeline_id = row.get("databricks_pipeline_id")
                 pipeline_name = row.get("pipeline_name") or dbrx_pipeline_id
                 if not dbrx_pipeline_id:
                     logger.warning(
-                        f"DB record for pipeline '{pipeline_name}' has no databricks_pipeline_id — skipping"
+                        f"DB record for pipeline '{pipeline_name}' has no " "databricks_pipeline_id — skipping"
                     )
                     continue
 
-                logger.info(f"Found pipeline '{pipeline_name}' via DB for removed asset '{asset}'")
+                logger.info(f"Found pipeline '{pipeline_name}' via DB for " f"removed source asset '{asset}'")
                 await _delete_single_pipeline(
                     workspace_url,
                     dbrx_pipeline_id,
@@ -684,23 +1404,26 @@ async def delete_pipelines_for_removed_assets(
                     asset,
                     deleted,
                     pipeline_repo=pipeline_repo,
-                    current_pipeline_db_id=row.get("pipeline_id"),
+                    current_pipeline_db_id=db_id,
                     share_repo=share_repo,
                     current_share_name=share_name,
                 )
+                already_deleted_db_ids.add(db_id)
 
-    # ── Phase 2: Databricks API fallback (for assets not found in DB) ───────────
+    # ── Phase 2: Databricks API fallback (source assets not found in DB) ─────
     if assets_not_in_db:
         if not ext_catalog_name or not ext_schema_name:
             logger.warning(
-                f"Cannot find pipelines for {len(assets_not_in_db)} removed asset(s) via Databricks API: "
-                "delta_share.ext_catalog_name and ext_schema_name are required to safely scope the search "
-                "to this share only. Add them to the share's delta_share config."
+                f"Cannot find pipelines for {len(assets_not_in_db)} removed "
+                "asset(s) via Databricks API: delta_share.ext_catalog_name and "
+                "ext_schema_name are required to safely scope the search "
+                "to this share only."
             )
         else:
             logger.info(
-                f"Databricks fallback: searching for pipelines for {len(assets_not_in_db)} asset(s) "
-                f"not found in DB: {assets_not_in_db}"
+                f"Databricks fallback: searching for pipelines for "
+                f"{len(assets_not_in_db)} asset(s) not found in DB: "
+                f"{assets_not_in_db}"
             )
             matched = find_pipelines_by_source_and_target(
                 dltshr_workspace_url=workspace_url,
@@ -708,24 +1431,48 @@ async def delete_pipelines_for_removed_assets(
                 ext_catalog_name=ext_catalog_name,
                 ext_schema_name=ext_schema_name,
             )
+            # Group Databricks matches by source for ambiguity detection
+            _dbrx_src_groups: Dict[str, List] = {}
             for pipeline in matched:
-                dbrx_pipeline_id = pipeline.pipeline_id
-                pipeline_name = pipeline.name or dbrx_pipeline_id
-                source_table = (
-                    (pipeline.spec.configuration or {}).get("pipelines.source_table", "unknown")
-                    if pipeline.spec
-                    else "unknown"
+                src = (
+                    ((pipeline.spec.configuration or {}).get("pipelines.source_table", "") if pipeline.spec else "")
+                    .strip()
+                    .lower()
                 )
-                await _delete_single_pipeline(
-                    workspace_url,
-                    dbrx_pipeline_id,
-                    pipeline_name,
-                    source_table,
-                    deleted,
-                    pipeline_repo=pipeline_repo,
-                    share_repo=share_repo,
-                    current_share_name=share_name,
-                )
+                _dbrx_src_groups.setdefault(src, []).append(pipeline)
+
+            for src_key, pipelines_group in _dbrx_src_groups.items():
+                if len(pipelines_group) > 1:
+                    target_details = []
+                    for p in pipelines_group:
+                        _cat = (p.spec.catalog or "") if p.spec else ""
+                        _sch = (p.spec.target or "") if p.spec else ""
+                        target_details.append(f"  - pipeline '{p.name}' → target '{_cat}.{_sch}.*'")
+                    raise ValueError(
+                        f"Cannot remove source asset '{src_key}' from share "
+                        f"'{share_name}': {len(pipelines_group)} pipelines in "
+                        f"Databricks use this source with different targets.\n\n" + "\n".join(target_details) + "\n\n"
+                        "To remove a specific pipeline, use "
+                        "'target_assets_to_remove' with the 3-tier target name."
+                    )
+                for pipeline in pipelines_group:
+                    dbrx_pipeline_id = pipeline.pipeline_id
+                    pipeline_name = pipeline.name or dbrx_pipeline_id
+                    source_table = (
+                        (pipeline.spec.configuration or {}).get("pipelines.source_table", "unknown")
+                        if pipeline.spec
+                        else "unknown"
+                    )
+                    await _delete_single_pipeline(
+                        workspace_url,
+                        dbrx_pipeline_id,
+                        pipeline_name,
+                        source_table,
+                        deleted,
+                        pipeline_repo=pipeline_repo,
+                        share_repo=share_repo,
+                        current_share_name=share_name,
+                    )
 
     return deleted
 
@@ -936,6 +1683,11 @@ async def check_and_sync_pipelines_for_added_assets(
                         f"found existing Databricks pipeline '{p_name}'. "
                         "Adding minimal DB record for tracking."
                     )
+                    _spec = pipeline.spec
+                    _cat = (_spec.catalog or "") if _spec else ""
+                    _sch = (_spec.target or "") if _spec else ""
+                    _tgt_name = (_spec.configuration or {}).get("pipelines.target_table", "") if _spec else ""
+                    _full_target = f"{_cat}.{_sch}.{_tgt_name}" if (_cat and _sch and _tgt_name) else ""
                     pipeline_db_entries.append(
                         {
                             "action": "updated",
@@ -944,14 +1696,13 @@ async def check_and_sync_pipelines_for_added_assets(
                             "databricks_pipeline_id": pipeline.pipeline_id,
                             "share_name": share_name,
                             "source_table": src_tbl,
-                            "asset_name": src_tbl.split(".")[-1] if "." in src_tbl else src_tbl,
-                            "target_table": (pipeline.spec.target or "") if pipeline.spec else "",
+                            "target_table": _full_target,
                             "scd_type": "2",
                             "key_columns": "",
                             "schedule_type": "CRON",
                             "cron_expression": "",
                             "timezone": "UTC",
-                            "serverless": bool(pipeline.spec.serverless) if pipeline.spec else False,
+                            "serverless": bool(_spec.serverless) if _spec else False,
                             "tags": {},
                             "notification_emails": [],
                         }
@@ -1031,10 +1782,46 @@ async def refresh_and_attach_pipeline_targets(
         share_config_lookup[sc["name"]] = sc
 
     # ── 2. Classify entries ─────────────────────────────────────────────────
+    # Only refresh newly created pipelines whose target table does NOT yet
+    # exist in Databricks.  If the target table already exists (e.g. pipeline
+    # existed before or was re-created), skip refresh and attach directly.
     to_refresh: List[Dict[str, Any]] = []
     skip_refresh: List[Dict[str, Any]] = []
+
+    def _target_table_exists_in_databricks(full_table_name: str) -> bool:
+        """Check whether a fully-qualified table already exists in Databricks."""
+        if not full_table_name or full_table_name.count(".") < 2:
+            return False
+        try:
+            from datetime import datetime
+            from datetime import timezone
+
+            from databricks.sdk import WorkspaceClient
+            from dbrx_api.dbrx_auth.token_gen import get_auth_token
+
+            token = get_auth_token(datetime.now(timezone.utc))[0]
+            wc = WorkspaceClient(host=workspace_url, token=token)
+            wc.tables.get(full_name=full_table_name)
+            return True
+        except Exception:
+            return False
+
     for entry in pipeline_db_entries:
         if entry.get("action") == "created":
+            target = entry.get("target_table", "")
+            if target and _target_table_exists_in_databricks(target):
+                logger.info(
+                    f"Pipeline '{entry['pipeline_name']}': target table '{target}' "
+                    "already exists in Databricks — skipping refresh, attaching directly."
+                )
+                skip_refresh.append(entry)
+            else:
+                to_refresh.append(entry)
+        elif entry.get("needs_refresh"):
+            logger.info(
+                f"Pipeline '{entry['pipeline_name']}': key_columns or target_asset changed "
+                "— scheduling full refresh after update."
+            )
             to_refresh.append(entry)
         else:
             skip_refresh.append(entry)
@@ -1107,23 +1894,17 @@ async def refresh_and_attach_pipeline_targets(
         share_name = entry.get("share_name", "")
         if not share_name:
             continue
-        sc = share_config_lookup.get(share_name, {})
-        delta_share = sc.get("delta_share") or {}
 
-        ext_cat = entry.get("ext_catalog_name") or delta_share.get("ext_catalog_name", "")
-        ext_sch = entry.get("ext_schema_name") or delta_share.get("ext_schema_name", "")
         target_table = entry.get("target_table", "")
-
-        if not ext_cat or not ext_sch or not target_table:
+        if not target_table:
             logger.warning(
                 f"Skipping target attachment for pipeline '{entry.get('pipeline_name')}' "
-                f"in share '{share_name}': missing ext_catalog/ext_schema/target_table "
-                f"(cat={ext_cat}, sch={ext_sch}, tbl={target_table})"
+                f"in share '{share_name}': missing target_table"
             )
             continue
 
-        full_target = f"{ext_cat}.{ext_sch}.{target_table}"
-        targets_per_share.setdefault(share_name, []).append(full_target)
+        # target_table is already a fully-qualified 3-tier name (catalog.schema.table)
+        targets_per_share.setdefault(share_name, []).append(target_table)
 
     # ── 6. Attach targets to each share ─────────────────────────────────────
     for share_name, target_tables in targets_per_share.items():

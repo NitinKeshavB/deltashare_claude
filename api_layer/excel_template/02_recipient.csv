@@ -1,4 +1,8 @@
 name,type,recipient,recipient_databricks_org,recipient_ips,token_expiry,token_expiry_unit,token_rotation,comment
-external_partner_recipient,D2O,partner@external-company.com,,203.0.113.0/24|198.51.100.50,90,days,false,External partner for Q1 sales analytics
-internal_analytics_team,D2D,analytics-team@jll.com,aws:us-west-2:a1b2c3d4-e5f6-7890-abcd-ef1234567890,,,,false,Internal analytics team workspace
-compliance_auditor,D2O,auditor@compliance-firm.com,,192.0.2.0/24,30,days,true,External compliance auditor with token rotation
+internal_analytics_d2d,D2D,analytics-team@jll.com,aws:us-west-2:a1b2c3d4-e5f6-7890-abcd-ef1234567890,,,,false,Internal analytics team workspace - D2D sharing
+partner_d2o_30day_rotate,D2O,partner@external-company.com,,203.0.113.0/24|198.51.100.50,30,days,true,External partner - 30 day token with rotation
+vendor_d2o_90day_no_rotate,D2O,vendor@partner-corp.com,,192.168.1.0/24|10.0.0.50|24.239.148.111,90,days,false,Vendor partner - 90 day token no rotation
+client_d2o_never_expire_rotate,D2O,client@acme-corp.com,,172.16.0.0/16,0,,true,Client with never-expiring token rotation flag
+auditor_d2o_default,D2O,auditor@compliance-firm.com,,192.0.2.0/24|198.51.100.0/24,,,false,Compliance auditor - Databricks default token
+contractor_d2o_12hour,D2O,contractor@temp-agency.com,,10.20.30.0/24,12,hours,false,Short-lived contractor access - 12 hours
+analyst_d2o_60day,D2O,analyst@research-firm.com,,,60,days,false,Research analyst - 60 day token no IPs

@@ -15,7 +15,7 @@ from loguru import logger
 
 # Placeholder values used when strategy is DELETE (name-only config)
 _DELETE_PLACEHOLDER_EMAIL = "delete-placeholder@internal.local"
-_DELETE_PLACEHOLDER_ASSET = "_placeholder"
+_DELETE_PLACEHOLDER_ASSET = "_placeholder._placeholder"
 _DELETE_PLACEHOLDER_CATALOG = "_placeholder"
 _DELETE_PLACEHOLDER_SCHEMA = "_placeholder"
 

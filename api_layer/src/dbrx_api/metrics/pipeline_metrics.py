@@ -436,10 +436,9 @@ def get_job_run_metrics(
 
         # Find all jobs associated with this pipeline using list_schedules
         try:
-            pipeline_jobs, _ = list_schedules(
+            pipeline_jobs = list_schedules(
                 dltshr_workspace_url=dltshr_workspace_url,
                 pipeline_id=pipeline_id,
-                max_results=None,  # Get all jobs for this pipeline
             )
         except Exception:
             return f"Failed to fetch jobs for pipeline - {pipeline_id}"

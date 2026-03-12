@@ -320,6 +320,10 @@ class CreatePipelineRequest(BaseModel):
     )
     tags: Dict[str, str] = Field(default_factory=dict, description="Pipeline tags")
     serverless: bool = Field(default=True, description="Use serverless compute (default: True)")
+    continuous: bool = Field(
+        default=False,
+        description="Run pipeline in continuous mode (serverless only). Cannot be True when serverless=False.",
+    )
     cluster_config: Optional[ClusterConfigurationModel] = Field(
         default=None,
         description="Default values below for serverless=False. Defaults applied if omitted.",
@@ -348,10 +352,14 @@ class CreatePipelineRequest(BaseModel):
     )
 
     @model_validator(mode="after")
-    def apply_cluster_defaults(self) -> "CreatePipelineRequest":
-        """Auto-populate cluster_config with defaults when serverless=False."""
+    def apply_cluster_defaults_and_validate_continuous(self) -> "CreatePipelineRequest":
+        """Auto-populate cluster_config defaults and validate continuous mode."""
         if not self.serverless and self.cluster_config is None:
             self.cluster_config = ClusterConfigurationModel()
+        if self.continuous and not self.serverless:
+            raise ValueError(
+                "continuous=True requires serverless=True. " "Cluster pipelines do not support continuous mode."
+            )
         return self
 
     @field_validator("target_catalog_name", "target_schema_name")

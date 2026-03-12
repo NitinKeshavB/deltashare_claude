@@ -3,6 +3,8 @@
 import re
 from datetime import datetime
 from datetime import timezone
+from typing import Dict
+from typing import List
 
 try:
     from databricks.sdk import WorkspaceClient
@@ -734,3 +736,222 @@ def is_catalog_bound_to_workspace(
             "message": f"Unexpected error: {str(e)}",
             "error": "unexpected_error",
         }
+
+
+def _has_all_privileges(
+    w_client: "WorkspaceClient",
+    securable_type: str,
+    full_name: str,
+    principal: str,
+) -> bool:
+    """Check whether *principal* already has ALL_PRIVILEGES on a securable.
+
+    Returns ``True`` when the principal's effective privileges include
+    ``ALL_PRIVILEGES`` (or every individual privilege for that object type).
+    Falls back to ``False`` on any API error so the caller proceeds to grant.
+    """
+    try:
+        pass
+
+        resp = w_client.grants.get_effective(
+            securable_type=securable_type,
+            full_name=full_name,
+            principal=principal,
+        )
+        if resp and resp.privilege_assignments:
+            for assignment in resp.privilege_assignments:
+                if assignment.principal == principal and assignment.privileges:
+                    priv_names = {
+                        (p.privilege.value if hasattr(p.privilege, "value") else str(p.privilege))
+                        for p in assignment.privileges
+                        if p.privilege
+                    }
+                    if "ALL_PRIVILEGES" in priv_names:
+                        return True
+        return False
+    except Exception as exc:
+        logger.debug(
+            "Could not check effective privileges — will attempt grant",
+            securable_type=securable_type,
+            full_name=full_name,
+            principal=principal,
+            error=str(exc),
+        )
+        return False
+
+
+def _grant_all_privileges(
+    w_client: "WorkspaceClient",
+    securable_type: str,
+    full_name: str,
+    principal: str,
+) -> None:
+    """Grant ALL_PRIVILEGES on *securable_type*/*full_name* to *principal*.
+
+    Raises on failure so the caller can surface the error.
+    """
+    from databricks.sdk.service.catalog import PermissionsChange
+    from databricks.sdk.service.catalog import Privilege
+
+    w_client.grants.update(
+        securable_type=securable_type,
+        full_name=full_name,
+        changes=[
+            PermissionsChange(
+                add=[Privilege.ALL_PRIVILEGES],
+                principal=principal,
+            )
+        ],
+    )
+    logger.info(
+        "Granted ALL_PRIVILEGES",
+        securable_type=securable_type,
+        full_name=full_name,
+        principal=principal,
+    )
+
+
+def ensure_catalog_and_schema(
+    workspace_url: str,
+    catalog_name: str,
+    schema_name: str,
+) -> Dict[str, object]:
+    """Ensure *catalog_name* and *catalog_name.schema_name* exist in Databricks.
+
+    For each object the logic is:
+    1. Check if it exists.  If not, create it.
+    2. Verify the service principal has ALL_PRIVILEGES.  If not, grant them.
+
+    Args:
+        workspace_url: Databricks workspace URL.
+        catalog_name: Target Unity Catalog name.
+        schema_name: Target schema name (within the catalog).
+
+    Returns:
+        dict with ``catalog_created``, ``schema_created``,
+        ``catalog_granted``, ``schema_granted`` booleans and a ``message`` str.
+
+    Raises:
+        RuntimeError: When a create or grant operation fails.
+    """
+    if not DATABRICKS_SDK_AVAILABLE:
+        raise RuntimeError("Databricks SDK is not available")
+
+    from dbrx_api.settings import Settings
+
+    settings = Settings()
+    sp_client_id = settings.client_id
+
+    session_token = get_auth_token(datetime.now(timezone.utc))[0]
+    w_client = WorkspaceClient(host=workspace_url, token=session_token)
+
+    catalog_created = False
+    schema_created = False
+    catalog_granted = False
+    schema_granted = False
+
+    # ── Catalog ──────────────────────────────────────────────────────────
+    _PERMISSION_HINTS = ("does not have", "permission", "forbidden", "403", "unauthorized")
+    try:
+        w_client.catalogs.get(name=catalog_name)
+        logger.info("Catalog already exists", catalog=catalog_name)
+    except Exception as cat_err:
+        err_msg = str(cat_err).lower()
+        if "does not exist" in err_msg or "not found" in err_msg or "catalog_not_found" in err_msg:
+            logger.info("Catalog does not exist, creating", catalog=catalog_name)
+            try:
+                w_client.catalogs.create(
+                    name=catalog_name,
+                    comment="Catalog created by DeltaShare provisioning",
+                )
+                catalog_created = True
+                logger.info("Catalog created", catalog=catalog_name)
+            except Exception as create_err:
+                raise RuntimeError(f"Failed to create catalog '{catalog_name}': {create_err}") from create_err
+        elif any(hint in err_msg for hint in _PERMISSION_HINTS):
+            logger.warning(
+                "Catalog exists but SP lacks access — will attempt to grant ALL_PRIVILEGES",
+                catalog=catalog_name,
+                error=str(cat_err),
+            )
+        else:
+            raise RuntimeError(f"Error accessing catalog '{catalog_name}': {cat_err}") from cat_err
+
+    if not _has_all_privileges(w_client, "catalog", catalog_name, sp_client_id):
+        try:
+            _grant_all_privileges(w_client, "catalog", catalog_name, sp_client_id)
+            catalog_granted = True
+        except Exception as grant_err:
+            raise RuntimeError(
+                f"Failed to grant ALL_PRIVILEGES on catalog '{catalog_name}' "
+                f"to service principal '{sp_client_id}': {grant_err}"
+            ) from grant_err
+    else:
+        logger.info(
+            "Service principal already has ALL_PRIVILEGES on catalog",
+            catalog=catalog_name,
+            principal=sp_client_id,
+        )
+
+    # ── Schema ───────────────────────────────────────────────────────────
+    full_schema = f"{catalog_name}.{schema_name}"
+    try:
+        w_client.schemas.get(full_name=full_schema)
+        logger.info("Schema already exists", schema=full_schema)
+    except Exception as sch_err:
+        err_msg = str(sch_err).lower()
+        if "does not exist" in err_msg or "not found" in err_msg:
+            logger.info("Schema does not exist, creating", schema=full_schema)
+            try:
+                w_client.schemas.create(
+                    name=schema_name,
+                    catalog_name=catalog_name,
+                    comment="Schema created by DeltaShare provisioning",
+                )
+                schema_created = True
+                logger.info("Schema created", schema=full_schema)
+            except Exception as create_err:
+                raise RuntimeError(f"Failed to create schema '{full_schema}': {create_err}") from create_err
+        elif any(hint in err_msg for hint in _PERMISSION_HINTS):
+            logger.warning(
+                "Schema exists but SP lacks access — will attempt to grant ALL_PRIVILEGES",
+                schema=full_schema,
+                error=str(sch_err),
+            )
+        else:
+            raise RuntimeError(f"Error accessing schema '{full_schema}': {sch_err}") from sch_err
+
+    if not _has_all_privileges(w_client, "schema", full_schema, sp_client_id):
+        try:
+            _grant_all_privileges(w_client, "schema", full_schema, sp_client_id)
+            schema_granted = True
+        except Exception as grant_err:
+            raise RuntimeError(
+                f"Failed to grant ALL_PRIVILEGES on schema '{full_schema}' "
+                f"to service principal '{sp_client_id}': {grant_err}"
+            ) from grant_err
+    else:
+        logger.info(
+            "Service principal already has ALL_PRIVILEGES on schema",
+            schema=full_schema,
+            principal=sp_client_id,
+        )
+
+    parts: List[str] = []
+    if catalog_created:
+        parts.append(f"catalog '{catalog_name}' created")
+    if schema_created:
+        parts.append(f"schema '{full_schema}' created")
+    if catalog_granted:
+        parts.append(f"ALL_PRIVILEGES granted on catalog '{catalog_name}'")
+    if schema_granted:
+        parts.append(f"ALL_PRIVILEGES granted on schema '{full_schema}'")
+    message = "; ".join(parts) if parts else f"Catalog '{catalog_name}' and schema '{full_schema}' already configured"
+
+    return {
+        "catalog_created": catalog_created,
+        "schema_created": schema_created,
+        "catalog_granted": catalog_granted,
+        "schema_granted": schema_granted,
+        "message": message,
+    }

@@ -41,14 +41,36 @@ async def persist_recipients_to_db(
                 pass
 
         try:
-            # For "matching" action, Databricks is already in the correct state and the
-            # DB record reflects the last successful provisioning. Skip the upsert to
-            # avoid spurious SCD2 versions caused by metadata-only diffs (e.g.
-            # share_pack_id gets a new UUID on every API call).
-            if action in ("matching", "skipped"):
-                entry["action"] = "unchanged" if action == "matching" else "skipped"
-                logger.info(f"Persisted recipient '{recipient_name}' to DB ({entry['action']})")
+            if action == "skipped":
+                entry["action"] = "skipped"
+                logger.info(f"Persisted recipient '{recipient_name}' to DB (skipped)")
                 continue
+
+            # For "matching" action, Databricks is already in the correct state.
+            # Only skip the DB write when a record already exists — if the recipient
+            # has never been persisted (e.g. created outside a share pack, or a prior
+            # run failed before DB persist), we must create the initial DB record.
+            if action == "matching":
+                has_db_record = False
+                if recipient_id:
+                    existing_rec = await recipient_repo.get_current(recipient_id, include_deleted=False)
+                    has_db_record = existing_rec is not None
+                if not has_db_record:
+                    try:
+                        by_name = await recipient_repo.list_by_recipient_name(recipient_name)
+                        has_db_record = bool(by_name)
+                        if by_name:
+                            recipient_id = by_name[0]["recipient_id"]
+                    except Exception:
+                        pass
+                if has_db_record:
+                    entry["action"] = "unchanged"
+                    logger.info(f"Persisted recipient '{recipient_name}' to DB (unchanged)")
+                    continue
+                else:
+                    logger.info(f"Recipient '{recipient_name}' matches Databricks but has no DB record — creating one")
+                    action = "created"
+                    entry["action"] = "created"
 
             # Get current version before operation (to detect if versioning occurred)
             current_before = None
@@ -57,16 +79,43 @@ async def persist_recipients_to_db(
                 current_before = await recipient_repo.get_current(recipient_id, include_deleted=False)
                 current_record_id_before = current_before.get("record_id") if current_before else None
 
-            # For updates: preserve optional metadata from the current DB record when not
-            # explicitly provided in the YAML.  None signals "not specified in YAML";
-            # any concrete value (including 0 or False) means "user explicitly set this".
+            # For updates: carry forward ALL recipient fields from the current DB record
+            # when not explicitly provided in the YAML.  Rule: omitted fields in an
+            # UPDATE must NEVER overwrite existing values with blanks/defaults.
+            # None signals "not specified in YAML"; any concrete value (including 0
+            # or False) means "user explicitly set this".
             if action != "created" and current_before:
+                # description: preserve if not provided
                 if not entry.get("description") and current_before.get("description"):
                     entry["description"] = current_before["description"]
+
+                # recipient_type: preserve if not provided
+                if not entry.get("recipient_type") and current_before.get("recipient_type"):
+                    entry["recipient_type"] = current_before["recipient_type"]
+
+                # recipient_databricks_org: preserve if not provided (important for D2D)
+                if not entry.get("recipient_databricks_org") and current_before.get("recipient_databricks_org"):
+                    entry["recipient_databricks_org"] = current_before["recipient_databricks_org"]
+
+                # ip_access_list: preserve if not provided (empty list means "not specified")
+                if not entry.get("ip_access_list"):
+                    _raw_ips = current_before.get("client_ip_addresses") or current_before.get("ip_access_list")
+                    if _raw_ips:
+                        if isinstance(_raw_ips, str):
+                            try:
+                                _parsed_ips = json.loads(_raw_ips)
+                                if _parsed_ips:
+                                    entry["ip_access_list"] = _parsed_ips
+                            except (json.JSONDecodeError, TypeError, ValueError):
+                                pass
+                        elif isinstance(_raw_ips, list) and _raw_ips:
+                            entry["ip_access_list"] = _raw_ips
 
                 # token_expiry_days: carry forward so we always know the rotation interval.
                 if entry.get("token_expiry_days") is None and current_before.get("token_expiry_days") is not None:
                     entry["token_expiry_days"] = current_before["token_expiry_days"]
+
+                # token_rotation_enabled: carry forward
                 if entry.get("token_rotation_enabled") is None:
                     prev_rotation = current_before.get("token_rotation") or current_before.get(
                         "token_rotation_enabled"
@@ -75,9 +124,13 @@ async def persist_recipients_to_db(
                         entry["token_rotation_enabled"] = prev_rotation
 
                 # token_expires_on: always carry forward from previous version unless
-                # this update explicitly set a new value (deferred ops update it in-place).
+                # this update explicitly set a new value.
                 if entry.get("token_expires_on") is None and current_before.get("token_expires_on") is not None:
                     entry["token_expires_on"] = current_before["token_expires_on"]
+
+                # databricks_recipient_id: preserve
+                if not entry.get("databricks_recipient_id") and current_before.get("recipient_databricks_id"):
+                    entry["databricks_recipient_id"] = current_before["recipient_databricks_id"]
 
             _resolved_expiry = entry.get("token_expiry_days")
             _resolved_rotation = entry.get("token_rotation_enabled")
@@ -305,15 +358,32 @@ async def persist_shares_to_db(
                 pass
 
         try:
-            # For "matching" action, Databricks is already in the correct state and the
-            # DB record reflects the last successful provisioning. Skip the upsert to
-            # avoid spurious SCD2 versions caused by metadata-only diffs (e.g.
-            # share_pack_id gets a new UUID on every API call).
+            # For "matching" action, Databricks is already in the correct state.
+            # Only skip the DB write when a record already exists — if the share
+            # has never been persisted (e.g. created outside a share pack, or a prior
+            # run failed before DB persist), we must create the initial DB record.
             if action == "matching":
-                share_name_to_id[share_name] = share_id
-                entry["action"] = "unchanged"
-                logger.info(f"Persisted share '{share_name}' to DB (unchanged)")
-                continue
+                has_db_record = False
+                if share_id:
+                    existing_rec = await share_repo.get_current(share_id, include_deleted=False)
+                    has_db_record = existing_rec is not None
+                if not has_db_record:
+                    try:
+                        by_name = await share_repo.list_by_share_name(share_name)
+                        has_db_record = bool(by_name)
+                        if by_name:
+                            share_id = by_name[0]["share_id"]
+                    except Exception:
+                        pass
+                if has_db_record:
+                    share_name_to_id[share_name] = share_id
+                    entry["action"] = "unchanged"
+                    logger.info(f"Persisted share '{share_name}' to DB (unchanged)")
+                    continue
+                else:
+                    logger.info(f"Share '{share_name}' matches Databricks but has no DB record — creating one")
+                    action = "created"
+                    entry["action"] = "created"
 
             # Get current version before operation (to detect if versioning occurred)
             current_before = None
@@ -322,19 +392,14 @@ async def persist_shares_to_db(
                 current_before = await share_repo.get_current(share_id, include_deleted=False)
                 current_record_id_before = current_before.get("record_id") if current_before else None
 
-            # For updates: preserve optional metadata from the current DB record when not
-            # explicitly provided in the YAML. This prevents:
-            #   1. False SCD2 versions from databricks_share_id case differences
-            #      (Databricks may normalise the name; old DB rows may have a different case)
-            #   2. False SCD2 versions from empty-string overwrites when ext_catalog_name,
-            #      ext_schema_name, prefix_assetname, or share_tags are absent from the YAML.
+            # For updates: carry forward ALL share fields from the current DB record
+            # when not explicitly provided in the YAML.  Rule: omitted fields in an
+            # UPDATE must NEVER overwrite existing values with blanks/defaults.
             if action != "created" and current_before:
                 # --- databricks_share_id case fix ---
                 stored_dbrx_id = (current_before.get("databricks_share_id") or "").strip()
                 new_dbrx_id = (entry.get("databricks_share_id") or "").strip()
                 if stored_dbrx_id and new_dbrx_id and stored_dbrx_id.lower() == new_dbrx_id.lower():
-                    # Same name, only case differs — keep the value already in the DB
-                    # so no SCD2 version is triggered for a cosmetic difference.
                     if stored_dbrx_id != new_dbrx_id:
                         logger.debug(
                             f"Share '{share_name}': preserving databricks_share_id case from DB "
@@ -342,10 +407,49 @@ async def persist_shares_to_db(
                         )
                     entry["databricks_share_id"] = stored_dbrx_id
 
-                # --- preserve optional metadata fields when not provided in YAML ---
+                # --- preserve ALL optional metadata fields when not provided in YAML ---
                 for _field in ("ext_catalog_name", "ext_schema_name", "prefix_assetname"):
                     if not entry.get(_field) and current_before.get(_field):
                         entry[_field] = current_before[_field]
+
+                # description: preserve if not provided in YAML
+                if not entry.get("description") and current_before.get("description"):
+                    entry["description"] = current_before["description"]
+
+                # storage_root: preserve if not provided
+                if not entry.get("storage_root") and current_before.get("storage_root"):
+                    entry["storage_root"] = current_before["storage_root"]
+
+                # share_assets: preserve if not provided (empty list means "not specified")
+                # Note: for UPDATE, the orchestrator computes effective assets from Databricks
+                # state. Only carry forward when the entry has an empty/missing list AND the
+                # DB has a recorded value.
+                if not entry.get("share_assets"):
+                    _raw_assets = current_before.get("share_assets")
+                    if _raw_assets:
+                        if isinstance(_raw_assets, str):
+                            try:
+                                _parsed_assets = json.loads(_raw_assets)
+                                if _parsed_assets:
+                                    entry["share_assets"] = _parsed_assets
+                            except (json.JSONDecodeError, TypeError, ValueError):
+                                pass
+                        elif isinstance(_raw_assets, list) and _raw_assets:
+                            entry["share_assets"] = _raw_assets
+
+                # recipients_attached: preserve if not provided
+                if not entry.get("recipients_attached"):
+                    _raw_recips = current_before.get("recipients")
+                    if _raw_recips:
+                        if isinstance(_raw_recips, str):
+                            try:
+                                _parsed_recips = json.loads(_raw_recips)
+                                if _parsed_recips:
+                                    entry["recipients_attached"] = _parsed_recips
+                            except (json.JSONDecodeError, TypeError, ValueError):
+                                pass
+                        elif isinstance(_raw_recips, list) and _raw_recips:
+                            entry["recipients_attached"] = _raw_recips
 
                 # share_tags: entry holds a list ([] when absent from YAML); DB holds a JSON string.
                 if not entry.get("share_tags"):
@@ -468,12 +572,25 @@ async def persist_pipelines_to_db(
         pipeline_id = entry.get("pipeline_id")
         share_name = entry["share_name"]
 
-        # If pipeline_id not in entry, look it up by name
+        # If pipeline_id not in entry, look it up by name.
+        # For "created" actions (e.g. reuse: true), we must NOT pick up an
+        # existing pipeline_id from a DIFFERENT share — that would overwrite
+        # the other share's record instead of creating a new independent entry.
         if not pipeline_id:
             try:
                 existing = await pipeline_repo.list_by_pipeline_name(pipeline_name)
                 if existing:
-                    pipeline_id = existing[0]["pipeline_id"]
+                    if action == "created":
+                        _target_share_id = share_name_to_id.get(share_name)
+                        same_share = (
+                            [r for r in existing if r.get("share_id") == _target_share_id] if _target_share_id else []
+                        )
+                        if same_share:
+                            pipeline_id = same_share[0]["pipeline_id"]
+                        # else: different share only → leave pipeline_id as None
+                        # so create_from_config generates a fresh independent entry
+                    else:
+                        pipeline_id = existing[0]["pipeline_id"]
             except Exception:
                 pass
 
@@ -522,11 +639,28 @@ async def persist_pipelines_to_db(
         try:
             # For "matching" action (and not overridden to "updated" by the stale
             # share_id check above), pipeline is up-to-date in Databricks and DB.
-            # Skip the upsert to avoid spurious SCD2 versions.
+            # Only skip when a DB record already exists.
             if entry["action"] == "matching":
-                entry["action"] = "unchanged"
-                logger.info(f"Persisted pipeline '{pipeline_name}' to DB (unchanged)")
-                continue
+                has_db_record = False
+                if pipeline_id:
+                    existing_rec = await pipeline_repo.get_current(pipeline_id, include_deleted=False)
+                    has_db_record = existing_rec is not None
+                if not has_db_record:
+                    try:
+                        by_name = await pipeline_repo.list_by_pipeline_name(pipeline_name)
+                        has_db_record = bool(by_name)
+                        if by_name:
+                            pipeline_id = by_name[0]["pipeline_id"]
+                    except Exception:
+                        pass
+                if has_db_record:
+                    entry["action"] = "unchanged"
+                    logger.info(f"Persisted pipeline '{pipeline_name}' to DB (unchanged)")
+                    continue
+                else:
+                    logger.info(f"Pipeline '{pipeline_name}' matches Databricks but has no DB record — creating one")
+                    action = "created"
+                    entry["action"] = "created"
 
             # Get current version before operation (to detect if versioning occurred)
             current_before = None
@@ -535,19 +669,30 @@ async def persist_pipelines_to_db(
                 current_before = await pipeline_repo.get_current(pipeline_id, include_deleted=False)
                 current_record_id_before = current_before.get("record_id") if current_before else None
 
-            # For updates: preserve optional pipeline metadata from the current DB record when
-            # not explicitly provided in the YAML. This prevents false SCD2 versions caused by
-            # notification_emails, tags, cron_expression, timezone, or key_columns being
-            # overwritten with empty/default values when absent from the YAML config.
+            # For updates: carry forward ALL pipeline fields from the current DB record
+            # when not explicitly provided in the YAML.  Rule: omitted fields in an
+            # UPDATE must NEVER overwrite existing values with blanks/defaults.
             if action != "created" and current_before:
-                # notification_emails: DB column is "notification_list" (JSON string)
-                if not entry.get("notification_emails"):
-                    _raw_notifs = current_before.get("notification_list") or "[]"
+                # notification_emails: DB column is "notification_list" (JSON string).
+                # New format: {"on_start": [...], "on_success": [...], "on_failure": [...]}
+                # Legacy format: ["email1", "email2", ...]
+                _entry_notifs = entry.get("notification_emails")
+                _notif_is_empty = not _entry_notifs or (
+                    isinstance(_entry_notifs, dict) and not any(_entry_notifs.values())
+                )
+                if _notif_is_empty:
+                    _raw_notifs = current_before.get("notification_list") or "{}"
                     try:
                         _parsed_notifs = (
-                            json.loads(_raw_notifs) if isinstance(_raw_notifs, str) else (_raw_notifs or [])
+                            json.loads(_raw_notifs) if isinstance(_raw_notifs, str) else (_raw_notifs or {})
                         )
                         if _parsed_notifs:
+                            if isinstance(_parsed_notifs, list):
+                                _parsed_notifs = {
+                                    "on_start": list(_parsed_notifs),
+                                    "on_success": list(_parsed_notifs),
+                                    "on_failure": list(_parsed_notifs),
+                                }
                             entry["notification_emails"] = _parsed_notifs
                     except (json.JSONDecodeError, TypeError, ValueError):
                         pass
@@ -572,6 +717,54 @@ async def persist_pipelines_to_db(
                 if not entry.get("key_columns") and current_before.get("key_columns"):
                     entry["key_columns"] = current_before["key_columns"]
 
+                # scd_type: preserve if absent in YAML
+                if not entry.get("scd_type") and current_before.get("scd_type"):
+                    entry["scd_type"] = str(current_before["scd_type"])
+
+                # serverless: preserve from prior DB record when not explicitly set in YAML,
+                # so an absent key doesn't accidentally flip a serverless pipeline to cluster.
+                if "serverless" not in entry or entry.get("serverless") is None:
+                    if current_before.get("serverless") is not None:
+                        entry["serverless"] = current_before["serverless"]
+
+                # continuous: preserve from prior DB record when absent
+                if "continuous" not in entry or entry.get("continuous") is None:
+                    if current_before.get("continuous") is not None:
+                        entry["continuous"] = current_before["continuous"]
+
+                # schedule_type: preserve from prior DB record when absent
+                if not entry.get("schedule_type") and current_before.get("schedule_type"):
+                    entry["schedule_type"] = current_before["schedule_type"]
+
+                # cluster_config: preserve from prior DB record when absent in YAML
+                if entry.get("cluster_config") is None:
+                    _raw_cc = current_before.get("cluster_config")
+                    if _raw_cc:
+                        try:
+                            _parsed_cc = json.loads(_raw_cc) if isinstance(_raw_cc, str) else _raw_cc
+                            if _parsed_cc:
+                                if isinstance(_parsed_cc, dict):
+                                    _parsed_cc.pop("label", None)
+                                entry["cluster_config"] = _parsed_cc
+                        except (json.JSONDecodeError, TypeError, ValueError):
+                            pass
+
+                # databricks_job_id: preserve from prior DB record when absent
+                if not entry.get("databricks_job_id") and current_before.get("databricks_job_id"):
+                    entry["databricks_job_id"] = current_before["databricks_job_id"]
+
+                # source_table: preserve (immutable but should never go blank)
+                if not entry.get("source_table") and current_before.get("source_table"):
+                    entry["source_table"] = current_before["source_table"]
+
+                # target_table: preserve
+                if not entry.get("target_table") and current_before.get("target_table"):
+                    entry["target_table"] = current_before["target_table"]
+
+                # databricks_pipeline_id: preserve
+                if not entry.get("databricks_pipeline_id") and current_before.get("databricks_pipeline_id"):
+                    entry["databricks_pipeline_id"] = current_before["databricks_pipeline_id"]
+
             if action == "created":
                 await pipeline_repo.create_from_config(
                     pipeline_id=pipeline_id,
@@ -579,7 +772,6 @@ async def persist_pipelines_to_db(
                     share_pack_id=share_pack_id,
                     pipeline_name=pipeline_name,
                     databricks_pipeline_id=entry["databricks_pipeline_id"],
-                    asset_name=entry.get("asset_name", ""),
                     source_table=entry.get("source_table", ""),
                     target_table=entry.get("target_table", ""),
                     scd_type=entry.get("scd_type", "2"),
@@ -588,9 +780,11 @@ async def persist_pipelines_to_db(
                     cron_expression=entry.get("cron_expression", ""),
                     timezone=entry.get("timezone", "UTC"),
                     serverless=entry.get("serverless", False),
+                    cluster_config=entry.get("cluster_config"),
                     tags=entry.get("tags", {}),
                     notification_emails=entry.get("notification_emails", []),
                     created_by=configurator,
+                    databricks_job_id=entry.get("databricks_job_id"),
                 )
             else:
                 await pipeline_repo.upsert_from_config(
@@ -598,7 +792,6 @@ async def persist_pipelines_to_db(
                     share_pack_id=share_pack_id,
                     pipeline_name=pipeline_name,
                     databricks_pipeline_id=entry["databricks_pipeline_id"],
-                    asset_name=entry.get("asset_name", ""),
                     source_table=entry.get("source_table", ""),
                     target_table=entry.get("target_table", ""),
                     scd_type=entry.get("scd_type", "2"),
@@ -607,9 +800,11 @@ async def persist_pipelines_to_db(
                     cron_expression=entry.get("cron_expression", ""),
                     timezone=entry.get("timezone", "UTC"),
                     serverless=entry.get("serverless", False),
+                    cluster_config=entry.get("cluster_config"),
                     tags=entry.get("tags"),
                     notification_emails=entry.get("notification_emails", []),
                     created_by=configurator,
+                    databricks_job_id=entry.get("databricks_job_id"),
                 )
 
             # Check if versioning actually occurred
@@ -635,15 +830,123 @@ async def persist_pipelines_to_db(
                     entry["action"] = "updated"
 
             logger.info(f"Persisted pipeline '{pipeline_name}' to DB ({entry['action']})")
+
+            # ── Cross-share sync: propagate mutable fields to other shares ──
+            dbrx_pid = entry.get("databricks_pipeline_id")
+            if dbrx_pid and entry["action"] in ("created", "updated"):
+                await _sync_cross_share_pipeline_entries(
+                    pipeline_repo=pipeline_repo,
+                    databricks_pipeline_id=dbrx_pid,
+                    source_pipeline_id=pipeline_id,
+                    entry=entry,
+                    configurator=configurator,
+                )
         except Exception as db_err:
             logger.opt(exception=True).warning(
                 f"Failed to persist pipeline '{pipeline_name}' ({action}) " f"to DB: {db_err}"
             )
 
 
+async def _sync_cross_share_pipeline_entries(
+    pipeline_repo: Any,
+    databricks_pipeline_id: str,
+    source_pipeline_id: Optional[UUID],
+    entry: Dict[str, Any],
+    configurator: str = "orchestrator",
+) -> None:
+    """Sync pipeline fields to all other shares referencing the same Databricks pipeline.
+
+    When a Databricks pipeline is shared across multiple shares, each share has
+    its own DB row (different ``pipeline_id``).  After one share's entry is
+    updated, this function finds all OTHER active records for the same
+    ``databricks_pipeline_id`` and applies the same field values so the
+    DB stays consistent with Databricks state.
+
+    Synced fields (mutable): schedule_type, cron_expression, timezone,
+    serverless, cluster_config, notification_emails, tags, continuous,
+    target_table, key_columns, databricks_job_id.
+
+    Immutable fields (preserved from sibling's own record): source_table,
+    scd_type.
+    """
+    try:
+        all_records = await pipeline_repo.list_by_databricks_pipeline_id(
+            databricks_pipeline_id,
+            include_deleted=False,
+        )
+    except Exception as err:
+        logger.debug(f"Cross-share sync skipped (DB lookup failed): {err}")
+        return
+
+    other_records = [r for r in all_records if r.get("pipeline_id") != source_pipeline_id]
+    if not other_records:
+        return
+
+    logger.info(
+        f"Cross-share sync: pipeline '{entry.get('pipeline_name')}' "
+        f"(databricks_pipeline_id={databricks_pipeline_id}) has "
+        f"{len(other_records)} sibling record(s) in other share(s). Syncing..."
+    )
+
+    for rec in other_records:
+        sibling_pipeline_id = rec["pipeline_id"]
+        sibling_share_id = rec.get("share_id")
+        sibling_share_pack_id = rec.get("share_pack_id")
+        sibling_pipeline_name = rec.get("pipeline_name", "")
+
+        # Mutable fields come from the source entry (the update that just happened).
+        # Immutable fields (source_table, target_table, scd_type, key_columns)
+        # are preserved from the sibling's existing record.
+        _cc = entry.get("cluster_config")
+        if isinstance(_cc, str):
+            try:
+                _cc = json.loads(_cc)
+            except (json.JSONDecodeError, TypeError, ValueError):
+                _cc = None
+
+        _tags = entry.get("tags")
+        if isinstance(_tags, str):
+            try:
+                _tags = json.loads(_tags)
+            except (json.JSONDecodeError, TypeError, ValueError):
+                _tags = {}
+
+        try:
+            await pipeline_repo.upsert_from_config(
+                share_id=sibling_share_id,
+                share_pack_id=sibling_share_pack_id,
+                pipeline_name=sibling_pipeline_name,
+                databricks_pipeline_id=databricks_pipeline_id,
+                source_table=rec.get("source_table", ""),
+                target_table=entry.get("target_table") or rec.get("target_table", ""),
+                scd_type=rec.get("scd_type", "2"),
+                key_columns=entry.get("key_columns") or rec.get("key_columns", ""),
+                schedule_type=entry.get("schedule_type", "CRON"),
+                cron_expression=entry.get("cron_expression", ""),
+                timezone=entry.get("timezone", "UTC"),
+                serverless=entry.get("serverless", False),
+                cluster_config=_cc,
+                tags=_tags,
+                notification_emails=entry.get("notification_emails", []),
+                created_by=configurator,
+                pipeline_id=sibling_pipeline_id,
+                databricks_job_id=entry.get("databricks_job_id"),
+            )
+            logger.info(
+                f"Cross-share sync: updated sibling pipeline '{sibling_pipeline_name}' "
+                f"(pipeline_id={sibling_pipeline_id}, share_id={sibling_share_id})"
+            )
+        except Exception as sync_err:
+            logger.warning(
+                f"Cross-share sync failed for sibling pipeline '{sibling_pipeline_name}' "
+                f"(pipeline_id={sibling_pipeline_id}): {sync_err}"
+            )
+
+
 async def propagate_share_ids_to_pipelines(
     share_name_to_id: Dict[str, UUID],
     pipeline_repo: Any,
+    configurator: str = "orchestrator",
 ) -> None:
     """
     Ensure all active pipeline records use the current share_id for their share.
@@ -684,14 +987,21 @@ async def propagate_share_ids_to_pipelines(
                 try:
                     raw_tags = pipeline_rec.get("tags") or "{}"
                     tags = json.loads(raw_tags) if isinstance(raw_tags, str) else (raw_tags or {})
-                    raw_notifs = pipeline_rec.get("notification_list") or "[]"
-                    notifs = json.loads(raw_notifs) if isinstance(raw_notifs, str) else (raw_notifs or [])
+                    raw_notifs = pipeline_rec.get("notification_list") or "{}"
+                    notifs = json.loads(raw_notifs) if isinstance(raw_notifs, str) else (raw_notifs or {})
+                    if isinstance(notifs, list):
+                        notifs = {
+                            "on_start": list(notifs),
+                            "on_success": list(notifs),
+                            "on_failure": list(notifs),
+                        }
+                    raw_cluster = pipeline_rec.get("cluster_config") or "{}"
+                    cluster_cfg = json.loads(raw_cluster) if isinstance(raw_cluster, str) else (raw_cluster or {})
                     await pipeline_repo.upsert_from_config(
                         share_id=current_share_id,
                         share_pack_id=pipeline_rec.get("share_pack_id"),
                         pipeline_name=pipeline_name,
                         databricks_pipeline_id=pipeline_rec.get("databricks_pipeline_id", ""),
-                        asset_name=pipeline_rec.get("asset_name", ""),
                         source_table=pipeline_rec.get("source_table", ""),
                         target_table=pipeline_rec.get("target_table", ""),
                         scd_type=str(pipeline_rec.get("scd_type") or "2"),
@@ -700,6 +1010,7 @@ async def propagate_share_ids_to_pipelines(
                         cron_expression=pipeline_rec.get("cron_expression", ""),
                         timezone=pipeline_rec.get("cron_timezone", "UTC"),
                         serverless=bool(pipeline_rec.get("serverless", False)),
+                        cluster_config=cluster_cfg if cluster_cfg else None,
                         tags=tags,
                         notification_emails=notifs,
                         created_by=configurator,

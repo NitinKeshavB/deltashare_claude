@@ -397,21 +397,20 @@ CREATE TABLE IF NOT EXISTS deltashare.pipelines (
     pipeline_id             UUID NOT NULL,
     share_pack_id           UUID,                            -- NULL for API-created pipelines
     share_id                UUID,                            -- NULL for API-created pipelines
-    pipeline_name           VARCHAR(255) NOT NULL,            -- {name_prefix}_{asset_name}
+    pipeline_name           VARCHAR(255) NOT NULL,            -- Databricks pipeline name
     databricks_pipeline_id  VARCHAR(255),                     -- DLT pipeline ID (set via regular UPDATE)
     databricks_job_id       VARCHAR(255),                     -- Job ID for schedule (set via regular UPDATE)
-    name_prefix             VARCHAR(255),
-    asset_name              VARCHAR(500) NOT NULL,            -- Source asset this pipeline syncs
-    source_table            VARCHAR(500) NOT NULL,            -- Fully qualified source
-    target_table            VARCHAR(500) NOT NULL,            -- {ext_catalog}.{ext_schema}.{prefix}_{asset}
+    source_table            VARCHAR(500) NOT NULL,            -- Fully qualified source (catalog.schema.table)
+    target_table            VARCHAR(500) NOT NULL,            -- Fully qualified target (catalog.schema.table)
     scd_type                VARCHAR(20) DEFAULT '2',          -- 1, 2, or full_refresh
     key_columns             VARCHAR(500),                     -- Comma-separated, required for SCD2
     schedule_type           VARCHAR(20) NOT NULL,             -- CRON or CONTINUOUS
     cron_expression         VARCHAR(100),
     cron_timezone           VARCHAR(100) DEFAULT 'UTC',
-    notification_list       JSONB DEFAULT '[]'::jsonb,
+    notification_list       JSONB DEFAULT '{}'::jsonb,        -- {"on_start": [...], "on_success": [...], "on_failure": [...]}
     tags                    JSONB DEFAULT '{}'::jsonb,
     serverless              BOOLEAN DEFAULT false,
+    cluster_config          JSONB DEFAULT NULL,               -- Cluster configuration (NULL for serverless)
     request_source          VARCHAR(50) DEFAULT NULL,        -- Origin: share_pack, api, sync
 
     is_deleted              BOOLEAN NOT NULL DEFAULT false,
