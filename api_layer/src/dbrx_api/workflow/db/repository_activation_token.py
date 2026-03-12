@@ -6,16 +6,12 @@ Tracks activation URLs, token generation, expiry, and rotation history.
 """
 
 from datetime import datetime
-from typing import (
-    Any,
-    Dict,
-    List,
-    Optional,
-)
-from uuid import (
-    UUID,
-    uuid4,
-)
+from typing import Any
+from typing import Dict
+from typing import List
+from typing import Optional
+from uuid import UUID
+from uuid import uuid4
 
 import asyncpg
 from dbrx_api.workflow.db.repository_base import BaseRepository
@@ -181,9 +177,7 @@ class RecipientActivationTokenRepository(BaseRepository):
         activation_token_id = current["activation_token_id"]
 
         _expiry = (
-            old_token_expires_at
-            if old_token_expires_at is not None
-            else current.get("token_expiry_in_databricks")
+            old_token_expires_at if old_token_expires_at is not None else current.get("token_expiry_in_databricks")
         )
 
         fields = {

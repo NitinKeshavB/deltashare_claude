@@ -709,6 +709,7 @@ def create_dlt_pipeline_serverless(
     notifications_list: list,
     tags: dict,
     serverless: bool = False,
+    continuous: bool = False,
 ) -> CreatePipelineResponse | str:
     """
     Create a DLT pipeline with comprehensive validations.
@@ -855,22 +856,8 @@ def create_dlt_pipeline_serverless(
             pipeline_name=pipeline_name,
         )
 
-        return w_client.pipelines.create(
-            name=pipeline_name,
-            catalog=target_catalog_name,
-            target=target_schema_name,
-            configuration=configuration,
-            root_path="/Workspace/Shared/dltshr/dbrx_patterns/prod/files/src",
-            continuous=False,
-            serverless=serverless,
-            libraries=[
-                PipelineLibrary(
-                    file=FileLibrary(
-                        path="/Workspace/Shared/dltshr/dbrx_patterns/prod/files/src/pipelines_pattern_load.py"
-                    )
-                )
-            ],
-            notifications=[
+        pipeline_notifications = (
+            [
                 Notifications(
                     email_recipients=notifications_list,
                     alerts=[
@@ -880,7 +867,27 @@ def create_dlt_pipeline_serverless(
                         "on-flow-failure",
                     ],
                 )
+            ]
+            if notifications_list
+            else None
+        )
+
+        return w_client.pipelines.create(
+            name=pipeline_name,
+            catalog=target_catalog_name,
+            target=target_schema_name,
+            configuration=configuration,
+            root_path="/Workspace/Shared/dltshr/dbrx_patterns/prod/files/src",
+            continuous=continuous,
+            serverless=serverless,
+            libraries=[
+                PipelineLibrary(
+                    file=FileLibrary(
+                        path="/Workspace/Shared/dltshr/dbrx_patterns/prod/files/src/pipelines_pattern_load.py"
+                    )
+                )
             ],
+            notifications=pipeline_notifications,
             tags=tags,
         )
 
@@ -1076,6 +1083,22 @@ def create_dlt_pipeline_cluster(
             label=cluster.label,
         )
 
+        cluster_notifications = (
+            [
+                Notifications(
+                    email_recipients=notifications_list,
+                    alerts=[
+                        "on-update-failure",
+                        "on-update-fatal-failure",
+                        "on-update-success",
+                        "on-flow-failure",
+                    ],
+                )
+            ]
+            if notifications_list
+            else None
+        )
+
         return w_client.pipelines.create(
             name=pipeline_name,
             catalog=target_catalog_name,
@@ -1092,17 +1115,7 @@ def create_dlt_pipeline_cluster(
                     )
                 )
             ],
-            notifications=[
-                Notifications(
-                    email_recipients=notifications_list,
-                    alerts=[
-                        "on-update-failure",
-                        "on-update-fatal-failure",
-                        "on-update-success",
-                        "on-flow-failure",
-                    ],
-                )
-            ],
+            notifications=cluster_notifications,
             tags=tags,
         )
 
@@ -1200,6 +1213,103 @@ def find_pipelines_by_source_and_target(
     return matched
 
 
+def _verify_pipeline_compute_state(
+    w_client: "WorkspaceClient",
+    pipeline_id: str,
+    pipeline_name: str,
+    desired_serverless: Optional[bool],
+    body: Optional[dict],
+    _retry: bool = True,
+) -> None:
+    """Read back the pipeline from Databricks and verify compute mode matches.
+
+    If the actual state diverges from the desired state (e.g. Databricks still
+    reports ``serverless=True`` after we set it to ``False``), this function
+    retries the update once via a full GET-then-PUT cycle, guaranteeing the
+    entire pipeline spec is replaced.
+
+    Args:
+        w_client: Authenticated WorkspaceClient.
+        pipeline_id: Databricks pipeline ID.
+        pipeline_name: Human-readable name for logging.
+        desired_serverless: The serverless flag we intended to set.
+        body: The raw PUT body used for the initial update (used for retry).
+              ``None`` when the SDK path was used (retry falls back to body
+              constructed from the live spec).
+        _retry: Internal flag — set to ``False`` on recursive call to prevent
+                infinite loops.
+    """
+    if desired_serverless is None:
+        return
+
+    try:
+        refreshed = w_client.pipelines.get(pipeline_id=pipeline_id)
+        actual_serverless = getattr(refreshed.spec, "serverless", None) if refreshed.spec else None
+
+        if actual_serverless == desired_serverless:
+            logger.info(
+                f"Compute state verified for '{pipeline_name}': "
+                f"serverless={actual_serverless} (matches desired={desired_serverless})"
+            )
+            return
+
+        logger.warning(
+            f"Compute drift detected for '{pipeline_name}': "
+            f"desired serverless={desired_serverless}, actual serverless={actual_serverless}"
+        )
+
+        if not _retry:
+            raise RuntimeError(
+                f"Pipeline '{pipeline_name}' compute drift persists after retry: "
+                f"desired serverless={desired_serverless}, actual={actual_serverless}"
+            )
+
+        # Build a full replacement body from the live spec, overriding the
+        # serverless flag and clusters to force the desired compute mode.
+        spec = refreshed.spec
+        retry_body = spec.as_dict() if spec else {}
+        retry_body.pop("pipeline_id", None)
+
+        retry_body["serverless"] = desired_serverless
+        if desired_serverless is True:
+            retry_body["clusters"] = []
+        elif body and "clusters" in body:
+            retry_body["clusters"] = body["clusters"]
+
+        # Sanitise cluster labels in the retry body
+        for cluster in retry_body.get("clusters", []):
+            if isinstance(cluster, dict):
+                lbl = cluster.get("label", "")
+                if lbl not in {"default", "updates", "maintenance"}:
+                    cluster["label"] = "default"
+
+        logger.info(
+            f"Retrying compute update for '{pipeline_name}' via full spec PUT "
+            f"(serverless={desired_serverless}, "
+            f"cluster_labels={[c.get('label') for c in retry_body.get('clusters', []) if isinstance(c, dict)]})"
+        )
+        w_client._api_client.do(
+            "PUT",
+            f"/api/2.0/pipelines/{pipeline_id}",
+            body=retry_body,
+            headers={"Accept": "application/json", "Content-Type": "application/json"},
+        )
+
+        _verify_pipeline_compute_state(
+            w_client=w_client,
+            pipeline_id=pipeline_id,
+            pipeline_name=pipeline_name,
+            desired_serverless=desired_serverless,
+            body=retry_body,
+            _retry=False,
+        )
+
+    except RuntimeError:
+        raise
+    except Exception as e:
+        logger.warning(f"Compute state verification failed for '{pipeline_name}': {e}")
+
+
 def update_pipeline_target_configuration(
     dltshr_workspace_url: str,
     pipeline_id: str,
@@ -1213,6 +1323,7 @@ def update_pipeline_target_configuration(
     development: Optional[bool] = None,
     notifications: Optional[list] = None,
     tags: Optional[dict] = None,
+    cluster_config: Optional[dict] = None,
 ) -> None | str:
     """
     Update the target and configuration of a DLT pipeline.
@@ -1230,6 +1341,8 @@ def update_pipeline_target_configuration(
         development: Optional development mode flag (preserves root_path settings)
         notifications: Optional notifications list (email recipients and AD groups)
         tags: Optional tags dictionary (key-value pairs for resource tagging)
+        cluster_config: Optional cluster configuration dict (node_type_id, autoscale, etc.)
+            Required when switching from serverless to cluster compute.
 
     Returns:
         None on success, error message string on failure
@@ -1273,16 +1386,93 @@ def update_pipeline_target_configuration(
         if notifications is not None:
             update_params["notifications"] = notifications
 
-        # Include tags if provided
-        # Note: For serverless pipelines, we need to preserve existing cluster configuration
-        # or not pass clusters at all if serverless=True
-        if tags is not None:
-            # If serverless is explicitly True, don't use clusters parameter
-            # Serverless pipelines don't support cluster configuration
-            if serverless is not True:
-                update_params["clusters"] = [PipelineCluster(custom_tags=tags)]
+        # Cluster configuration: switching TO serverless clears clusters;
+        # switching TO cluster (or staying on cluster) builds a full PipelineCluster.
+        #
+        # The Databricks PUT /api/2.0/pipelines/{id} may merge clusters by
+        # label, preserving stale entries with invalid labels (e.g. custom
+        # labels from manual creation).  To guarantee a clean slate we read
+        # the existing pipeline and, if any cluster carries an invalid label,
+        # use the raw REST API to do a full PUT that completely replaces the
+        # pipeline spec — bypassing any SDK-level merge behaviour.
 
-        return w_client.pipelines.update(**update_params)
+        if serverless is True:
+            update_params["clusters"] = []
+        elif serverless is False or cluster_config:
+            cfg = cluster_config or {}
+            autoscale_cfg = cfg.get("autoscale", {})
+            cluster = PipelineCluster(
+                label="default",
+                node_type_id=cfg.get("node_type_id", "Standard_D4s_v3"),
+                autoscale=PipelineClusterAutoscale(
+                    min_workers=autoscale_cfg.get("min_workers", 1),
+                    max_workers=autoscale_cfg.get("max_workers", 5),
+                    mode=PipelineClusterAutoscaleMode(autoscale_cfg.get("mode", "ENHANCED")),
+                ),
+                custom_tags=tags,
+            )
+            update_params["clusters"] = [cluster]
+            logger.info(
+                "Cluster configuration for update",
+                pipeline_name=pipeline_name,
+                node_type_id=cluster.node_type_id,
+                min_workers=autoscale_cfg.get("min_workers", 1),
+                max_workers=autoscale_cfg.get("max_workers", 5),
+            )
+        elif tags is not None:
+            update_params["clusters"] = [PipelineCluster(label="default", custom_tags=tags)]
+
+        # Always use the raw REST API when clusters are in the payload.
+        # The SDK's pipelines.update() may merge clusters by label with the
+        # existing pipeline definition, preserving stale/invalid labels that
+        # aren't visible in spec.clusters (e.g. leftover from a previous
+        # serverless ↔ cluster switch).  A direct PUT replaces the entire
+        # pipeline definition and avoids this problem.
+        if "clusters" in update_params:
+            body: dict = {}
+            for k, v in update_params.items():
+                if k == "pipeline_id":
+                    continue
+                if k == "clusters":
+                    body["clusters"] = [c.as_dict() if hasattr(c, "as_dict") else c for c in v]
+                elif k == "libraries" and v is not None:
+                    body["libraries"] = [lib.as_dict() if hasattr(lib, "as_dict") else lib for lib in v]
+                elif k == "notifications" and v is not None:
+                    body["notifications"] = [n.as_dict() if hasattr(n, "as_dict") else n for n in v]
+                else:
+                    body[k] = v
+            logger.info(
+                f"Raw PUT for pipeline {pipeline_name} — "
+                f"cluster labels: {[c.get('label') for c in body.get('clusters', [])]}"
+            )
+            w_client._api_client.do(
+                "PUT",
+                f"/api/2.0/pipelines/{pipeline_id}",
+                body=body,
+                headers={"Accept": "application/json", "Content-Type": "application/json"},
+            )
+
+            _verify_pipeline_compute_state(
+                w_client=w_client,
+                pipeline_id=pipeline_id,
+                pipeline_name=pipeline_name,
+                desired_serverless=serverless,
+                body=body,
+            )
+            return None
+
+        sdk_result = w_client.pipelines.update(**update_params)
+
+        if serverless is not None:
+            _verify_pipeline_compute_state(
+                w_client=w_client,
+                pipeline_id=pipeline_id,
+                pipeline_name=pipeline_name,
+                desired_serverless=serverless,
+                body=None,
+            )
+
+        return sdk_result
 
     except Exception as e:
         return _handle_pipeline_error(e, "update_settings", pipeline_name)
@@ -1482,14 +1672,17 @@ def update_pipeline_continuous(dltshr_workspace_url: str, pipeline_name: str, co
         if existing_notifications is not None:
             update_params["notifications"] = existing_notifications
 
-        # Preserve tags (if not serverless)
-        if full_pipeline.spec and full_pipeline.spec.clusters and full_pipeline.spec.clusters[0].custom_tags:
-            existing_tags = dict(full_pipeline.spec.clusters[0].custom_tags)
-            # Only add tags if not serverless (serverless pipelines don't support clusters parameter)
-            if existing_serverless is not True:
-                from databricks.sdk.service.pipelines import PipelineCluster
-
-                update_params["clusters"] = [PipelineCluster(custom_tags=existing_tags)]
+        # Preserve existing clusters (if not serverless), sanitising invalid labels
+        if existing_serverless is not True and full_pipeline.spec and full_pipeline.spec.clusters:
+            _valid_labels = {"default", "updates", "maintenance"}
+            sanitised: list = []
+            for ec in full_pipeline.spec.clusters:
+                ec_label = getattr(ec, "label", None)
+                if ec_label and ec_label not in _valid_labels:
+                    logger.warning(f"Replacing invalid cluster label '{ec_label}' with 'default' for {pipeline_name}")
+                    ec.label = "default"
+                sanitised.append(ec)
+            update_params["clusters"] = sanitised if sanitised else None
 
         # Update the pipeline with preserved settings
         return w_client.pipelines.update(**update_params)

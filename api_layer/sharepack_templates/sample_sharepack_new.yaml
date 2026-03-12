@@ -1,0 +1,418 @@
+# ============================================================================
+# Share Pack Template - NEW Strategy (All Valid Combinations)
+# ============================================================================
+#
+# Creates shares, recipients, and pipelines from scratch.
+#
+# This template demonstrates every valid combination for the NEW strategy:
+#
+#   Recipients (7 types):
+#     1. D2D: recipient_databricks_org required; no IPs, no tokens
+#     2. D2O: declarative IPs (recipient_ips), token_expiry=30d, token_rotation=true
+#     3. D2O: explicit IPs (recipient_ips_to_add), token_expiry=90d, token_rotation=false
+#     4. D2O: token_expiry=0, token_rotation=true (never expires; rotation stored for future)
+#     5. D2O: no token tags (Databricks default — never expires)
+#     6. D2O: token_expiry_unit=hours (e.g. 12 hours)
+#     7. D2O: token_expiry=60 days, no IPs
+#
+#   Shares (6 approaches):
+#     1. Declarative assets + declarative recipients + pipelines (SCD2 cluster, SCD2 serverless, SCD1 override)
+#     2. Explicit assets + explicit recipients + pipelines (continuous, high-freq cron, SCD2 with target_asset)
+#     3. Compliance/cluster compute + multi-timezone (EMEA cluster, APAC serverless)
+#     4. Share without pipelines (data sharing only; declarative assets + recipients_to_add)
+#     5. Share with full_refresh pipeline
+#     6. Share with reuse: true (attach existing Databricks pipeline to NEW share)
+#
+#   Pipelines:
+#     - name_prefix, source_asset (3-tier), target_asset (table name only)
+#     - scd_type: "1", "2", or "full_refresh"; key_columns for SCD2
+#     - schedule: cron object OR "continuous" (continuous requires serverless=true)
+#     - notification, tags, serverless, cluster_config (when serverless=false)
+#
+# TOKEN BEHAVIOR (NEW strategy):
+#   - On creation there is no old token to rotate, so rotate_token is NEVER called
+#   - token_expiry > 0 → uses update_expiration_time API on freshly created token
+#   - token_expiry = 0 or omitted → never-expiring (Databricks default)
+#   - token_rotation stored in DB for future scheduled rotation
+#
+# NOTE: full_refresh flag (pipeline-level) is only for UPDATE strategy.
+#   New pipelines are always fully refreshed upon creation — the flag is ignored here.
+# ============================================================================
+
+metadata:
+  version: "1.0"
+  requestor: jane.smith@jll.com
+  project_name: "JLL Enterprise Data Share - NEW Strategy"
+  business_line: "Global Data Platform"
+  strategy: "NEW"
+  description: "Comprehensive share pack demonstrating all NEW strategy combinations for JLL enterprise context"
+  delta_share_region: "AM"
+  configurator: data-platform-engineering@jll.com
+  approver: data-governance@jll.com
+  executive_team: cdo-office@jll.com
+  approver_status: approved
+  workspace_url: "https://adb-1234567890123456.12.azuredatabricks.net"
+  servicenow: "INC0012345"
+  contact_email: jane.smith@jll.com
+  client: "JLL Corporate"
+
+# ============================================================================
+# Recipients — All 7 Types
+# ============================================================================
+recipient:
+
+  # ── 1. D2D Recipient ──────────────────────────────────────────────────────
+  # Databricks-to-Databricks: requires recipient_databricks_org; no IPs, no tokens.
+  - name: internal_analytics_d2d
+    type: D2D
+    recipient: analytics-team@jll.com
+    description: "Internal JLL analytics workspace - D2D sharing"
+    recipient_databricks_org: "aws:us-west-2:a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+
+  # ── 2. D2O: Declarative IPs, token_expiry=30d, token_rotation=true ────────
+  # SDK: update_expiration_time(30 days) on freshly created token.
+  # DB: token_expiry_days=30, token_rotation_enabled=true (stored for future rotation)
+  - name: partner_d2o_30day_rotate
+    type: D2O
+    recipient: partner@external-company.com
+    description: "External partner - 30 day token with rotation flag"
+    recipient_ips:
+      - 203.0.113.0/24
+      - 198.51.100.50
+    token_expiry: 30
+    token_expiry_unit: days
+    token_rotation: true
+
+  # ── 3. D2O: Explicit IPs (recipient_ips_to_add), token_expiry=90d, token_rotation=false ─
+  # SDK: update_expiration_time(90 days). No rotation flag.
+  - name: vendor_d2o_90day_no_rotate
+    type: D2O
+    recipient: vendor@partner-corp.com
+    description: "Vendor partner - 90 day token, no rotation"
+    recipient_ips_to_add:
+      - 192.168.1.0/24
+      - 10.0.0.50
+      - 24.239.148.111
+    token_expiry: 90
+    token_expiry_unit: days
+    token_rotation: false
+
+  # ── 4. D2O: token_expiry=0, token_rotation=true ───────────────────────────
+  # Never expires (Databricks default). token_rotation stored for future scheduled rotation.
+  # No update_expiration_time call; rotate_token never called on creation.
+  - name: client_d2o_never_expire_rotate
+    type: D2O
+    recipient: client@acme-corp.com
+    description: "Client - never-expiring token, rotation enabled for future"
+    recipient_ips:
+      - 172.16.0.0/16
+    token_expiry: 0
+    token_rotation: true
+
+  # ── 5. D2O: No token tags (Databricks default — never expires) ────────────
+  # No token_expiry or token_rotation; token never expires.
+  - name: auditor_d2o_default
+    type: D2O
+    recipient: auditor@compliance-firm.com
+    description: "Compliance auditor - Databricks default token (never expires)"
+    recipient_ips_to_add:
+      - 192.0.2.0/24
+      - 198.51.100.0/24
+
+  # ── 6. D2O: token_expiry_unit=hours (e.g. 12 hours) ───────────────────────
+  # Sub-day expiry; useful for short-lived access.
+  # SDK: update_expiration_time_seconds(43200)
+  - name: contractor_d2o_12hour
+    type: D2O
+    recipient: contractor@temp-agency.com
+    description: "Short-lived contractor access - 12 hours"
+    recipient_ips:
+      - 10.20.30.0/24
+    token_expiry: 12
+    token_expiry_unit: hours
+    token_rotation: true
+
+  # ── 7. D2O: token_expiry=60 days, no IPs ──────────────────────────────────
+  # Token expires in 60 days; no IP allowlist (all IPs allowed until expiry).
+  - name: analyst_d2o_60day
+    type: D2O
+    recipient: analyst@research-firm.com
+    description: "Research analyst - 60 day token, no IP restrictions"
+    token_expiry: 60
+    token_expiry_unit: days
+    token_rotation: false
+
+# ============================================================================
+# Shares — All 6 Approaches
+# ============================================================================
+share:
+
+  # ── Share 1: Declarative assets + declarative recipients + pipelines ──────
+  # Desired state: exactly these assets and recipients.
+  # Pipelines: SCD2 cluster, SCD2 serverless, SCD1 with pipeline-level catalog/schema override.
+  - name: sales_analytics_share
+    description: "Q1 sales analytics data - declarative management"
+    share_assets:
+      - main_catalog.sales_schema.daily_sales
+      - main_catalog.sales_schema.customer_orders
+      - main_catalog.sales_schema.revenue_summary
+    recipients:
+      - partner_d2o_30day_rotate
+      - internal_analytics_d2d
+    delta_share:
+      ext_catalog_name: analytics_prod
+      ext_schema_name: shared_sales
+      tags:
+        - production
+        - sales_analytics
+    pipelines:
+      # SCD Type 2 with cron schedule, cluster compute (serverless: false)
+      - name_prefix: sales_daily_sync
+        source_asset: main_catalog.sales_schema.daily_sales
+        target_asset: daily_sales
+        scd_type: "2"
+        key_columns: "sale_id,sale_date"
+        schedule:
+          cron: "0 0 2 * * ?"
+          timezone: "America/New_York"
+        notification:
+          - analytics-team@jll.com
+          - sales-ops@jll.com
+        tags:
+          environment: production
+          dataset: daily_sales
+          owner: sales_team
+        serverless: false
+        cluster_config:
+          label: dltshr
+          node_type_id: Standard_D4s_v3
+          autoscale:
+            min_workers: 1
+            max_workers: 5
+            mode: ENHANCED
+
+      # SCD Type 2 with serverless, cron schedule
+      - name_prefix: sales_orders_sync
+        source_asset: main_catalog.sales_schema.customer_orders
+        target_asset: customer_orders
+        scd_type: "2"
+        key_columns: "order_id,customer_id,created_at"
+        schedule:
+          cron: "0 0 */6 * * ?"
+          timezone: "UTC"
+        notification:
+          - analytics-team@jll.com
+        tags:
+          environment: production
+          dataset: customer_orders
+        serverless: true
+
+      # SCD Type 1 with pipeline-level ext_catalog_name/ext_schema_name override
+      - name_prefix: revenue_summary_sync
+        source_asset: main_catalog.sales_schema.revenue_summary
+        target_asset: revenue_summary
+        scd_type: "1"
+        ext_catalog_name: finance_catalog
+        ext_schema_name: revenue_reports
+        schedule:
+          cron: "0 0 * * * ?"
+          timezone: "America/New_York"
+        notification:
+          - finance-team@jll.com
+          - analytics-team@jll.com
+        tags:
+          environment: production
+          dataset: revenue
+          owner: finance_team
+        serverless: true
+
+  # ── Share 2: Explicit assets + explicit recipients + pipelines ────────────
+  # Incremental approach: share_assets_to_add, recipients_to_add.
+  # Pipelines: continuous streaming, high-freq cron, SCD2 with explicit target_asset.
+  - name: operations_realtime_share
+    description: "Real-time operational metrics"
+    share_assets_to_add:
+      - operations_catalog.metrics_schema.system_health
+      - operations_catalog.metrics_schema.error_logs
+      - operations_catalog.metrics_schema.user_activity
+    recipients_to_add:
+      - internal_analytics_d2d
+      - vendor_d2o_90day_no_rotate
+    delta_share:
+      ext_catalog_name: ops_analytics
+      ext_schema_name: realtime_metrics
+      tags:
+        - production
+        - operations
+        - monitoring
+    pipelines:
+      # Continuous streaming pipeline (schedule: continuous, serverless: true)
+      # continuous=true requires serverless=true
+      - name_prefix: ops_health_stream
+        source_asset: operations_catalog.metrics_schema.system_health
+        target_asset: system_health
+        scd_type: "1"
+        schedule: continuous
+        continuous: true
+        notification:
+          - ops-team@jll.com
+        tags:
+          environment: production
+          table: system_health
+          streaming: "true"
+        serverless: true
+
+      # High-frequency cron pipeline
+      - name_prefix: ops_errors_sync
+        source_asset: operations_catalog.metrics_schema.error_logs
+        target_asset: error_logs
+        scd_type: "1"
+        schedule:
+          cron: "0 */15 * * * ?"
+          timezone: "UTC"
+        notification:
+          - ops-team@jll.com
+          - sre-team@jll.com
+        tags:
+          environment: production
+          table: error_logs
+        serverless: true
+
+      # SCD Type 2 with target_asset specified explicitly
+      - name_prefix: ops_activity_sync
+        source_asset: operations_catalog.metrics_schema.user_activity
+        target_asset: user_activity_history
+        scd_type: "2"
+        key_columns: "user_id,activity_timestamp"
+        schedule:
+          cron: "0 */30 * * * ?"
+          timezone: "America/Los_Angeles"
+        notification:
+          - analytics-team@jll.com
+        tags:
+          environment: production
+          table: user_activity
+        serverless: true
+
+  # ── Share 3: Compliance/cluster compute + multi-timezone ───────────────────
+  # EMEA timezone with cluster compute; APAC timezone with serverless.
+  - name: compliance_audit_share
+    description: "Compliance and audit data with multi-timezone schedules"
+    share_assets:
+      - compliance_catalog.audit_schema.transaction_logs
+      - compliance_catalog.audit_schema.access_records
+    recipients:
+      - auditor_d2o_default
+    delta_share:
+      ext_catalog_name: compliance_prod
+      ext_schema_name: audit_trail
+      tags:
+        - production
+        - compliance
+        - gdpr
+        - sox
+    pipelines:
+      # EMEA timezone with cluster compute (serverless: false)
+      - name_prefix: compliance_txn_emea
+        source_asset: compliance_catalog.audit_schema.transaction_logs
+        target_asset: transaction_logs
+        scd_type: "2"
+        key_columns: "transaction_id,timestamp"
+        schedule:
+          cron: "0 0 1 * * ?"
+          timezone: "Europe/London"
+        notification:
+          - compliance-team@jll.com
+        tags:
+          environment: production
+          region: EMEA
+          compliance: SOX
+        serverless: false
+        cluster_config:
+          label: dltshr
+          node_type_id: Standard_D4s_v3
+          autoscale:
+            min_workers: 1
+            max_workers: 3
+            mode: ENHANCED
+
+      # APAC timezone with serverless
+      - name_prefix: compliance_access_apac
+        source_asset: compliance_catalog.audit_schema.access_records
+        target_asset: access_records
+        scd_type: "2"
+        key_columns: "access_id,user_id,timestamp"
+        schedule:
+          cron: "0 0 2 * * ?"
+          timezone: "Asia/Tokyo"
+        notification:
+          - compliance-team@jll.com
+        tags:
+          environment: production
+          region: APAC
+          compliance: GDPR
+        serverless: true
+
+  # ── Share 4: Share without pipelines (data sharing only) ───────────────────
+  # Declarative assets + recipients_to_add; no pipelines, no delta_share required.
+  - name: reference_data_share
+    description: "Reference data shared without pipelines"
+    share_assets:
+      - reference_catalog.common_schema.country_codes
+      - reference_catalog.common_schema.currency_rates
+    recipients_to_add:
+      - analyst_d2o_60day
+      - client_d2o_never_expire_rotate
+
+  # ── Share 5: full_refresh pipeline ────────────────────────────────────────
+  - name: snapshot_data_share
+    description: "Daily snapshot with full_refresh pipeline"
+    share_assets_to_add:
+      - warehouse_catalog.snapshot_schema.daily_inventory
+    recipients:
+      - contractor_d2o_12hour
+    delta_share:
+      ext_catalog_name: warehouse_ext
+      ext_schema_name: snapshots
+      tags:
+        - production
+        - warehouse
+    pipelines:
+      - name_prefix: inventory_full_refresh
+        source_asset: warehouse_catalog.snapshot_schema.daily_inventory
+        target_asset: daily_inventory
+        scd_type: full_refresh
+        schedule:
+          cron: "0 0 3 * * ?"
+          timezone: "UTC"
+        notification:
+          - warehouse-team@jll.com
+        tags:
+          environment: production
+          type: full_refresh
+        serverless: true
+
+  # ── Share 6: reuse: true (attach existing Databricks pipeline to NEW share) ─
+  # Pipeline with reuse: true — source_asset, target_asset only; no schedule/notification.
+  # Schedule/notification modifications require a subsequent UPDATE YAML.
+  - name: existing_pipeline_share
+    description: "Share attaching an existing Databricks pipeline"
+    share_assets:
+      - legacy_catalog.legacy_schema.legacy_table
+    recipients:
+      - partner_d2o_30day_rotate
+    delta_share:
+      ext_catalog_name: legacy_ext
+      ext_schema_name: legacy_shared
+      tags:
+        - production
+        - legacy
+    pipelines:
+      # reuse: true — attaches existing pipeline; schedule/notification not required
+      - name_prefix: legacy_table_sync
+        source_asset: legacy_catalog.legacy_schema.legacy_table
+        target_asset: legacy_table
+        scd_type: "1"
+        reuse: true
+        # schedule and notification omitted — pipeline already exists in Databricks
+        # To modify schedule/notification, use a subsequent UPDATE strategy YAML

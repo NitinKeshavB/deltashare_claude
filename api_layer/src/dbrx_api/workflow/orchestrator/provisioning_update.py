@@ -33,11 +33,13 @@ from dbrx_api.workflow.orchestrator.db_persist import persist_pipelines_to_db
 from dbrx_api.workflow.orchestrator.db_persist import persist_recipients_to_db
 from dbrx_api.workflow.orchestrator.db_persist import persist_shares_to_db
 from dbrx_api.workflow.orchestrator.db_persist import propagate_share_ids_to_pipelines
-from dbrx_api.workflow.orchestrator.pipeline_cleanup import cleanup_orphaned_pipelines
+from dbrx_api.workflow.orchestrator.pipeline_flow import _ensure_pipeline_catalog_and_schema
 from dbrx_api.workflow.orchestrator.pipeline_flow import _rollback_pipelines
 from dbrx_api.workflow.orchestrator.pipeline_flow import delete_pipelines_for_removed_assets
 from dbrx_api.workflow.orchestrator.pipeline_flow import ensure_pipelines
 from dbrx_api.workflow.orchestrator.pipeline_flow import refresh_and_attach_pipeline_targets
+from dbrx_api.workflow.orchestrator.provisioning import _build_per_share_recipient_context
+from dbrx_api.workflow.orchestrator.provisioning import _build_refresh_failure_warnings
 from dbrx_api.workflow.orchestrator.provisioning import _build_retry_yaml_message
 from dbrx_api.workflow.orchestrator.provisioning import propagate_shared_pipeline_configs
 from dbrx_api.workflow.orchestrator.provisioning import validate_metadata
@@ -47,6 +49,7 @@ from dbrx_api.workflow.orchestrator.recipient_flow import _rollback_recipients
 from dbrx_api.workflow.orchestrator.recipient_flow import apply_deferred_token_operations
 from dbrx_api.workflow.orchestrator.recipient_flow import ensure_recipients
 from dbrx_api.workflow.orchestrator.share_flow import _rollback_shares
+from dbrx_api.workflow.orchestrator.share_flow import apply_share_tags
 from dbrx_api.workflow.orchestrator.share_flow import ensure_shares
 from dbrx_api.workflow.orchestrator.status_tracker import StatusTracker
 from loguru import logger
@@ -119,7 +122,7 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
         logger.info(f"Target workspace: {workspace_url}")
 
         # Validate metadata before proceeding
-        current_step = "Step 0/9: Validating metadata and configuration"
+        current_step = "Step 0/11: Validating metadata and configuration"
         await tracker.update(current_step)
         validate_metadata(config["metadata"])
         propagate_shared_pipeline_configs(config)
@@ -133,7 +136,7 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
         logger.info(f"Update scope: recipients={has_recipients}, shares={has_shares}")
 
         # Step 1: Initialize
-        current_step = "Step 1/9: Initializing update"
+        current_step = "Step 1/11: Initializing update"
         await tracker.update(current_step)
 
         # Step 2: Ensure recipients (Databricks only — no DB writes)
@@ -141,7 +144,7 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
         recipient_warnings: list[str] = []
         deferred_token_ops: list = []
         if has_recipients:
-            current_step = "Step 2/9: Creating/updating recipients (non-token ops)"
+            current_step = "Step 2/11: Creating/updating recipients (non-token ops)"
             await tracker.update(current_step)
             recipient_warnings, deferred_token_ops = await ensure_recipients(
                 workspace_url=workspace_url,
@@ -153,12 +156,133 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
             )
         else:
             logger.info("No recipients section - skipping recipient updates")
-            await tracker.update("Step 2/9: Skipping recipients (not in config)")
+            await tracker.update("Step 2/11: Skipping recipients (not in config)")
 
-        # Step 3: Ensure shares WITHOUT asset additions (Databricks only — no DB writes)
-        # Assets are deferred until after pipeline refresh (Step 5).
+        # Step 3: Validate recipient references in shares (3-tier: YAML → DB → Databricks)
         if has_shares:
-            current_step = "Step 3/9: Creating/updating shares (without assets — pipeline-first)"
+            current_step = "Step 3/11: Validating recipient references"
+            await tracker.update(current_step)
+            logger.info("Validating that all recipients referenced in shares exist...")
+
+            yaml_recipients = {r["name"] for r in config.get("recipient", [])}
+
+            referenced_recipients = set()
+            for share_cfg in config["share"]:
+                referenced_recipients.update(share_cfg.get("recipients", []))
+                referenced_recipients.update(share_cfg.get("recipients_to_add", []))
+
+            unknown_recipients = referenced_recipients - yaml_recipients
+
+            if unknown_recipients:
+                logger.info(
+                    f"Found {len(unknown_recipients)} recipient(s) not in YAML, "
+                    "checking database then Databricks..."
+                )
+
+                still_unknown = set()
+                for rname in unknown_recipients:
+                    try:
+                        db_rows = await recipient_repo.list_by_recipient_name(rname)
+                        if db_rows:
+                            logger.info(f"✓ Recipient '{rname}' found in database (previously provisioned)")
+                        else:
+                            still_unknown.add(rname)
+                    except Exception as db_err:
+                        logger.warning(f"DB lookup failed for recipient '{rname}': {db_err}")
+                        still_unknown.add(rname)
+
+                if still_unknown:
+                    logger.info(f"{len(still_unknown)} recipient(s) not in DB, checking Databricks...")
+                    from dbrx_api.dltshr.recipient import get_recipients
+
+                    missing_recipients = []
+                    for rname in still_unknown:
+                        try:
+                            existing = get_recipients(rname, workspace_url)
+                            if existing:
+                                logger.info(f"✓ Recipient '{rname}' found in Databricks (not in YAML or DB)")
+                            else:
+                                missing_recipients.append(rname)
+                        except Exception as dbrx_err:
+                            logger.warning(f"Could not verify recipient '{rname}' in Databricks: {dbrx_err}")
+                            logger.warning(f"Assuming recipient '{rname}' exists (verification failed)")
+
+                    if missing_recipients:
+                        missing_sorted = sorted(missing_recipients)
+                        per_share_lines = _build_per_share_recipient_context(
+                            config["share"],
+                            set(missing_sorted),
+                        )
+                        error_msg = (
+                            f"Recipient validation failed.\n\n"
+                            f"The following recipients do not exist anywhere:\n"
+                            + "".join(f"  - {n}\n" for n in missing_sorted)
+                            + "\n"
+                            f"These recipients were:\n"
+                            f"  - NOT found in the database (no prior provisioning record)\n"
+                            f"  - NOT found in Databricks workspace ({workspace_url})\n"
+                            f"  - NOT declared in the 'recipient' section of this YAML\n\n"
+                            f"To fix this, define the missing recipients in your YAML "
+                            f"under the 'recipient' section:\n\n"
+                            f"  recipient:\n"
+                            + "".join(f"    - name: {n}\n      type: D2O  # or D2D\n" for n in missing_sorted)
+                            + "\n"
+                            f"Then reference them under your share:\n\n" + per_share_lines + "\n"
+                            f"No shares were created or modified. All changes have been rolled back."
+                        )
+                        raise ValueError(error_msg)
+
+            logger.success("All recipient references validated successfully")
+        else:
+            await tracker.update("Step 3/11: Skipping recipient validation (no shares)")
+
+        # Step 4: Ensure delta_share catalogs/schemas exist and apply tags
+        if has_shares:
+            current_step = "Step 4/11: Ensuring delta_share catalogs, schemas, and tags"
+            await tracker.update(current_step)
+            from dbrx_api.jobs.dbrx_catalog import ensure_catalog_and_schema
+
+            for share_config_item in config["share"]:
+                delta_share_meta = share_config_item.get("delta_share") or {}
+                ext_cat = delta_share_meta.get("ext_catalog_name", "")
+                ext_sch = delta_share_meta.get("ext_schema_name", "")
+                share_tags = delta_share_meta.get("tags") or share_config_item.get("tags") or []
+
+                if ext_cat and ext_sch:
+                    s_name = share_config_item.get("name", "?")
+                    logger.info(f"Share '{s_name}': ensuring catalog '{ext_cat}' and schema '{ext_cat}.{ext_sch}'")
+                    result = ensure_catalog_and_schema(
+                        workspace_url=workspace_url,
+                        catalog_name=ext_cat,
+                        schema_name=ext_sch,
+                    )
+                    logger.info(f"Share '{s_name}': {result['message']}")
+
+                    if share_tags:
+                        logger.info(f"Share '{s_name}': applying tags {share_tags} to catalog/schema")
+                        tag_result = apply_share_tags(
+                            workspace_url=workspace_url,
+                            catalog_name=ext_cat,
+                            schema_name=ext_sch,
+                            tags=share_tags,
+                        )
+                        cat_applied = tag_result.get("catalog_tags_applied", [])
+                        sch_applied = tag_result.get("schema_tags_applied", [])
+                        if cat_applied or sch_applied:
+                            logger.info(
+                                f"Share '{s_name}': tags applied — " f"catalog: {cat_applied}, schema: {sch_applied}"
+                            )
+                        else:
+                            logger.info(f"Share '{s_name}': all tags already present")
+
+            logger.success("Delta share catalog/schema validation and tag application complete")
+        else:
+            await tracker.update("Step 4/11: Skipping delta_share validation (no shares)")
+
+        # Step 5: Ensure shares WITHOUT asset additions (Databricks only — no DB writes)
+        # Assets are deferred until after pipeline refresh (Step 7).
+        if has_shares:
+            current_step = "Step 5/11: Creating/updating shares (without assets — pipeline-first)"
             await tracker.update(current_step)
             await ensure_shares(
                 workspace_url=workspace_url,
@@ -170,9 +294,10 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                 added_assets_per_share=added_assets_per_share,
                 defer_asset_additions=True,
                 pending_asset_additions=pending_asset_additions,
+                pipeline_repo=pipeline_repo,
             )
 
-            # Step 3.5: Delete pipelines for removed assets (DB-first, Databricks fallback)
+            # Step 5.5: Delete pipelines for removed assets (DB-first, Databricks fallback)
             for item in removed_assets_per_share:
                 deleted_pipelines = await delete_pipelines_for_removed_assets(
                     workspace_url=workspace_url,
@@ -182,6 +307,7 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                     ext_catalog_name=item.get("ext_catalog_name"),
                     ext_schema_name=item.get("ext_schema_name"),
                     share_repo=share_repo,
+                    target_assets=item.get("target_assets"),
                 )
                 if deleted_pipelines:
                     updated_resources.setdefault("deleted_pipelines", []).extend(deleted_pipelines)
@@ -191,11 +317,11 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                     )
         else:
             logger.info("No shares section - skipping share updates")
-            await tracker.update("Step 3/9: Skipping shares (not in config)")
+            await tracker.update("Step 5/11: Skipping shares (not in config)")
 
-        # Step 4: Ensure pipelines (Databricks only — no DB writes)
+        # Step 6: Ensure pipelines (Databricks only — no DB writes)
         if has_shares:
-            current_step = "Step 4/9: Updating pipelines"
+            current_step = "Step 6/11: Updating pipelines"
             await tracker.update(current_step)
             await ensure_pipelines(
                 workspace_url=workspace_url,
@@ -203,13 +329,14 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                 rollback_list=pipeline_rollback_list,
                 db_entries=pipeline_db_entries,
                 created_resources=updated_resources,
+                pipeline_repo=pipeline_repo,
             )
 
-            # Step 5: Refresh newly created pipelines and attach TARGET assets to shares.
+            # Step 7: Refresh newly created pipelines and attach TARGET assets to shares.
             # NOTE: From this point onward, failures must NOT trigger rollback.
             past_refresh_point = True
             if pipeline_db_entries:
-                current_step = "Step 5/9: Refreshing pipelines and attaching target assets to shares"
+                current_step = "Step 7/11: Refreshing pipelines and attaching target assets to shares"
                 await tracker.update(current_step)
                 failed_refreshes = await refresh_and_attach_pipeline_targets(
                     workspace_url=workspace_url,
@@ -222,25 +349,25 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                     failed_names = [f["pipeline_name"] for f in failed_refreshes]
                     logger.warning(f"Pipeline refresh failures (targets not attached): {failed_names}")
 
-            await tracker.update("Step 5/9: Pipeline schedules updated")
+            await tracker.update("Step 7/11: Pipeline schedules updated")
             logger.info(f"Schedule updates: {len(updated_resources.get('schedules', []))} schedules created/updated")
         else:
-            await tracker.update("Step 4/9: Skipping pipelines (not in config)")
-            await tracker.update("Step 5/9: Skipping schedules (no pipelines)")
+            await tracker.update("Step 6/11: Skipping pipelines (not in config)")
+            await tracker.update("Step 7/11: Skipping schedules (no pipelines)")
 
-        # Step 6: Apply deferred D2O token operations (rotation, expiry).
+        # Step 8: Apply deferred D2O token operations (rotation, expiry).
         # These run AFTER all other Databricks ops so that rollback of
         # recipients/shares/pipelines stays clean if those fail first.
         token_warnings: list[str] = []
         if deferred_token_ops:
-            current_step = "Step 6/9: Applying D2O token operations (rotation/expiry)"
+            current_step = "Step 8/11: Applying D2O token operations (rotation/expiry)"
             await tracker.update(current_step)
             token_warnings = apply_deferred_token_operations(
                 deferred_token_ops, workspace_url, activation_token_entries, recipient_db_entries
             )
 
         # ALL Databricks ops succeeded → persist to DB
-        current_step = "Step 7/9: Persisting to database"
+        current_step = "Step 9/11: Persisting to database"
         await tracker.update(current_step)
 
         configurator = config["metadata"]["configurator"]
@@ -260,25 +387,21 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
         # Propagate current share_ids to any pipeline records that pre-date this
         # provisioning run and still reference a stale (old) share_id.
         if share_name_to_id:
-            await propagate_share_ids_to_pipelines(share_name_to_id, pipeline_repo)
+            await propagate_share_ids_to_pipelines(share_name_to_id, pipeline_repo, configurator)
 
-        # Step 8: Clean up orphaned pipelines (whose assets were removed from shares)
-        # Re-enabled with enhanced debug logging to diagnose share lookup issues
-        if has_shares:
-            current_step = "Step 8/9: Cleaning up orphaned pipelines"
-            await tracker.update(current_step)
-            logger.info("Starting pipeline cleanup with DEBUG logging enabled")
-            try:
-                await cleanup_orphaned_pipelines(
-                    share_pack_id=share_pack_id,
-                    workspace_url=workspace_url,
-                    pipeline_repo=pipeline_repo,
-                    share_repo=share_repo,
-                )
-            except Exception as cleanup_err:
-                logger.opt(exception=True).warning(f"Pipeline cleanup failed (non-fatal): {cleanup_err}")
-        else:
-            await tracker.update("Step 8/9: Skipping pipeline cleanup")
+        # Step 10: Pipeline cleanup — DISABLED for UPDATE strategy.
+        # cleanup_orphaned_pipelines compares pipeline source_assets against
+        # share_assets, but our governance rule ensures source assets are NEVER
+        # in shares (only target assets are attached).  This causes the cleanup
+        # to incorrectly treat every pipeline as orphaned and delete it.
+        # Step 5.5 (delete_pipelines_for_removed_assets) already handles
+        # explicit removals, and step 6 (ensure_pipelines) handles updates.
+        current_step = "Step 10/11: Skipping orphan cleanup (UPDATE strategy)"
+        await tracker.update(current_step)
+        logger.info(
+            "Skipping cleanup_orphaned_pipelines for UPDATE strategy — "
+            "pipeline deletions are handled explicitly via share_assets_to_remove at step 5.5"
+        )
 
         # Determine if any changes were made
         # Check if all db_entries have action='unchanged' (no changes)
@@ -316,8 +439,25 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
         # Collect all warnings from provisioning steps
         all_warnings = list(recipient_warnings) + token_warnings
 
-        # Mark as completed or failed with appropriate message
+        # Build actionable warnings for any pipeline refresh/attachment failures
         num_refresh_failures = len(failed_refreshes)
+        if num_refresh_failures:
+            refresh_warnings = _build_refresh_failure_warnings(failed_refreshes)
+            retry_msg = _build_retry_yaml_message(failed_refreshes, config)
+            refresh_warnings.append(retry_msg)
+            all_warnings.extend(refresh_warnings)
+            logger.warning(
+                f"Share pack {share_pack_id}: {num_refresh_failures} pipeline(s) failed "
+                "refresh/attachment — completing with warnings"
+            )
+            logger.info(
+                f"Updated: {len(updated_resources['recipients'])} recipients, "
+                f"{len(updated_resources['shares'])} shares, "
+                f"{len(updated_resources['pipelines'])} pipelines, "
+                f"{len(updated_resources['schedules'])} schedules"
+            )
+
+        # Mark as completed (with warnings if any)
         if all_unchanged:
             completion_message = "Already up to date with share pack data"
             logger.info(f"Share pack {share_pack_id} is already up to date - no changes needed")
@@ -325,28 +465,6 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                 await tracker.complete_with_warnings(completion_message, all_warnings)
             else:
                 await tracker.complete(completion_message)
-        elif num_refresh_failures:
-            # Partial success: resources updated but some pipelines failed refresh/attachment.
-            # Mark as FAILED with detailed retry YAML so the user knows how to fix it.
-            retry_msg = _build_retry_yaml_message(failed_refreshes, config)
-            error_detail = (
-                f"Update partially completed for {share_pack_id}.\n"
-                f"{num_refresh_failures} pipeline(s) failed refresh/attachment.\n"
-                f"{total_created} created, {total_updated} updated.\n\n"
-                f"{retry_msg}"
-            )
-            logger.warning(f"Share pack {share_pack_id} partially completed with {num_refresh_failures} failure(s)")
-            logger.info(
-                f"Updated: {len(updated_resources['recipients'])} recipients, "
-                f"{len(updated_resources['shares'])} shares, "
-                f"{len(updated_resources['pipelines'])} pipelines, "
-                f"{len(updated_resources['schedules'])} schedules"
-            )
-            await tracker.fail(
-                error_detail,
-                f"Partial: {total_created} created, {total_updated} updated, "
-                f"{num_refresh_failures} pipeline refresh(es) failed",
-            )
         else:
             completion_message = f"Completed ({total_created} created, {total_updated} updated)"
             logger.success(f"Share pack {share_pack_id} updated successfully")
@@ -401,7 +519,7 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                         pipeline_db_entries, share_pack_id, share_name_to_id, share_repo, pipeline_repo, configurator
                     )
                 if share_name_to_id:
-                    await propagate_share_ids_to_pipelines(share_name_to_id, pipeline_repo)
+                    await propagate_share_ids_to_pipelines(share_name_to_id, pipeline_repo, configurator)
                 logger.info("DB persistence after post-refresh failure completed successfully.")
             except Exception as db_err:
                 logger.error(f"DB persistence after post-refresh failure also failed: {db_err}", exc_info=True)
@@ -595,6 +713,8 @@ async def _create_pipeline(
             logger.error(error_msg)
             raise ValueError(error_msg)
 
+        _ensure_pipeline_catalog_and_schema(workspace_url, pipeline_name, pipeline_config, share_config)
+
         # Build configuration
         configuration = {
             "pipelines.source_table": source_asset,
@@ -608,6 +728,11 @@ async def _create_pipeline(
 
         logger.info(f"Creating pipeline: {pipeline_name} (source: {source_asset}, target: {target_asset})")
 
+        # Merge notification + notification_to_add into a single deduplicated list
+        _base_notifs = pipeline_config.get("notification", [])
+        _to_add_notifs = pipeline_config.get("notification_to_add") or []
+        _merged_notifs = list(dict.fromkeys(_base_notifs + _to_add_notifs))
+
         # Dispatch to serverless or cluster SDK
         if pipeline_config.get("serverless", True):
             result = create_dlt_pipeline_serverless(
@@ -616,7 +741,7 @@ async def _create_pipeline(
                 target_catalog_name=ext_catalog,
                 target_schema_name=ext_schema,
                 configuration=configuration,
-                notifications_list=pipeline_config.get("notification", []),
+                notifications_list=_merged_notifs,
                 tags=pipeline_config.get("tags", {}),
                 serverless=True,
             )
@@ -627,7 +752,7 @@ async def _create_pipeline(
                 target_catalog_name=ext_catalog,
                 target_schema_name=ext_schema,
                 configuration=configuration,
-                notifications_list=pipeline_config.get("notification", []),
+                notifications_list=_merged_notifs,
                 tags=pipeline_config.get("tags", {}),
                 cluster_config=pipeline_config.get("cluster_config"),
             )
@@ -675,17 +800,17 @@ async def _create_pipeline(
                         share_pack_id=share_pack_id,
                         pipeline_name=pipeline_name,
                         databricks_pipeline_id=result.pipeline_id,
-                        asset_name=target_asset,
                         source_table=source_asset,
-                        target_table=target_asset,
+                        target_table=f"{ext_catalog}.{ext_schema}.{target_asset}",
                         scd_type=pipeline_config.get("scd_type", "2"),
                         key_columns=pipeline_config.get("key_columns", ""),
                         schedule_type=schedule_type,
                         cron_expression=cron_expr,
                         timezone=timezone,
                         serverless=pipeline_config.get("serverless", False),
+                        cluster_config=pipeline_config.get("cluster_config"),
                         tags=pipeline_config.get("tags", {}),
-                        notification_emails=pipeline_config.get("notification", []),
+                        notification_emails=_merged_notifs,
                         created_by="orchestrator",
                     )
                     logger.debug(f"Tracked pipeline {pipeline_name} in database (id: {pipeline_id_db})")
@@ -849,6 +974,8 @@ async def _update_pipeline_configuration(
             or existing_pipeline.spec.target
         )
 
+        _ensure_pipeline_catalog_and_schema(workspace_url, pipeline_name, pipeline_config, share_config)
+
         logger.info(f"Updating pipeline configuration for {pipeline_name}")
         logger.debug(f"Updated configuration: {configuration}")
 
@@ -857,15 +984,17 @@ async def _update_pipeline_configuration(
         if not libraries:
             logger.warning(f"No libraries found in existing pipeline {pipeline_name}")
 
-        # Build notifications list
+        # Build notifications list (merge notification + notification_to_add)
         notifications_list = pipeline_config.get("notification", [])
+        _to_add = pipeline_config.get("notification_to_add") or []
+        _merged_notif_list = list(dict.fromkeys(notifications_list + _to_add))
         notifications = None
-        if notifications_list:
+        if _merged_notif_list:
             from databricks.sdk.service.pipelines import Notifications
 
             notifications = [
                 Notifications(
-                    email_recipients=notifications_list,
+                    email_recipients=_merged_notif_list,
                     alerts=[
                         "on-update-failure",
                         "on-update-fatal-failure",
@@ -876,6 +1005,9 @@ async def _update_pipeline_configuration(
             ]
 
         # Update pipeline configuration
+        desired_serverless = pipeline_config.get("serverless")
+        desired_cluster_config = pipeline_config.get("cluster_config") if desired_serverless is False else None
+
         result = update_pipeline_target_configuration(
             dltshr_workspace_url=workspace_url,
             pipeline_id=pipeline_id,
@@ -886,7 +1018,8 @@ async def _update_pipeline_configuration(
             libraries=libraries,
             notifications=notifications,
             tags=pipeline_config.get("tags"),
-            serverless=pipeline_config.get("serverless"),
+            serverless=desired_serverless,
+            cluster_config=desired_cluster_config,
         )
 
         if isinstance(result, str):
@@ -935,7 +1068,7 @@ async def _update_pipeline_schedule(
 
     try:
         # Get existing schedules for this pipeline
-        schedules, _ = list_schedules(
+        schedules = list_schedules(
             dltshr_workspace_url=workspace_url,
             pipeline_id=pipeline_id,
         )
@@ -1116,7 +1249,12 @@ async def _create_schedule(
                 cron_expression=cron_expression,
                 time_zone=timezone,
                 paused=False,
-                email_notifications=pipeline_config.get("notification", []),
+                email_notifications=list(
+                    dict.fromkeys(
+                        (pipeline_config.get("notification") or [])
+                        + (pipeline_config.get("notification_to_add") or [])
+                    )
+                ),
                 tags=pipeline_config.get("tags", {}),
                 description=pipeline_config.get("description"),
             )
@@ -1126,7 +1264,7 @@ async def _create_schedule(
                     logger.info(f"Job {job_name} already exists - verifying schedule is active")
                     # Verify the existing schedule
                     try:
-                        schedules_verify, _ = list_schedules(workspace_url, pipeline_id)
+                        schedules_verify = list_schedules(workspace_url, pipeline_id)
                         if schedules_verify:
                             logger.success(f"Schedule for {pipeline_name} exists and is active (job: {job_name})")
                         else:

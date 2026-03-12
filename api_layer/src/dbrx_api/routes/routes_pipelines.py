@@ -66,7 +66,6 @@ async def _sync_pipeline_to_db(request: Request, pipeline_name: str, workspace_u
         await repo.create_or_upsert_from_api(
             pipeline_name=pipeline_name,
             databricks_pipeline_id=pipeline.pipeline_id,
-            asset_name=pipeline_name,
             source_table=source_table,
             target_table=target_table,
             serverless=serverless,
@@ -333,7 +332,7 @@ async def create_dlt_pipeline(
 
     # Dispatch to serverless or cluster SDK based on request
     if create_request.serverless:
-        logger.info("Creating serverless pipeline", pipeline_name=pipeline_name)
+        logger.info("Creating serverless pipeline", pipeline_name=pipeline_name, continuous=create_request.continuous)
         pipeline = create_pipeline_serverless_sdk(
             dltshr_workspace_url=workspace_url,
             pipeline_name=pipeline_name,
@@ -343,6 +342,7 @@ async def create_dlt_pipeline(
             notifications_list=create_request.notifications_list,
             tags=create_request.tags,
             serverless=True,
+            continuous=create_request.continuous,
         )
     else:
         cluster_config_dict = create_request.cluster_config.model_dump() if create_request.cluster_config else None
@@ -382,7 +382,6 @@ async def create_dlt_pipeline(
             await repo.create_or_upsert_from_api(
                 pipeline_name=pipeline_name,
                 databricks_pipeline_id=pipeline.pipeline_id,
-                asset_name=pipeline_name,
                 source_table=source_table,
                 target_table=target_table,
                 created_by="api",

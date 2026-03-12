@@ -9,12 +9,15 @@ from typing import Any
 from typing import Dict
 from typing import List
 from typing import Optional
+from typing import Union
 from uuid import UUID
 from uuid import uuid4
 
 import asyncpg
 from dbrx_api.workflow.db.repository_base import BaseRepository
 from dbrx_api.workflow.db.scd2 import _normalize_row
+
+NotificationData = Union[List[str], Dict[str, List[str]], None]
 
 
 def _normalize_json_data(data: Any) -> Any:
@@ -60,7 +63,6 @@ class PipelineRepository(BaseRepository):
         share_pack_id: UUID,
         pipeline_name: str,
         databricks_pipeline_id: str,
-        asset_name: str,
         source_table: str,
         target_table: str,
         scd_type: str = "2",
@@ -69,9 +71,11 @@ class PipelineRepository(BaseRepository):
         cron_expression: str = "",
         timezone: str = "UTC",
         serverless: bool = False,
+        cluster_config: Optional[Dict[str, Any]] = None,
         tags: Dict[str, str] = None,
-        notification_emails: List[str] = None,
+        notification_emails: NotificationData = None,
         created_by: str = "orchestrator",
+        databricks_job_id: Optional[str] = None,
     ) -> UUID:
         """Create a new pipeline from provisioning.
 
@@ -80,30 +84,25 @@ class PipelineRepository(BaseRepository):
         SCD2 versioning is scoped per-share and deleting one share's record
         does not expire the other share's active row.
         """
-        # Look for an existing active record with the SAME share_id.
-        # Only reuse pipeline_id when the share matches — a different share
-        # referencing the same pipeline_name gets its own independent row.
         existing = await self.list_by_pipeline_name(pipeline_name)
         if existing:
             same_share = [r for r in existing if r.get("share_id") == share_id]
             if same_share:
                 pipeline_id = same_share[0]["pipeline_id"]
-            # else: different share → keep caller's pipeline_id (new independent entry)
         else:
-            # Also check soft-deleted records for the same share_id.
             deleted = await self.list_by_pipeline_name(pipeline_name, include_deleted=True)
             if deleted:
                 same_share_deleted = [r for r in deleted if r.get("share_id") == share_id]
                 if same_share_deleted:
                     pipeline_id = same_share_deleted[0]["pipeline_id"]
-            # else: no matching record → keep caller's pipeline_id
 
-        fields = {
+        _notif_default: Any = {} if notification_emails is None else notification_emails
+        fields: Dict[str, Any] = {
             "share_id": share_id,
             "share_pack_id": share_pack_id,
             "pipeline_name": pipeline_name,
             "databricks_pipeline_id": databricks_pipeline_id,
-            "asset_name": asset_name,
+            "databricks_job_id": databricks_job_id or "",
             "source_table": source_table,
             "target_table": target_table,
             "scd_type": scd_type,
@@ -112,8 +111,9 @@ class PipelineRepository(BaseRepository):
             "cron_expression": cron_expression,
             "cron_timezone": timezone,
             "serverless": serverless,
+            "cluster_config": json.dumps(_normalize_json_data(cluster_config or {})) if cluster_config else None,
             "tags": json.dumps(_normalize_json_data(tags or {})),
-            "notification_list": json.dumps(_normalize_json_data(notification_emails or [])),
+            "notification_list": json.dumps(_normalize_json_data(_notif_default)),
             "is_deleted": False,
             "request_source": "share_pack",
         }
@@ -126,7 +126,6 @@ class PipelineRepository(BaseRepository):
         share_pack_id: UUID,
         pipeline_name: str,
         databricks_pipeline_id: str,
-        asset_name: str,
         source_table: str,
         target_table: str,
         scd_type: str = "2",
@@ -135,10 +134,12 @@ class PipelineRepository(BaseRepository):
         cron_expression: str = "",
         timezone: str = "UTC",
         serverless: bool = False,
+        cluster_config: Optional[Dict[str, Any]] = None,
         tags: Optional[Dict[str, str]] = None,
-        notification_emails: Optional[List[str]] = None,
+        notification_emails: NotificationData = None,
         created_by: str = "orchestrator",
         pipeline_id: Optional[UUID] = None,
+        databricks_job_id: Optional[str] = None,
     ) -> UUID:
         """Create or update a pipeline in the data model (SCD2 + audit trail).
 
@@ -147,7 +148,6 @@ class PipelineRepository(BaseRepository):
         DB rows (distinct pipeline_id values).
         """
         if pipeline_id is None:
-            # First: try current share pack, matching BOTH pipeline_name and share_id.
             existing_list = await self.list_by_share_pack(share_pack_id)
             match = next(
                 (
@@ -158,12 +158,10 @@ class PipelineRepository(BaseRepository):
                 None,
             )
             if not match:
-                # Fallback: search across ALL share packs by name, still scoped to same share_id.
                 all_records = await self.list_by_pipeline_name(pipeline_name)
                 same_share = [r for r in all_records if r.get("share_id") == share_id]
                 match = same_share[0] if same_share else None
             if not match:
-                # Final fallback: check soft-deleted records for the same share_id.
                 deleted_records = await self.list_by_pipeline_name(pipeline_name, include_deleted=True)
                 same_share_deleted = [r for r in deleted_records if r.get("share_id") == share_id]
                 match = same_share_deleted[0] if same_share_deleted else None
@@ -172,12 +170,13 @@ class PipelineRepository(BaseRepository):
         else:
             is_update = await self.exists(pipeline_id)
         change_reason = "Updated from share pack provisioning" if is_update else "Provisioned from share pack"
-        fields = {
+        _notif_default: Any = {} if notification_emails is None else notification_emails
+        fields: Dict[str, Any] = {
             "share_id": share_id,
             "share_pack_id": share_pack_id,
             "pipeline_name": pipeline_name,
             "databricks_pipeline_id": databricks_pipeline_id,
-            "asset_name": asset_name,
+            "databricks_job_id": databricks_job_id or "",
             "source_table": source_table,
             "target_table": target_table,
             "scd_type": scd_type,
@@ -186,8 +185,9 @@ class PipelineRepository(BaseRepository):
             "cron_expression": cron_expression,
             "cron_timezone": timezone,
             "serverless": serverless,
+            "cluster_config": json.dumps(_normalize_json_data(cluster_config or {})) if cluster_config else None,
             "tags": json.dumps(_normalize_json_data(tags or {})),
-            "notification_list": json.dumps(_normalize_json_data(notification_emails or [])),
+            "notification_list": json.dumps(_normalize_json_data(_notif_default)),
             "is_deleted": False,
             "request_source": "share_pack",
         }
@@ -215,21 +215,20 @@ class PipelineRepository(BaseRepository):
         self,
         pipeline_name: str,
         databricks_pipeline_id: str,
-        asset_name: str = "",
         source_table: str = "",
         target_table: str = "",
         schedule_type: str = "CRON",
         cron_expression: str = "",
         timezone: str = "UTC",
         serverless: bool = False,
+        cluster_config: Optional[Dict[str, Any]] = None,
         key_columns: str = "",
         scd_type: str = "2",
         tags: Optional[Dict[str, str]] = None,
-        notification_emails: Optional[List[str]] = None,
+        notification_emails: NotificationData = None,
         created_by: str = "api",
     ) -> UUID:
-        """
-        Create or update a pipeline record from direct API/APIM.
+        """Create or update a pipeline record from direct API/APIM.
 
         When tags or notification_emails are provided, they replace the stored values.
         This is used after any Databricks pipeline mutation to keep the DB in sync.
@@ -238,10 +237,8 @@ class PipelineRepository(BaseRepository):
         if existing_list:
             pipeline_id = existing_list[0]["pipeline_id"]
             change_reason = "Updated via API"
-            # Preserve share_pack_id and share_id from existing record (not available from Databricks API)
             existing_share_pack_id = existing_list[0].get("share_pack_id")
             existing_share_id = existing_list[0].get("share_id")
-            # Preserve schedule fields from existing record when not provided
             existing_schedule_type = existing_list[0].get("schedule_type", "CRON") or "CRON"
             existing_cron = existing_list[0].get("cron_expression", "") or ""
             existing_tz = existing_list[0].get("cron_timezone", "UTC") or "UTC"
@@ -254,16 +251,15 @@ class PipelineRepository(BaseRepository):
             existing_cron = ""
             existing_tz = "UTC"
 
-        asset = asset_name or pipeline_name
         source = source_table or pipeline_name
         target = target_table or pipeline_name
+        _notif_default: Any = {} if notification_emails is None else notification_emails
 
         fields: Dict[str, Any] = {
             "share_pack_id": existing_share_pack_id,
             "share_id": existing_share_id,
             "pipeline_name": pipeline_name,
             "databricks_pipeline_id": databricks_pipeline_id,
-            "asset_name": asset,
             "source_table": source,
             "target_table": target,
             "scd_type": scd_type,
@@ -272,8 +268,9 @@ class PipelineRepository(BaseRepository):
             "cron_expression": cron_expression or existing_cron,
             "cron_timezone": timezone or existing_tz,
             "serverless": serverless,
+            "cluster_config": json.dumps(_normalize_json_data(cluster_config or {})) if cluster_config else None,
             "tags": json.dumps(_normalize_json_data(tags or {})),
-            "notification_list": json.dumps(_normalize_json_data(notification_emails or [])),
+            "notification_list": json.dumps(_normalize_json_data(_notif_default)),
             "is_deleted": False,
             "request_source": "api",
         }

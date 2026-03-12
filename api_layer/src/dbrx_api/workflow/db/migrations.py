@@ -197,6 +197,29 @@ async def _run_incremental_migrations_impl(conn: asyncpg.Connection) -> None:
     # application.  Previous migrations may have added them to existing databases;
     # they are harmless dead columns and will be dropped in a future cleanup release.
 
+    # Add cluster_config column to pipelines table (existing DBs)
+    try:
+        await conn.execute(
+            """
+            ALTER TABLE deltashare.pipelines
+            ADD COLUMN IF NOT EXISTS cluster_config JSONB DEFAULT NULL
+            """
+        )
+    except Exception as cc_err:
+        logger.warning(f"Column cluster_config on pipelines (may already exist): {cc_err}")
+
+    # Drop obsolete columns from pipelines (replaced by 3-tier target_table)
+    for obsolete_col in ("name_prefix", "asset_name"):
+        try:
+            await conn.execute(
+                f"""
+                ALTER TABLE deltashare.pipelines
+                DROP COLUMN IF EXISTS {obsolete_col}
+                """
+            )
+        except Exception as drop_err:
+            logger.warning(f"Drop pipelines.{obsolete_col} (may already be gone): {drop_err}")
+
     # Allow NULL share_pack_id / share_id for API-created rows
     for table, col in (
         ("recipients", "share_pack_id"),

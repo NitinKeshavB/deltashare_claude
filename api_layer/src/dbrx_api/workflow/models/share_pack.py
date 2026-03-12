@@ -347,18 +347,70 @@ class PipelineConfig(BaseModel):
         str
     ] = None  # Target table name for the pipeline (catalog.schema.table) - used as pipelines.target_table
     description: Optional[str] = Field(default="", alias="comment")  # Pipeline/schedule description (accepts both)
-    schedule: Union[CronSchedule, str, Dict[str, Any]]  # Cron schedule, "continuous", or old v1.0 dict format
+    schedule: Optional[Union[CronSchedule, str, Dict[str, Any]]] = None
     notification: List[str] = Field(default_factory=list)  # Email/AD group list
+    notification_type: List[str] = Field(
+        default_factory=lambda: ["start", "failure", "success"],
+    )
+    notification_to_add: Optional[List[str]] = Field(
+        default=None,
+        description="Emails/AD groups to append to existing notification recipients (UPDATE strategy)",
+    )
+    notification_to_remove: Optional[Dict[str, List[str]]] = Field(
+        default=None,
+        description="Emails/AD groups to remove, keyed by type: {on_failure: [...], on_start: [...], on_success: [...]}",
+    )
     tags: Dict[str, str] = Field(default_factory=dict)  # Key-value tags
     serverless: bool = True  # Use serverless compute (default: True)
+    continuous: bool = False  # Run pipeline in continuous mode (serverless only)
     cluster_config: Optional[Dict[str, Any]] = None  # Cluster config when serverless=False
     scd_type: str = "2"  # "1", "2", or "full_refresh"
     key_columns: str = ""  # Comma-separated (required for SCD2)
     ext_catalog_name: Optional[str] = None  # Override target catalog (falls back to delta_share config)
     ext_schema_name: Optional[str] = None  # Override target schema (falls back to delta_share config)
+    reuse: bool = False  # Attach an existing Databricks pipeline to this share (no modifications)
+    full_refresh: bool = False  # Trigger a full refresh after pipeline update (UPDATE strategy only)
 
     class Config:
         populate_by_name = True  # Allow both 'description' and 'comment'
+
+    @model_validator(mode="after")
+    def validate_continuous_requires_serverless(self) -> "PipelineConfig":
+        """Continuous mode is only supported on serverless pipelines."""
+        if self.continuous and not self.serverless:
+            raise ValueError(
+                "continuous=True requires serverless=True. " "Cluster pipelines do not support continuous mode."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def validate_reuse_relaxes_schedule(self) -> "PipelineConfig":
+        """When reuse=True, schedule/notification/compute fields are ignored (pipeline already exists)."""
+        if self.reuse:
+            return self
+        return self
+
+    @field_validator("notification_type")
+    @classmethod
+    def validate_notification_type(cls, v: List[str]) -> List[str]:
+        """Validate notification types are valid event types."""
+        allowed = {"start", "failure", "success"}
+        invalid = [t for t in v if t not in allowed]
+        if invalid:
+            raise ValueError(f"Invalid notification_type(s): {invalid}. Allowed: {sorted(allowed)}")
+        return v
+
+    @field_validator("notification_to_remove")
+    @classmethod
+    def validate_notification_to_remove(cls, v: Optional[Dict[str, List[str]]]) -> Optional[Dict[str, List[str]]]:
+        """Validate notification_to_remove keys are valid event types."""
+        if v is None:
+            return v
+        allowed_keys = {"on_failure", "on_start", "on_success"}
+        invalid = [k for k in v if k not in allowed_keys]
+        if invalid:
+            raise ValueError(f"Invalid notification_to_remove key(s): {invalid}. " f"Allowed: {sorted(allowed_keys)}")
+        return v
 
     @field_validator("name_prefix")
     @classmethod
@@ -484,6 +536,14 @@ class ShareConfig(BaseModel):
     share_assets_to_add: List[str] = Field(default_factory=list)  # Assets to add to share
     share_assets_to_remove: List[str] = Field(default_factory=list)  # Assets to remove from share
 
+    # Target-based removal (UPDATE only): Remove specific pipeline targets by 3-tier name.
+    # Use when a source feeds multiple pipelines with different targets; removes only the
+    # specified target's pipeline without affecting siblings.
+    target_assets_to_remove: List[str] = Field(
+        default_factory=list,
+        description="3-tier target names (ext_catalog.ext_schema.target_table) to remove",
+    )
+
     # Recipient Management - Two approaches:
     # Approach 1: Declarative - specify complete desired state (for UPDATE strategy)
     recipients: List[str] = Field(default_factory=list)  # Complete list of recipients that should be attached
@@ -507,6 +567,46 @@ class ShareConfig(BaseModel):
         if not v or not v.strip():
             raise ValueError("share name cannot be empty")
         return v.strip()
+
+    @field_validator("share_assets", "share_assets_to_add", "share_assets_to_remove")
+    @classmethod
+    def validate_asset_qualified_names(cls, v: List[str]) -> List[str]:
+        """Validate that each asset is a 2-tier (catalog.schema) or 3-tier (catalog.schema.table) name."""
+        validated: List[str] = []
+        for asset in v:
+            name = str(asset).strip()
+            if not name:
+                raise ValueError("share asset names must not be empty")
+            parts = name.split(".")
+            if len(parts) < 2 or len(parts) > 3:
+                raise ValueError(
+                    f"Invalid asset '{name}': must be 2-tier (catalog.schema) "
+                    f"or 3-tier (catalog.schema.table), got {len(parts)} part(s)"
+                )
+            if any(not p.strip() for p in parts):
+                raise ValueError(f"Invalid asset '{name}': contains empty segment(s)")
+            validated.append(name)
+        return validated
+
+    @field_validator("target_assets_to_remove")
+    @classmethod
+    def validate_target_assets_to_remove(cls, v: List[str]) -> List[str]:
+        """Validate that each target asset is a 3-tier name (ext_catalog.ext_schema.target_table)."""
+        validated: List[str] = []
+        for asset in v:
+            name = str(asset).strip()
+            if not name:
+                raise ValueError("target_assets_to_remove must not contain empty strings")
+            parts = name.split(".")
+            if len(parts) != 3:
+                raise ValueError(
+                    f"Invalid target asset '{name}': target_assets_to_remove requires "
+                    f"3-tier names (ext_catalog.ext_schema.target_table), got {len(parts)} part(s)"
+                )
+            if any(not p.strip() for p in parts):
+                raise ValueError(f"Invalid target asset '{name}': contains empty segment(s)")
+            validated.append(name)
+        return validated
 
     @model_validator(mode="after")
     def validate_recipient_lists_no_overlap(self):
@@ -647,9 +747,19 @@ class SharePackConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_recipient_references(self):
-        """Ensure all recipient names referenced in shares exist in YAML.
+        """Intentional no-op: recipient existence is validated at provisioning time.
 
-        Note: Recipients not in YAML will be checked against Databricks during provisioning.
+        Full validation requires async DB and Databricks API calls that cannot
+        run inside a synchronous Pydantic validator.  The 3-tier check is
+        performed in ``provisioning.py`` / ``provisioning_update.py`` Step 3:
+
+        1. YAML ``recipient`` section (immediate, no I/O)
+        2. Database ``RecipientRepository.list_by_recipient_name`` (previously provisioned)
+        3. Databricks ``get_recipients`` SDK call (live workspace lookup)
+
+        If the recipient is not found in any tier the orchestrator raises a
+        ``ValueError`` with remediation instructions before any shares are
+        created or modified.
         """
         return self
 
