@@ -188,6 +188,7 @@ async def _delete_explicit_pipeline(
     share_pack_id: str,
     pending_soft_deletes: List[_SoftDelete],
     share_ids_being_deleted: Optional[Set[UUID]] = None,
+    known_databricks_pipeline_id: Optional[str] = None,
 ) -> None:
     """
     Delete a single pipeline from Databricks and queue its DB soft-delete.
@@ -200,16 +201,21 @@ async def _delete_explicit_pipeline(
     Queues a DB soft-delete even when the pipeline is not found in Databricks.
     Always syncs the DB record regardless of how the pipeline was originally discovered
     (covers API-created pipelines with share_id=NULL that are not in pipelines_list).
+
+    When known_databricks_pipeline_id is provided (from DB records), the Databricks
+    name-based search is skipped — the ID is used directly.
     """
-    dbrx_pipelines = list_pipelines_with_search_criteria(
-        dltshr_workspace_url=workspace_url,
-        filter_expr=name_prefix,
-    )
-    databricks_pipeline_id: Optional[str] = None
-    for p in dbrx_pipelines:
-        if p.name == name_prefix:
-            databricks_pipeline_id = p.pipeline_id
-            break
+    databricks_pipeline_id: Optional[str] = known_databricks_pipeline_id or None
+
+    if not databricks_pipeline_id:
+        dbrx_pipelines = list_pipelines_with_search_criteria(
+            dltshr_workspace_url=workspace_url,
+            filter_expr=name_prefix,
+        )
+        for p in dbrx_pipelines:
+            if p.name == name_prefix:
+                databricks_pipeline_id = p.pipeline_id
+                break
 
     if databricks_pipeline_id is None:
         logger.info("Pipeline '{}' does not exist in Databricks, skipping deletion", name_prefix)
@@ -317,12 +323,18 @@ async def _delete_explicit_pipelines_for_share(
 
 
 def _candidates_from_db(db_pipelines: List[Dict[str, Any]]) -> List[tuple]:
-    """Build (pipeline_name, source_asset) candidates from pre-loaded DB records."""
+    """Build (pipeline_name, source_asset, databricks_pipeline_id) candidates from pre-loaded DB records."""
     candidates: List[tuple] = []
     for pipe_rec in db_pipelines:
         pname: str = str(pipe_rec.get("pipeline_name") or "")
         if pname:
-            candidates.append((pname, str(pipe_rec.get("source_table") or "")))
+            candidates.append(
+                (
+                    pname,
+                    str(pipe_rec.get("source_table") or ""),
+                    str(pipe_rec.get("databricks_pipeline_id") or ""),
+                )
+            )
     return candidates
 
 
@@ -333,7 +345,7 @@ def _candidates_from_databricks(
     workspace_url: str,
 ) -> List[tuple]:
     """
-    Build (pipeline_name, source_asset) candidates by searching Databricks.
+    Build (pipeline_name, source_asset, databricks_pipeline_id) candidates by searching Databricks.
 
     Used as fallback when the DB has no active records for the share.
 
@@ -361,7 +373,7 @@ def _candidates_from_databricks(
         for p in dbrx_hits:
             if p.name and str(p.name) not in seen_names:
                 seen_names.add(str(p.name))
-                candidates.append((str(p.name), ""))
+                candidates.append((str(p.name), "", str(p.pipeline_id or "")))
     except Exception as search_err:  # pylint: disable=broad-except
         logger.warning(
             "Databricks search for share '{}' failed: {}",
@@ -402,27 +414,24 @@ async def _filter_candidates_to_share(
     - No active DB record at all → keep (un-tracked pipeline; downstream guards will decide).
     """
     filtered: List[tuple] = []
-    for pipeline_name, source_asset in candidates:
+    for candidate in candidates:
+        pipeline_name, source_asset = candidate[0], candidate[1]
+        dbrx_pid = candidate[2] if len(candidate) > 2 else ""
         records = await pipeline_repo.list_by_pipeline_name(pipeline_name, include_deleted=False)
 
         if not records:
-            # Not in DB as active — cannot determine ownership; include for best-effort deletion
-            filtered.append((pipeline_name, source_asset))
+            filtered.append((pipeline_name, source_asset, dbrx_pid))
             continue
 
         if any(rec.get("share_id") == share_id for rec in records):
-            filtered.append((pipeline_name, source_asset))
+            filtered.append((pipeline_name, source_asset, dbrx_pid))
             continue
 
-        # Pipeline's share_id doesn't match the current share. Check if the pipeline's
-        # share_id belongs to a genuinely DIFFERENT share (cross-share hit) or is just
-        # a stale/orphaned FK from a provisioning run before the share_id resolution fix.
         pipeline_share_id = records[0].get("share_id")
         if pipeline_share_id and share_repo:
             try:
                 other_share = await share_repo.get_current(pipeline_share_id, include_deleted=True)
                 if other_share:
-                    # share_id points to a known share — genuine cross-share hit
                     logger.debug(
                         "Pipeline '{}' belongs to share '{}' (share_id={}), skipping",
                         pipeline_name,
@@ -433,19 +442,15 @@ async def _filter_candidates_to_share(
             except Exception:  # pylint: disable=broad-except
                 pass
 
-            # share_id not found in shares table — orphaned/stale FK.
-            # Include this pipeline; it was likely provisioned with a stale uuid4()
-            # that never matched the actual share entity key.
             logger.info(
                 "Pipeline '{}' has orphaned share_id {} (not in shares table), "
                 "including for deletion (likely stale FK)",
                 pipeline_name,
                 pipeline_share_id,
             )
-            filtered.append((pipeline_name, source_asset))
+            filtered.append((pipeline_name, source_asset, dbrx_pid))
         else:
-            # No share_repo available or no share_id on pipeline — include for best-effort
-            filtered.append((pipeline_name, source_asset))
+            filtered.append((pipeline_name, source_asset, dbrx_pid))
     return filtered
 
 
@@ -480,7 +485,17 @@ async def _delete_implicit_pipelines(
 
     if db_pipelines:
         candidates = _candidates_from_db(db_pipelines)
+        logger.info(
+            "Share '{}': found {} pipeline candidate(s) from DB records",
+            share_name,
+            len(candidates),
+        )
     else:
+        logger.info(
+            "Share '{}': no pipelines in share_id_to_pipelines (share_id={}), " "trying Databricks search fallback",
+            share_name,
+            share_id,
+        )
         candidates = _candidates_from_databricks(share_name, share_id, share_rec, workspace_url)
         # Filter cross-share hits: Databricks search by share name can return pipelines
         # from OTHER shares. Only keep candidates that are actually linked to this share.
@@ -497,7 +512,9 @@ async def _delete_implicit_pipelines(
         len(candidates),
         share_name,
     )
-    for pipeline_name, _ in candidates:
+    for candidate in candidates:
+        pipeline_name = candidate[0]
+        dbrx_pid = candidate[2] if len(candidate) > 2 else ""
         try:
             await _delete_explicit_pipeline(
                 name_prefix=pipeline_name,
@@ -508,6 +525,7 @@ async def _delete_implicit_pipelines(
                 share_pack_id=share_pack_id,
                 pending_soft_deletes=pending_soft_deletes,
                 share_ids_being_deleted=share_ids_being_deleted,
+                known_databricks_pipeline_id=dbrx_pid or None,
             )
         except Exception as e:  # pylint: disable=broad-except
             logger.warning("Failed to delete implicit pipeline '{}': {}", pipeline_name, e)
@@ -740,8 +758,22 @@ async def _load_db_records(
         # Only active records (is_deleted=false) — soft-deleted pipeline = pipeline is gone.
         pips = await pipeline_repo.list_by_share_name(share_name_key)
 
-        # Fallback: if no pipelines found via share_id subquery, search by share_pack_id.
-        # This handles pipelines with stale share_id FKs (a uuid4() that was never stored
+        # Fallback 1: direct share_id lookup — catches pipelines whose share_id matches
+        # this share but whose share_id wasn't found by the shares-table subquery
+        # (e.g. API-created pipelines linked after share creation).
+        if not pips:
+            pips = await pipeline_repo.list_by_share_id(sid)
+            if pips:
+                logger.info(
+                    "No pipelines found via share_name subquery for share '{}', "
+                    "found {} via direct share_id {} lookup",
+                    share_name_key,
+                    len(pips),
+                    sid,
+                )
+
+        # Fallback 2: search by share_pack_id.
+        # Handles pipelines with stale share_id FKs (a uuid4() that was never stored
         # in the shares table). The share and its pipelines share the same share_pack_id
         # from the provisioning run that created them.
         if not pips:

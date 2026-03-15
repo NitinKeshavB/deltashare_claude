@@ -323,12 +323,25 @@ async def ensure_shares(
         target_assets_to_remove_explicit = share_config.get("target_assets_to_remove", [])
 
         # Determine which approach is being used for share assets
+        assets_to_remove_expanded: set[str] = set()
         if share_assets_declarative:
-            # Declarative approach: use provided list as complete desired state
-            desired_share_assets = list(share_assets_declarative)
+            # Declarative approach: APPEND-ONLY — union with current assets.
+            # Never removes existing assets; use share_assets_to_remove for that.
+            current_assets_list_decl: list[str] = []
+            existing_check_decl = get_shares(share_name=share_name, dltshr_workspace_url=workspace_url)
+            if existing_check_decl:
+                current_objects_decl = get_share_objects(share_name=share_name, dltshr_workspace_url=workspace_url)
+                current_assets_list_decl = (
+                    current_objects_decl.get("tables", [])
+                    + current_objects_decl.get("views", [])
+                    + current_objects_decl.get("schemas", [])
+                )
+            desired_share_assets = list(set(current_assets_list_decl) | set(share_assets_declarative))
             manage_assets = True  # explicitly configured — reconcile assets
             logger.debug(
-                f"Share {share_name}: Using declarative share_assets (complete state): {desired_share_assets}"
+                f"Share {share_name}: Using declarative share_assets (append-only). "
+                f"Current={current_assets_list_decl}, Declared={share_assets_declarative}, "
+                f"Desired={desired_share_assets}"
             )
         elif share_assets_to_add_explicit or share_assets_to_remove_explicit or target_assets_to_remove_explicit:
             # Explicit approach: compute based on current + add - remove
@@ -390,12 +403,20 @@ async def ensure_shares(
             for _tgt_asset in target_assets_to_remove_explicit:
                 to_remove_set.add(_tgt_asset.strip())
 
-            # share_assets_to_remove: treated as SOURCE names — expand via
-            # _src_to_targets mapping.  Ambiguity guard: if a source feeds
-            # multiple targets, raise immediately.
+            # share_assets_to_remove: may contain SOURCE names, TARGET
+            # names, or a mix.  Strategy:
+            #   1. If it matches a current share object directly → target name
+            #   2. If found in source→target mapping → expand
+            #   3. Fallback heuristics (ext_cat/ext_sch, short-name match)
             expanded_remove: set[str] = set()
             for asset in to_remove_set:
                 expanded_remove.add(asset)
+
+                if asset in current_set:
+                    # Already a valid target name in the share
+                    logger.debug(f"Share '{share_name}': '{asset}' is already a share object (target name).")
+                    continue
+
                 if asset in _src_to_targets:
                     targets = _src_to_targets[asset]
                     if len(targets) > 1:
@@ -404,21 +425,33 @@ async def ensure_shares(
                             f"Cannot remove source asset '{asset}' from share "
                             f"'{share_name}': {len(targets)} pipelines use this "
                             f"source with different targets:\n{target_details}\n\n"
-                            "To remove a specific pipeline's target, use "
+                            "AMBIGUITY — to avoid a governance breach, use "
                             "'target_assets_to_remove' with the 3-tier target name "
                             "(ext_catalog.ext_schema.target_table).\n\n"
                             "Example:\n"
                             "  target_assets_to_remove:\n" + "".join(f"    - {t}\n" for t in targets)
                         )
                     expanded_remove.add(targets[0])
-                elif _ext_cat and _ext_sch and "." in asset:
+                    continue
+
+                # DB fallback: maybe the user supplied a target name not
+                # currently in the share but recorded in the DB.
+                if pipeline_repo is not None:
+                    try:
+                        _db_tgt_match = await pipeline_repo.list_by_target_table(asset, include_deleted=False)
+                        if _db_tgt_match:
+                            logger.info(
+                                f"Share '{share_name}': '{asset}' matched as target_table in DB "
+                                f"(pipeline='{_db_tgt_match[0].get('pipeline_name', '?')}')."
+                            )
+                            continue
+                    except Exception:
+                        pass
+
+                if _ext_cat and _ext_sch and "." in asset:
                     table_name = asset.rsplit(".", 1)[-1]
                     expanded_remove.add(f"{_ext_cat}.{_ext_sch}.{table_name}")
                 elif "." in asset:
-                    # Last-resort: match the source table's short name against
-                    # objects currently in the share. This handles the case where
-                    # delta_share metadata is missing from the YAML and the DB
-                    # lookup didn't produce a mapping.
                     _short_name = asset.rsplit(".", 1)[-1]
                     _matched = [obj for obj in current_set if obj.rsplit(".", 1)[-1] == _short_name]
                     if len(_matched) == 1:
@@ -429,10 +462,10 @@ async def ensure_shares(
                         )
                     elif len(_matched) > 1:
                         logger.warning(
-                            f"Share '{share_name}': source '{asset}' matches "
-                            f"{len(_matched)} share objects by table name: {_matched}. "
-                            "Use target_assets_to_remove with the full 3-tier name "
-                            "for precise removal."
+                            f"Share '{share_name}': asset '{asset}' matches "
+                            f"{len(_matched)} share objects: {_matched}. "
+                            "AMBIGUITY — use target_assets_to_remove with the full "
+                            "3-tier name to avoid governance breach."
                         )
 
             if expanded_remove != to_remove_set:
@@ -441,6 +474,7 @@ async def ensure_shares(
                     f"{expanded_remove - to_remove_set}"
                 )
             to_remove_set = expanded_remove
+            assets_to_remove_expanded = set(expanded_remove)
 
             desired_share_assets = list((current_set | to_add_set) - to_remove_set)
             manage_assets = True  # explicitly configured — reconcile assets
@@ -465,10 +499,20 @@ async def ensure_shares(
 
         # Determine which approach is being used and compute desired recipients
         if recipients_declarative:
-            # Declarative approach: use provided list as complete desired state
-            desired_recipients = list(recipients_declarative)
+            # Declarative approach: APPEND-ONLY — union with current recipients.
+            # Never removes existing recipients; use recipients_to_remove for that.
+            current_recipients_list_decl: list[str] = []
+            existing_check_decl_rec = get_shares(share_name=share_name, dltshr_workspace_url=workspace_url)
+            if existing_check_decl_rec:
+                current_rec_obj = get_share_recipients(share_name=share_name, dltshr_workspace_url=workspace_url)
+                current_recipients_list_decl = current_rec_obj if isinstance(current_rec_obj, list) else []
+            desired_recipients = list(set(current_recipients_list_decl) | set(recipients_declarative))
             manage_recipients = True  # explicitly configured — reconcile recipients
-            logger.debug(f"Share {share_name}: Using declarative recipients (complete state): {desired_recipients}")
+            logger.debug(
+                f"Share {share_name}: Using declarative recipients (append-only). "
+                f"Current={current_recipients_list_decl}, Declared={recipients_declarative}, "
+                f"Desired={desired_recipients}"
+            )
         elif recipients_to_add_explicit or recipients_to_remove_explicit:
             # Explicit approach: compute based on current + add - remove
             # For NEW strategy on non-existent share, current = empty set
@@ -694,20 +738,25 @@ async def ensure_shares(
                 )
                 if desc_result is not None:
                     logger.warning(f"Share description update for '{share_name}': {desc_result}")
+
+            # For matching shares, use the actual Databricks share_assets (not
+            # the YAML-derived desired_share_assets which may be empty when the
+            # user didn't specify share_assets).  refresh_and_attach_pipeline_targets
+            # will merge in new target assets later; starting from the real
+            # current state ensures nothing is lost.
+            matching_share_assets = list(current_tables | current_views | current_schemas)
+            matching_recipients = list(current_rec_set) if current_rec_set else desired_recipients
             db_entries.append(
                 {
                     "action": "matching",
                     "share_name": share_name,
-                    # Use existing.name (Databricks-returned value) to match what was stored on creation.
-                    # share_name from YAML may differ in case (e.g. "WD_Share" vs "wd_share"),
-                    # causing false SCD2 versions on every run.
                     "databricks_share_id": existing.name
                     if hasattr(existing, "name") and existing.name
                     else share_name,
                     "description": desc,
                     "storage_root": "",
-                    "share_assets": desired_share_assets,
-                    "recipients_attached": desired_recipients,
+                    "share_assets": matching_share_assets,
+                    "recipients_attached": matching_recipients,
                     "ext_catalog_name": ext_catalog_name,
                     "ext_schema_name": ext_schema_name,
                     "prefix_assetname": prefix_assetname,
@@ -715,6 +764,55 @@ async def ensure_shares(
                 }
             )
             created_resources["shares"].append(f"{share_name} (already matching)")
+
+            explicit_source_remove = share_config.get("share_assets_to_remove", [])
+            explicit_target_remove = share_config.get("target_assets_to_remove", [])
+            if explicit_source_remove or explicit_target_remove:
+                # Directly revoke the expanded target names from the
+                # Databricks share as a safety net. The diff may show zero
+                # changes if the expansion produced names with different
+                # casing or format than Databricks returns.  Revoking a
+                # non-existent object is a benign no-op.
+                _direct_revoke_targets: List[str] = list(explicit_target_remove)
+                if manage_assets and assets_to_remove_expanded:
+                    _direct_revoke_targets.extend(
+                        t for t in assets_to_remove_expanded if t not in _direct_revoke_targets
+                    )
+                if _direct_revoke_targets:
+                    _direct_objs = _assets_to_objects_dict(_direct_revoke_targets)
+                    if _has_objects(_direct_objs):
+                        try:
+                            revoke_data_object_from_share(
+                                dltshr_workspace_url=workspace_url,
+                                share_name=share_name,
+                                objects_to_revoke=_direct_objs,
+                            )
+                            logger.info(
+                                f"Share '{share_name}' (matching path): directly revoked "
+                                f"{len(_direct_revoke_targets)} asset(s) from Databricks share"
+                            )
+                            # Update db_entry with post-revoke state
+                            _post_revoke = get_share_objects(share_name=share_name, dltshr_workspace_url=workspace_url)
+                            db_entries[-1]["share_assets"] = (
+                                _post_revoke.get("tables", [])
+                                + _post_revoke.get("views", [])
+                                + _post_revoke.get("schemas", [])
+                            )
+                        except Exception as _rev_err:
+                            _msg = str(_rev_err)
+                            if "does not exist" not in _msg.lower():
+                                logger.warning(f"Share '{share_name}' (matching path): " f"revoke failed: {_rev_err}")
+
+                if removed_assets_per_share is not None:
+                    removed_assets_per_share.append(
+                        {
+                            "share_name": share_name,
+                            "removed_assets": list(explicit_source_remove),
+                            "target_assets": list(explicit_target_remove),
+                            "ext_catalog_name": ext_catalog_name,
+                            "ext_schema_name": ext_schema_name,
+                        }
+                    )
             continue
 
         # Governance guard (existing-share path): same logic as new-share path

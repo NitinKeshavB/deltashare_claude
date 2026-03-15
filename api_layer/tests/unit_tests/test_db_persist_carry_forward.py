@@ -8,25 +8,16 @@ database values with blanks/defaults.  All three domains are covered:
 """
 
 import json
-from datetime import (
-    datetime,
-    timezone,
-)
-from unittest.mock import (
-    AsyncMock,
-    MagicMock,
-    patch,
-)
+from datetime import datetime
+from datetime import timezone
+from unittest.mock import AsyncMock
+from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
-
-from dbrx_api.workflow.orchestrator.db_persist import (
-    persist_pipelines_to_db,
-    persist_recipients_to_db,
-    persist_shares_to_db,
-)
-
+from dbrx_api.workflow.orchestrator.db_persist import persist_pipelines_to_db
+from dbrx_api.workflow.orchestrator.db_persist import persist_recipients_to_db
+from dbrx_api.workflow.orchestrator.db_persist import persist_shares_to_db
 
 # ============================================================================
 # Helpers
@@ -37,9 +28,7 @@ def _make_pipeline_repo(current_before: dict | None = None) -> MagicMock:
     """Build a mock PipelineRepository with a current_before record."""
     repo = MagicMock()
     repo.get_current = AsyncMock(return_value=current_before)
-    repo.list_by_pipeline_name = AsyncMock(
-        return_value=[current_before] if current_before else []
-    )
+    repo.list_by_pipeline_name = AsyncMock(return_value=[current_before] if current_before else [])
     repo.list_by_share_pack = AsyncMock(return_value=[])
     repo.upsert_from_config = AsyncMock(return_value=uuid4())
     repo.create_from_config = AsyncMock(return_value=uuid4())
@@ -50,9 +39,7 @@ def _make_pipeline_repo(current_before: dict | None = None) -> MagicMock:
 def _make_share_repo(current_before: dict | None = None) -> MagicMock:
     repo = MagicMock()
     repo.get_current = AsyncMock(return_value=current_before)
-    repo.list_by_share_name = AsyncMock(
-        return_value=[current_before] if current_before else []
-    )
+    repo.list_by_share_name = AsyncMock(return_value=[current_before] if current_before else [])
     repo.list_by_share_pack = AsyncMock(return_value=[])
     repo.upsert_from_config = AsyncMock(return_value=uuid4())
     repo.create_from_config = AsyncMock(return_value=uuid4())
@@ -62,9 +49,7 @@ def _make_share_repo(current_before: dict | None = None) -> MagicMock:
 def _make_recipient_repo(current_before: dict | None = None) -> MagicMock:
     repo = MagicMock()
     repo.get_current = AsyncMock(return_value=current_before)
-    repo.list_by_recipient_name = AsyncMock(
-        return_value=[current_before] if current_before else []
-    )
+    repo.list_by_recipient_name = AsyncMock(return_value=[current_before] if current_before else [])
     repo.list_by_share_pack = AsyncMock(return_value=[])
     repo.upsert_from_config = AsyncMock(return_value=uuid4())
     repo.create_from_config = AsyncMock(return_value=uuid4())

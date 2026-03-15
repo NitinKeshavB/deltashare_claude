@@ -16,6 +16,7 @@ from typing import List
 from uuid import UUID
 from uuid import uuid4
 
+from dbrx_api.dltshr.share import get_share_objects
 from dbrx_api.jobs.dbrx_pipelines import create_dlt_pipeline_cluster
 from dbrx_api.jobs.dbrx_pipelines import create_dlt_pipeline_serverless
 from dbrx_api.jobs.dbrx_pipelines import list_pipelines_with_search_criteria
@@ -41,10 +42,12 @@ from dbrx_api.workflow.orchestrator.pipeline_flow import refresh_and_attach_pipe
 from dbrx_api.workflow.orchestrator.provisioning import _build_per_share_recipient_context
 from dbrx_api.workflow.orchestrator.provisioning import _build_refresh_failure_warnings
 from dbrx_api.workflow.orchestrator.provisioning import _build_retry_yaml_message
+from dbrx_api.workflow.orchestrator.provisioning import auto_resolve_pipelines_for_assets
 from dbrx_api.workflow.orchestrator.provisioning import propagate_shared_pipeline_configs
 from dbrx_api.workflow.orchestrator.provisioning import validate_metadata
 from dbrx_api.workflow.orchestrator.provisioning import validate_pipeline_source_uniqueness
 from dbrx_api.workflow.orchestrator.provisioning import validate_sharepack_config
+from dbrx_api.workflow.orchestrator.provisioning import validate_source_asset_access
 from dbrx_api.workflow.orchestrator.recipient_flow import _rollback_recipients
 from dbrx_api.workflow.orchestrator.recipient_flow import apply_deferred_token_operations
 from dbrx_api.workflow.orchestrator.recipient_flow import ensure_recipients
@@ -126,8 +129,10 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
         await tracker.update(current_step)
         validate_metadata(config["metadata"])
         propagate_shared_pipeline_configs(config)
+        await auto_resolve_pipelines_for_assets(config, pipeline_repo)
         validate_sharepack_config(config)
         await validate_pipeline_source_uniqueness(config, pipeline_repo)
+        validate_source_asset_access(config, workspace_url)
 
         # Detect which sections are present
         has_recipients = "recipient" in config and config["recipient"]
@@ -315,6 +320,26 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                         f"Deleted {len(deleted_pipelines)} pipeline(s) for removed assets "
                         f"from share '{item['share_name']}': {deleted_pipelines}"
                     )
+
+            # After pipeline deletions, sync share_db_entries with actual
+            # Databricks share state so removed target assets are reflected.
+            _affected_shares = {item["share_name"] for item in removed_assets_per_share}
+            if _affected_shares:
+                for sde in share_db_entries:
+                    if sde.get("share_name") in _affected_shares:
+                        try:
+                            _actual = get_share_objects(
+                                share_name=sde["share_name"],
+                                dltshr_workspace_url=workspace_url,
+                            )
+                            sde["share_assets"] = (
+                                _actual.get("tables", []) + _actual.get("views", []) + _actual.get("schemas", [])
+                            )
+                        except Exception as _re_err:
+                            logger.warning(
+                                f"Failed to re-read share objects for "
+                                f"'{sde['share_name']}' after removal: {_re_err}"
+                            )
         else:
             logger.info("No shares section - skipping share updates")
             await tracker.update("Step 5/11: Skipping shares (not in config)")
@@ -382,7 +407,13 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
             share_name_to_id = await persist_shares_to_db(share_db_entries, share_pack_id, share_repo, configurator)
         if pipeline_db_entries:
             await persist_pipelines_to_db(
-                pipeline_db_entries, share_pack_id, share_name_to_id, share_repo, pipeline_repo, configurator
+                pipeline_db_entries,
+                share_pack_id,
+                share_name_to_id,
+                share_repo,
+                pipeline_repo,
+                configurator,
+                workspace_url=workspace_url,
             )
         # Propagate current share_ids to any pipeline records that pre-date this
         # provisioning run and still reference a stale (old) share_id.
@@ -516,7 +547,13 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                     )
                 if pipeline_db_entries:
                     await persist_pipelines_to_db(
-                        pipeline_db_entries, share_pack_id, share_name_to_id, share_repo, pipeline_repo, configurator
+                        pipeline_db_entries,
+                        share_pack_id,
+                        share_name_to_id,
+                        share_repo,
+                        pipeline_repo,
+                        configurator,
+                        workspace_url=workspace_url,
                     )
                 if share_name_to_id:
                     await propagate_share_ids_to_pipelines(share_name_to_id, pipeline_repo, configurator)

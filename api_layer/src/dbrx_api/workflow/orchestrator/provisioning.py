@@ -13,6 +13,7 @@ from typing import List
 from urllib.parse import urlparse
 
 import requests
+from dbrx_api.dltshr.share import get_share_objects
 from dbrx_api.workflow.db.repository_activation_token import RecipientActivationTokenRepository
 from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
 from dbrx_api.workflow.db.repository_recipient import RecipientRepository
@@ -78,6 +79,10 @@ def propagate_shared_pipeline_configs(config: Dict[str, Any]) -> None:
         pipelines = share_config.get("pipelines") or []
         for i, pipe in enumerate(pipelines):
             if not isinstance(pipe, dict):
+                continue
+            # reuse: true pipelines auto-populate from DB/Databricks at runtime;
+            # never copy fields from other shares into them.
+            if pipe.get("reuse", False):
                 continue
             name = str(pipe.get("name_prefix") or pipe.get("name") or "").strip()
             if not name or name not in pipeline_registry:
@@ -233,27 +238,38 @@ def validate_sharepack_config(config: Dict[str, Any]) -> None:
         if not isinstance(pipelines, list):
             raise ValueError(f"Share '{share_name}': 'pipelines' must be a list")
 
+        _strategy = (config.get("metadata") or {}).get("strategy", "").upper()
+
         if pipelines:
             delta_share = share_config.get("delta_share")
-            if not isinstance(delta_share, dict):
-                raise ValueError(
-                    f"Share '{share_name}' has pipelines but missing or invalid 'delta_share' section. "
-                    "delta_share must contain ext_catalog_name and ext_schema_name."
+            ext_catalog = ""
+            ext_schema = ""
+            if isinstance(delta_share, dict):
+                ext_catalog = str(delta_share.get("ext_catalog_name") or "").strip()
+                ext_schema = str(delta_share.get("ext_schema_name") or "").strip()
+
+            # delta_share.ext_catalog/ext_schema is only mandatory when at
+            # least one non-reuse pipeline exists that doesn't already carry
+            # its own ext_catalog_name/ext_schema_name.
+            _needs_global_ext = any(
+                isinstance(p, dict)
+                and not p.get("reuse", False)
+                and (
+                    not str(p.get("ext_catalog_name") or "").strip() or not str(p.get("ext_schema_name") or "").strip()
                 )
-            ext_catalog = (
-                delta_share.get("ext_catalog_name") if isinstance(delta_share.get("ext_catalog_name"), str) else ""
+                for p in pipelines
             )
-            ext_schema = (
-                delta_share.get("ext_schema_name") if isinstance(delta_share.get("ext_schema_name"), str) else ""
-            )
-            if not ext_catalog or not ext_catalog.strip():
-                raise ValueError(
-                    f"Share '{share_name}': delta_share.ext_catalog_name is required when pipelines are defined"
-                )
-            if not ext_schema or not ext_schema.strip():
-                raise ValueError(
-                    f"Share '{share_name}': delta_share.ext_schema_name is required when pipelines are defined"
-                )
+            if _needs_global_ext:
+                if not ext_catalog:
+                    raise ValueError(
+                        f"Share '{share_name}': delta_share.ext_catalog_name is required "
+                        "when non-reuse pipelines are defined without their own ext_catalog_name"
+                    )
+                if not ext_schema:
+                    raise ValueError(
+                        f"Share '{share_name}': delta_share.ext_schema_name is required "
+                        "when non-reuse pipelines are defined without their own ext_schema_name"
+                    )
             # Validate recipients (support both declarative and explicit approaches)
             recipients = share_config.get("recipients")
             recipients_to_add = share_config.get("recipients_to_add")
@@ -271,7 +287,6 @@ def validate_sharepack_config(config: Dict[str, Any]) -> None:
                     continue
                 pipeline_name = pipe.get("name_prefix", f"<index {pipelines.index(pipe)}>")
 
-                # reuse=True: pipeline already exists; schedule/notification config is not required
                 if pipe.get("reuse", False):
                     logger.info(
                         f"Pipeline '{pipeline_name}' in share '{share_name}': "
@@ -279,13 +294,11 @@ def validate_sharepack_config(config: Dict[str, Any]) -> None:
                     )
                     continue
 
-                # continuous=True at pipeline level means no schedule needed
                 if pipe.get("continuous", False):
                     continue
 
                 schedule = pipe.get("schedule")
 
-                # UPDATE strategy: schedule={action: remove} is valid (unschedule)
                 if isinstance(schedule, dict) and schedule.get("action") == "remove":
                     continue
 
@@ -305,8 +318,6 @@ def validate_sharepack_config(config: Dict[str, Any]) -> None:
                             elif isinstance(nested, dict) and nested.get("cron"):
                                 has_cron = True
 
-                # For UPDATE strategy, schedule is optional (pipeline may already have one)
-                _strategy = (config.get("metadata") or {}).get("strategy", "").upper()
                 if _strategy == "UPDATE" and schedule is None:
                     continue
 
@@ -317,9 +328,15 @@ def validate_sharepack_config(config: Dict[str, Any]) -> None:
                         "or schedule.<source_asset>.cron and timezone (v1.0), or set schedule to 'continuous'."
                     )
 
-        # NOTE: share_asset-to-pipeline matching is now done in
-        # validate_pipeline_source_uniqueness() which has DB access for
-        # helpful error messages (e.g. suggesting existing pipeline names).
+        # share_assets / share_assets_to_add require at least one pipeline entry
+        _has_share_assets = bool(share_config.get("share_assets") or share_config.get("share_assets_to_add"))
+        if _has_share_assets and not pipelines:
+            raise ValueError(
+                f"Share '{share_name}': share_assets or share_assets_to_add specified "
+                f"but no pipeline configuration found. Each share asset requires a "
+                f"corresponding pipeline entry."
+            )
+
         declared_share_assets = share_config.get("share_assets", []) or []
         if declared_share_assets:
             pipeline_source_assets = set()
@@ -480,50 +497,101 @@ async def validate_pipeline_source_uniqueness(
                     break  # one conflict per pipeline is enough
 
     # ── Check 4: every share_asset must have a corresponding pipeline ──────
-    # If a share_asset has no pipeline in the YAML, look up the DB for an
-    # existing pipeline whose source_table matches the asset and provide a
-    # helpful error message.
+    # Also handles the case where the user supplied a TARGET asset name
+    # instead of a source asset (lookup by target_table as fallback).
     for share_config in shares:
         share_name = str(share_config.get("name", "")).strip()
         share_assets_raw = share_config.get("share_assets") or share_config.get("share_assets_to_add") or []
         if not share_assets_raw:
             continue
 
-        # Build set of source_assets from YAML pipelines for this share
         yaml_source_assets: set = set()
+        yaml_target_assets: set = set()
         for pipe in share_config.get("pipelines") or []:
             if not isinstance(pipe, dict):
                 continue
             sa = pipe.get("source_asset")
+            ta = pipe.get("target_asset")
             if sa and str(sa).strip():
                 yaml_source_assets.add(str(sa).strip())
+            if ta and str(ta).strip():
+                yaml_target_assets.add(str(ta).strip())
 
         for asset in share_assets_raw:
             a = str(asset).strip()
             if not a or a in yaml_source_assets:
                 continue
-            # Asset has no pipeline in YAML — look in DB
+            # Also covered if already defined as a target in this share's pipelines
+            if a in yaml_target_assets:
+                continue
+
+            # Asset has no pipeline in YAML — look in DB by source_table first
             try:
                 db_pipelines = await pipeline_repo.list_by_source_table(a, include_deleted=False)
             except Exception as db_err:
                 logger.warning(f"DB lookup for source_table '{a}' failed: {db_err}")
                 db_pipelines = []
 
+            # Fallback: try looking up by target_table
+            db_target_pipelines: list = []
+            if not db_pipelines:
+                try:
+                    db_target_pipelines = await pipeline_repo.list_by_target_table(a, include_deleted=False)
+                except Exception:
+                    db_target_pipelines = []
+
             if db_pipelines:
-                existing_name = db_pipelines[0].get("pipeline_name", "<unknown>")
-                violations.append(
-                    f"  - Share '{share_name}': asset '{a}' has no pipeline in YAML, "
-                    f"but pipeline '{existing_name}' already exists in the database for "
-                    f"this source asset. Add to your YAML pipelines section:\n"
-                    f"      - name_prefix: {existing_name}\n"
-                    f"        source_asset: {a}"
+                if len(db_pipelines) > 1:
+                    _names = [p.get("pipeline_name", "?") for p in db_pipelines]
+                    violations.append(
+                        f"  - Share '{share_name}': asset '{a}' matches {len(db_pipelines)} "
+                        f"pipelines in the database: {_names}.\n"
+                        f"    AMBIGUITY WARNING — to avoid a governance breach, please "
+                        f"    disambiguate by specifying 'reuse: true' with 'pipeline_name', "
+                        f"    'source_asset', and 'target_asset' in your pipeline config."
+                    )
+                else:
+                    existing_name = db_pipelines[0].get("pipeline_name", "<unknown>")
+                    violations.append(
+                        f"  - Share '{share_name}': asset '{a}' has no pipeline in YAML, "
+                        f"but pipeline '{existing_name}' already exists in the database for "
+                        f"this source asset. Add to your YAML pipelines section:\n"
+                        f"      - name_prefix: {existing_name}\n"
+                        f"        reuse: true\n"
+                        f"        source_asset: {a}"
+                    )
+            elif db_target_pipelines:
+                _tp = db_target_pipelines[0]
+                _tname = _tp.get("pipeline_name", "<unknown>")
+                _tsource = _tp.get("source_table", "")
+                logger.warning(
+                    f"Share '{share_name}': asset '{a}' appears to be a TARGET name. "
+                    f"Matched pipeline '{_tname}' (source={_tsource}). "
+                    "Consider using the source asset name in share_assets for clarity."
                 )
+                if len(db_target_pipelines) > 1:
+                    _all_names = [p.get("pipeline_name", "?") for p in db_target_pipelines]
+                    violations.append(
+                        f"  - Share '{share_name}': asset '{a}' is a target name that matches "
+                        f"{len(db_target_pipelines)} pipelines: {_all_names}.\n"
+                        f"    AMBIGUITY WARNING — please disambiguate by specifying "
+                        f"    'reuse: true' with 'pipeline_name', 'source_asset', and "
+                        f"    'target_asset' in your pipeline config."
+                    )
+                else:
+                    violations.append(
+                        f"  - Share '{share_name}': asset '{a}' appears to be a TARGET name. "
+                        f"Matched pipeline '{_tname}' (source={_tsource}). Add to YAML:\n"
+                        f"      - name_prefix: {_tname}\n"
+                        f"        reuse: true\n"
+                        f"        source_asset: {_tsource}\n"
+                        f"        target_asset: {a}"
+                    )
             else:
                 violations.append(
                     f"  - Share '{share_name}': asset '{a}' has no pipeline defined. "
-                    f"No existing pipeline found in database or Databricks for this "
-                    f"source asset. Please add full pipeline configuration to your YAML "
-                    f"and resubmit:\n"
+                    f"No existing pipeline found in database for this source or target. "
+                    f"Please add full pipeline configuration to your YAML:\n"
                     f"      - name_prefix: <pipeline_name>\n"
                     f"        source_asset: {a}\n"
                     f"        target_asset: <target_name>\n"
@@ -540,6 +608,244 @@ async def validate_pipeline_source_uniqueness(
         )
 
     logger.info("Pipeline name, target uniqueness, and source-asset coverage check passed")
+
+
+async def auto_resolve_pipelines_for_assets(
+    config: Dict[str, Any],
+    pipeline_repo: PipelineRepository,
+) -> None:
+    """Auto-resolve pipelines for share_assets/share_assets_to_add when no pipeline section is defined.
+
+    For each share that has share_assets or share_assets_to_add but NO pipelines section,
+    looks up existing pipelines in the database and injects synthetic ``reuse: true`` entries.
+
+    Lookup order per asset:
+      1. ``pipeline_repo.list_by_source_table(asset)`` — match by source
+      2. ``pipeline_repo.list_by_target_table(asset)`` — match by target (fallback)
+
+    If exactly one pipeline is found, a synthetic entry is injected.
+    If multiple are found, an ambiguity error is raised listing all options.
+    If none are found, an error is raised asking the user for full pipeline config.
+
+    This function mutates ``config["share"]`` in place, adding ``pipelines`` lists
+    where they were absent.
+
+    Must be called BEFORE ``validate_sharepack_config()`` so the synthetic entries
+    pass the existing validation gate at line 334.
+    """
+    shares: list[Dict[str, Any]] = config.get("share") or []
+    if not shares:
+        return
+
+    for share_config in shares:
+        share_name = str(share_config.get("name", "")).strip()
+        pipelines = share_config.get("pipelines") or []
+
+        # Only auto-resolve when assets exist but NO pipelines are defined
+        if pipelines:
+            continue
+
+        share_assets = share_config.get("share_assets") or share_config.get("share_assets_to_add") or []
+        if not share_assets:
+            continue
+
+        logger.info(
+            f"Share '{share_name}': {len(share_assets)} asset(s) with no pipeline section — "
+            "auto-resolving from database..."
+        )
+
+        synthetic_pipelines: list[Dict[str, Any]] = []
+        errors: list[str] = []
+
+        for asset in share_assets:
+            a = str(asset).strip()
+            if not a:
+                continue
+
+            # Step 1: lookup by source_table
+            try:
+                db_by_source = await pipeline_repo.list_by_source_table(a, include_deleted=False)
+            except Exception as db_err:
+                logger.warning(f"DB lookup for source_table '{a}' failed: {db_err}")
+                db_by_source = []
+
+            if len(db_by_source) == 1:
+                rec = db_by_source[0]
+                target_short = (rec.get("target_table") or "").rsplit(".", 1)[-1]
+                synthetic_pipelines.append(
+                    {
+                        "name_prefix": rec.get("pipeline_name", ""),
+                        "source_asset": rec.get("source_table", a),
+                        "target_asset": target_short,
+                        "reuse": True,
+                    }
+                )
+                logger.info(
+                    f"  Auto-resolved asset '{a}' → pipeline '{rec.get('pipeline_name')}' "
+                    f"(source match, target='{rec.get('target_table')}')"
+                )
+                continue
+
+            if len(db_by_source) > 1:
+                details = []
+                for r in db_by_source:
+                    details.append(
+                        f"    - pipeline: {r.get('pipeline_name', '?')}, "
+                        f"source: {r.get('source_table', '?')}, "
+                        f"target: {r.get('target_table', '?')}"
+                    )
+                errors.append(
+                    f"Share '{share_name}': asset '{a}' matches {len(db_by_source)} "
+                    f"pipelines in the database:\n" + "\n".join(details) + "\n"
+                    "AMBIGUITY — please disambiguate by adding a pipeline entry with "
+                    "'reuse: true', specifying 'name_prefix', 'source_asset', and 'target_asset'."
+                )
+                continue
+
+            # Step 2: lookup by target_table (asset might be a target name)
+            try:
+                db_by_target = await pipeline_repo.list_by_target_table(a, include_deleted=False)
+            except Exception:
+                db_by_target = []
+
+            if len(db_by_target) == 1:
+                rec = db_by_target[0]
+                target_short = a.rsplit(".", 1)[-1]
+                synthetic_pipelines.append(
+                    {
+                        "name_prefix": rec.get("pipeline_name", ""),
+                        "source_asset": rec.get("source_table", ""),
+                        "target_asset": target_short,
+                        "reuse": True,
+                    }
+                )
+                logger.info(
+                    f"  Auto-resolved asset '{a}' → pipeline '{rec.get('pipeline_name')}' "
+                    f"(target match, source='{rec.get('source_table')}')"
+                )
+                continue
+
+            if len(db_by_target) > 1:
+                details = []
+                for r in db_by_target:
+                    details.append(
+                        f"    - pipeline: {r.get('pipeline_name', '?')}, "
+                        f"source: {r.get('source_table', '?')}, "
+                        f"target: {r.get('target_table', '?')}"
+                    )
+                errors.append(
+                    f"Share '{share_name}': asset '{a}' (target name) matches "
+                    f"{len(db_by_target)} pipelines in the database:\n" + "\n".join(details) + "\n"
+                    "AMBIGUITY — please disambiguate by adding a pipeline entry with "
+                    "'reuse: true', specifying 'name_prefix', 'source_asset', and 'target_asset'."
+                )
+                continue
+
+            # Step 3: No pipeline found anywhere
+            errors.append(
+                f"Share '{share_name}': asset '{a}' has no pipeline in YAML and "
+                f"no existing pipeline found in the database (searched by source and target).\n"
+                f"Please add full pipeline configuration to your YAML:\n"
+                f"    - name_prefix: <pipeline_name>\n"
+                f"      source_asset: {a}\n"
+                f"      target_asset: <target_name>\n"
+                f"      schedule:\n"
+                f'        cron: "<cron_expression>"\n'
+                f'        timezone: "<timezone>"'
+            )
+
+        if errors:
+            raise ValueError(
+                "Auto-resolution of pipelines failed:\n\n" + "\n\n".join(errors) + "\n\nPlease fix and resubmit."
+            )
+
+        if synthetic_pipelines:
+            share_config["pipelines"] = synthetic_pipelines
+            logger.info(
+                f"Share '{share_name}': injected {len(synthetic_pipelines)} synthetic "
+                f"'reuse: true' pipeline(s) from database lookup"
+            )
+
+
+def validate_source_asset_access(
+    config: Dict[str, Any],
+    workspace_url: str,
+) -> None:
+    """Pre-flight check: verify every pipeline's source_asset exists in Databricks.
+
+    For each pipeline's source_asset (3-tier: catalog.schema.table), calls
+    ``w_client.tables.get(full_name=...)`` to confirm the table/view is accessible.
+    For 2-tier names (catalog.schema), calls ``w_client.schemas.get(full_name=...)``.
+
+    Runs BEFORE any Databricks mutations so there is nothing to roll back.
+
+    Raises:
+        ValueError: listing every inaccessible source asset (not fail-on-first).
+    """
+    from datetime import datetime
+    from datetime import timezone
+
+    from databricks.sdk import WorkspaceClient
+    from dbrx_api.dbrx_auth.token_gen import get_auth_token
+
+    shares: list[Dict[str, Any]] = config.get("share") or []
+    if not shares:
+        return
+
+    # Collect unique source assets across all pipelines
+    source_assets: set[str] = set()
+    for share_config in shares:
+        for pipe in share_config.get("pipelines") or []:
+            if not isinstance(pipe, dict):
+                continue
+            # Skip reuse pipelines — the source asset was already validated
+            # when the pipeline was originally created
+            if pipe.get("reuse", False):
+                continue
+            sa = (pipe.get("source_asset") or "").strip()
+            if sa:
+                source_assets.add(sa)
+
+    if not source_assets:
+        return
+
+    logger.info(f"Validating access to {len(source_assets)} source asset(s) in workspace...")
+
+    token = get_auth_token(datetime.now(timezone.utc))[0]
+    w_client = WorkspaceClient(host=workspace_url, token=token)
+
+    inaccessible: list[str] = []
+    for asset in sorted(source_assets):
+        parts = asset.split(".")
+        try:
+            if len(parts) == 3:
+                w_client.tables.get(full_name=asset)
+                logger.debug(f"  Source asset '{asset}' — accessible")
+            elif len(parts) == 2:
+                w_client.schemas.get(full_name=asset)
+                logger.debug(f"  Source schema '{asset}' — accessible")
+            else:
+                inaccessible.append(
+                    f"  - '{asset}': invalid format (expected 2-tier catalog.schema " "or 3-tier catalog.schema.table)"
+                )
+        except Exception as e:
+            error_msg = str(e).lower()
+            if "does not exist" in error_msg or "not found" in error_msg:
+                inaccessible.append(f"  - '{asset}': does not exist in workspace")
+            elif "permission" in error_msg or "unauthorized" in error_msg or "forbidden" in error_msg:
+                inaccessible.append(f"  - '{asset}': insufficient permissions — {e}")
+            else:
+                inaccessible.append(f"  - '{asset}': not accessible — {e}")
+
+    if inaccessible:
+        raise ValueError(
+            f"Source asset access validation failed for workspace '{workspace_url}':\n\n"
+            + "\n".join(inaccessible)
+            + "\n\nPlease check that the source assets exist and that the service principal "
+            "has the required permissions. Rolling back — no changes were made."
+        )
+
+    logger.info(f"All {len(source_assets)} source asset(s) are accessible")
 
 
 def validate_metadata(metadata: Dict[str, Any]) -> None:
@@ -737,6 +1043,15 @@ def _build_refresh_failure_warnings(
                 f"Resubmit an UPDATE YAML with full_refresh: true for "
                 f"source_asset '{source}' to retry the attachment."
             )
+        elif failure_type == "continuous_flip":
+            msg = (
+                f"Pipeline '{p_name}': full refresh succeeded and target asset "
+                f"'{target}' was attached to share '{share_name}', but switching "
+                f"to continuous mode FAILED. The pipeline remains in serverless mode. "
+                f"Error: {error}. "
+                f"Fix the underlying issue and resubmit an UPDATE YAML with "
+                f"continuous: true to retry the mode switch."
+            )
         else:
             msg = (
                 f"Pipeline '{p_name}': full refresh FAILED — target asset "
@@ -918,8 +1233,10 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
         await tracker.update(current_step)
         validate_metadata(config["metadata"])
         propagate_shared_pipeline_configs(config)
+        await auto_resolve_pipelines_for_assets(config, pipeline_repo)
         validate_sharepack_config(config)
         await validate_pipeline_source_uniqueness(config, pipeline_repo)
+        validate_source_asset_access(config, workspace_url)
 
         # Step 1: Initialize and detect scope
         current_step = "Step 1/11: Initializing provisioning"
@@ -1108,6 +1425,26 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                         f"Deleted {len(deleted_pipelines)} pipeline(s) for removed assets "
                         f"from share '{item['share_name']}': {deleted_pipelines}"
                     )
+
+            # After pipeline deletions, sync share_db_entries with actual
+            # Databricks share state so removed target assets are reflected.
+            _affected_shares = {item["share_name"] for item in removed_assets_per_share}
+            if _affected_shares:
+                for sde in share_db_entries:
+                    if sde.get("share_name") in _affected_shares:
+                        try:
+                            _actual = get_share_objects(
+                                share_name=sde["share_name"],
+                                dltshr_workspace_url=workspace_url,
+                            )
+                            sde["share_assets"] = (
+                                _actual.get("tables", []) + _actual.get("views", []) + _actual.get("schemas", [])
+                            )
+                        except Exception as _re_err:
+                            logger.warning(
+                                f"Failed to re-read share objects for "
+                                f"'{sde['share_name']}' after removal: {_re_err}"
+                            )
         else:
             logger.info("No shares in config - skipping share provisioning")
             await tracker.update("Step 5/11: Skipping shares (not in config)")
@@ -1177,7 +1514,13 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
             share_name_to_id = await persist_shares_to_db(share_db_entries, share_pack_id, share_repo, configurator)
         if pipeline_db_entries:
             await persist_pipelines_to_db(
-                pipeline_db_entries, share_pack_id, share_name_to_id, share_repo, pipeline_repo, configurator
+                pipeline_db_entries,
+                share_pack_id,
+                share_name_to_id,
+                share_repo,
+                pipeline_repo,
+                configurator,
+                workspace_url=workspace_url,
             )
         # Propagate current share_ids to any pipeline records that pre-date this
         # provisioning run and still reference a stale (old) share_id.
@@ -1301,7 +1644,13 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                     )
                 if pipeline_db_entries:
                     await persist_pipelines_to_db(
-                        pipeline_db_entries, share_pack_id, share_name_to_id, share_repo, pipeline_repo, configurator
+                        pipeline_db_entries,
+                        share_pack_id,
+                        share_name_to_id,
+                        share_repo,
+                        pipeline_repo,
+                        configurator,
+                        workspace_url=workspace_url,
                     )
                 if share_name_to_id:
                     await propagate_share_ids_to_pipelines(share_name_to_id, pipeline_repo, configurator)

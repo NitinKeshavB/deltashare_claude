@@ -65,9 +65,7 @@ def _patch_orchestrator(
     Returns the mock recipient_repo so callers can configure DB lookup behaviour.
     """
     repo = recipient_repo or MagicMock()
-    if not hasattr(repo, "list_by_recipient_name") or not isinstance(
-        repo.list_by_recipient_name, AsyncMock
-    ):
+    if not hasattr(repo, "list_by_recipient_name") or not isinstance(repo.list_by_recipient_name, AsyncMock):
         repo.list_by_recipient_name = AsyncMock(return_value=[])
 
     tracker_instance = MagicMock(
@@ -81,32 +79,22 @@ def _patch_orchestrator(
     stack.enter_context(patch(f"{_P}.validate_sharepack_config", MagicMock()))
     stack.enter_context(patch(f"{_P}.validate_pipeline_source_uniqueness", AsyncMock()))
     stack.enter_context(patch(f"{_P}.propagate_shared_pipeline_configs", MagicMock()))
-    stack.enter_context(
-        patch(f"{_P}.StatusTracker", MagicMock(return_value=tracker_instance))
-    )
+    stack.enter_context(patch(f"{_P}.StatusTracker", MagicMock(return_value=tracker_instance)))
     stack.enter_context(patch(f"{_P}.RecipientRepository", return_value=repo))
-    stack.enter_context(
-        patch(f"{_P}.RecipientActivationTokenRepository", return_value=MagicMock())
-    )
+    stack.enter_context(patch(f"{_P}.RecipientActivationTokenRepository", return_value=MagicMock()))
     stack.enter_context(patch(f"{_P}.ShareRepository", return_value=MagicMock()))
     stack.enter_context(patch(f"{_P}.PipelineRepository", return_value=MagicMock()))
     stack.enter_context(patch(f"{_P}.ensure_recipients", AsyncMock(return_value=([], []))))
     stack.enter_context(patch(f"{_P}.ensure_shares", AsyncMock()))
     stack.enter_context(patch(f"{_P}.ensure_pipelines", AsyncMock()))
-    stack.enter_context(
-        patch(f"{_P}.refresh_and_attach_pipeline_targets", AsyncMock(return_value=[]))
-    )
-    stack.enter_context(
-        patch(f"{_P}.apply_deferred_token_operations", MagicMock(return_value=[]))
-    )
+    stack.enter_context(patch(f"{_P}.refresh_and_attach_pipeline_targets", AsyncMock(return_value=[])))
+    stack.enter_context(patch(f"{_P}.apply_deferred_token_operations", MagicMock(return_value=[])))
     stack.enter_context(patch(f"{_P}.persist_recipients_to_db", AsyncMock()))
     stack.enter_context(patch(f"{_P}.persist_activation_tokens_to_db", AsyncMock()))
     stack.enter_context(patch(f"{_P}.persist_shares_to_db", AsyncMock(return_value={})))
     stack.enter_context(patch(f"{_P}.persist_pipelines_to_db", AsyncMock()))
     stack.enter_context(patch(f"{_P}.propagate_share_ids_to_pipelines", AsyncMock()))
-    stack.enter_context(
-        patch(f"{_P}.delete_pipelines_for_removed_assets", AsyncMock(return_value=[]))
-    )
+    stack.enter_context(patch(f"{_P}.delete_pipelines_for_removed_assets", AsyncMock(return_value=[])))
 
     return repo
 
@@ -238,9 +226,7 @@ class TestRecipientValidationNew:
 
         with ExitStack() as stack:
             _patch_orchestrator(stack, recipient_repo=mock_repo)
-            stack.enter_context(
-                patch("dbrx_api.dltshr.recipient.get_recipients", return_value=None)
-            )
+            stack.enter_context(patch("dbrx_api.dltshr.recipient.get_recipients", return_value=None))
 
             from dbrx_api.workflow.orchestrator.provisioning import provision_sharepack_new
 
@@ -260,9 +246,7 @@ class TestRecipientValidationNew:
 
         with ExitStack() as stack:
             _patch_orchestrator(stack, recipient_repo=mock_repo)
-            stack.enter_context(
-                patch("dbrx_api.dltshr.recipient.get_recipients", return_value=None)
-            )
+            stack.enter_context(patch("dbrx_api.dltshr.recipient.get_recipients", return_value=None))
 
             from dbrx_api.workflow.orchestrator.provisioning import provision_sharepack_new
 
@@ -287,9 +271,7 @@ class TestRecipientValidationNew:
 
         with ExitStack() as stack:
             _patch_orchestrator(stack, recipient_repo=mock_repo)
-            stack.enter_context(
-                patch("dbrx_api.dltshr.recipient.get_recipients", return_value=None)
-            )
+            stack.enter_context(patch("dbrx_api.dltshr.recipient.get_recipients", return_value=None))
 
             from dbrx_api.workflow.orchestrator.provisioning import provision_sharepack_new
 
@@ -311,9 +293,7 @@ class TestRecipientValidationNew:
 
         with ExitStack() as stack:
             _patch_orchestrator(stack, recipient_repo=mock_repo)
-            stack.enter_context(
-                patch("dbrx_api.dltshr.recipient.get_recipients", return_value=None)
-            )
+            stack.enter_context(patch("dbrx_api.dltshr.recipient.get_recipients", return_value=None))
 
             from dbrx_api.workflow.orchestrator.provisioning import provision_sharepack_new
 

@@ -500,6 +500,11 @@ class PipelineConfig(BaseModel):
                         f"Please add explicit source_asset field."
                     )
 
+        # reuse: true — all fields are auto-populated from DB at runtime;
+        # skip strict validation that would force the user to duplicate config.
+        if self.reuse:
+            return self
+
         # Validate that source_asset is now set
         if self.source_asset is None:
             raise ValueError(
