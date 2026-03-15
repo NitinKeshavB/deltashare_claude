@@ -364,22 +364,44 @@ async def persist_shares_to_db(
             # run failed before DB persist), we must create the initial DB record.
             if action == "matching":
                 has_db_record = False
+                _existing_db_rec = None
                 if share_id:
-                    existing_rec = await share_repo.get_current(share_id, include_deleted=False)
-                    has_db_record = existing_rec is not None
+                    _existing_db_rec = await share_repo.get_current(share_id, include_deleted=False)
+                    has_db_record = _existing_db_rec is not None
                 if not has_db_record:
                     try:
                         by_name = await share_repo.list_by_share_name(share_name)
                         has_db_record = bool(by_name)
                         if by_name:
                             share_id = by_name[0]["share_id"]
+                            _existing_db_rec = by_name[0]
                     except Exception:
                         pass
                 if has_db_record:
-                    share_name_to_id[share_name] = share_id
-                    entry["action"] = "unchanged"
-                    logger.info(f"Persisted share '{share_name}' to DB (unchanged)")
-                    continue
+                    # Check if share_assets changed (e.g. targets added/removed
+                    # by refresh_and_attach_pipeline_targets or asset removal).
+                    # If they differ, proceed with upsert instead of skipping.
+                    _db_raw_assets = (_existing_db_rec or {}).get("share_assets")
+                    if isinstance(_db_raw_assets, str):
+                        try:
+                            _db_raw_assets = json.loads(_db_raw_assets)
+                        except (json.JSONDecodeError, TypeError, ValueError):
+                            _db_raw_assets = []
+                    _db_asset_set = set(_db_raw_assets or [])
+                    _entry_asset_set = set(entry.get("share_assets") or [])
+                    if _db_asset_set == _entry_asset_set:
+                        share_name_to_id[share_name] = share_id
+                        entry["action"] = "unchanged"
+                        logger.info(f"Persisted share '{share_name}' to DB (unchanged)")
+                        continue
+                    else:
+                        logger.info(
+                            f"Share '{share_name}' matches Databricks but share_assets "
+                            f"changed in DB. DB={sorted(_db_asset_set)}, "
+                            f"Entry={sorted(_entry_asset_set)}. Updating DB record."
+                        )
+                        action = "updated"
+                        entry["action"] = "updated"
                 else:
                     logger.info(f"Share '{share_name}' matches Databricks but has no DB record — creating one")
                     action = "created"
@@ -564,6 +586,7 @@ async def persist_pipelines_to_db(
     share_repo: Any,
     pipeline_repo: Any,
     configurator: str = "orchestrator",
+    workspace_url: Optional[str] = None,
 ) -> None:
     """Persist pipeline db_entries to the database after all Databricks ops succeed."""
     for entry in db_entries:
@@ -832,14 +855,18 @@ async def persist_pipelines_to_db(
             logger.info(f"Persisted pipeline '{pipeline_name}' to DB ({entry['action']})")
 
             # ── Cross-share sync: propagate mutable fields to other shares ──
+            # Sync on "created", "updated", AND "unchanged" — the parent entry
+            # may be unchanged in SCD2 terms but siblings from a previous run
+            # may still have stale field values that need updating.
             dbrx_pid = entry.get("databricks_pipeline_id")
-            if dbrx_pid and entry["action"] in ("created", "updated"):
+            if dbrx_pid and entry["action"] in ("created", "updated", "unchanged"):
                 await _sync_cross_share_pipeline_entries(
                     pipeline_repo=pipeline_repo,
                     databricks_pipeline_id=dbrx_pid,
                     source_pipeline_id=pipeline_id,
                     entry=entry,
                     configurator=configurator,
+                    workspace_url=workspace_url,
                 )
         except Exception as db_err:
             logger.opt(exception=True).warning(
@@ -853,6 +880,7 @@ async def _sync_cross_share_pipeline_entries(
     source_pipeline_id: Optional[UUID],
     entry: Dict[str, Any],
     configurator: str = "orchestrator",
+    workspace_url: Optional[str] = None,
 ) -> None:
     """Sync pipeline fields to all other shares referencing the same Databricks pipeline.
 
@@ -903,6 +931,16 @@ async def _sync_cross_share_pipeline_entries(
                 _cc = json.loads(_cc)
             except (json.JSONDecodeError, TypeError, ValueError):
                 _cc = None
+        if not _cc:
+            _sibling_raw_cc = rec.get("cluster_config")
+            if _sibling_raw_cc:
+                if isinstance(_sibling_raw_cc, str):
+                    try:
+                        _cc = json.loads(_sibling_raw_cc)
+                    except (json.JSONDecodeError, TypeError, ValueError):
+                        _cc = None
+                elif isinstance(_sibling_raw_cc, dict):
+                    _cc = _sibling_raw_cc
 
         _tags = entry.get("tags")
         if isinstance(_tags, str):
@@ -910,6 +948,16 @@ async def _sync_cross_share_pipeline_entries(
                 _tags = json.loads(_tags)
             except (json.JSONDecodeError, TypeError, ValueError):
                 _tags = {}
+        if not _tags:
+            _sibling_raw = rec.get("tags")
+            if _sibling_raw:
+                if isinstance(_sibling_raw, str):
+                    try:
+                        _tags = json.loads(_sibling_raw)
+                    except (json.JSONDecodeError, TypeError, ValueError):
+                        _tags = None
+                elif isinstance(_sibling_raw, dict):
+                    _tags = _sibling_raw
 
         try:
             await pipeline_repo.upsert_from_config(
@@ -941,6 +989,102 @@ async def _sync_cross_share_pipeline_entries(
                 f"Cross-share sync failed for sibling pipeline '{sibling_pipeline_name}' "
                 f"(pipeline_id={sibling_pipeline_id}): {sync_err}"
             )
+
+    # Verify DB state matches Databricks (source of truth)
+    if workspace_url and databricks_pipeline_id:
+        await _verify_pipeline_against_databricks(
+            pipeline_repo=pipeline_repo,
+            databricks_pipeline_id=databricks_pipeline_id,
+            entry=entry,
+            workspace_url=workspace_url,
+        )
+
+
+async def _verify_pipeline_against_databricks(
+    pipeline_repo: Any,
+    databricks_pipeline_id: str,
+    entry: Dict[str, Any],
+    workspace_url: str,
+) -> None:
+    """Best-effort: re-read pipeline from Databricks and correct DB if drifted.
+
+    Compares pipeline-level fields (serverless, target table config) against
+    what was just written to DB. On mismatch, updates ALL DB records for this
+    ``databricks_pipeline_id`` to match Databricks (source of truth).
+
+    Wrapped in try/except — never causes persist to fail.
+    """
+    try:
+        from databricks.sdk import WorkspaceClient
+        from dbrx_api.dbrx_auth.token_gen import get_auth_token
+
+        token = get_auth_token(datetime.now(timezone.utc))[0]
+        w_client = WorkspaceClient(host=workspace_url, token=token)
+        full = w_client.pipelines.get(pipeline_id=databricks_pipeline_id)
+
+        if not full or not full.spec:
+            return
+
+        # Compare serverless
+        dbrx_serverless = bool(full.spec.serverless) if full.spec.serverless is not None else False
+        db_serverless = bool(entry.get("serverless", False))
+
+        # Compare target table from pipeline config
+        config = dict(full.spec.configuration) if full.spec.configuration else {}
+        dbrx_target = config.get("pipelines.target_table", "")
+
+        mismatches: list[str] = []
+        updates: Dict[str, Any] = {}
+
+        if dbrx_serverless != db_serverless:
+            mismatches.append(f"serverless: DB={db_serverless}, Databricks={dbrx_serverless}")
+            updates["serverless"] = dbrx_serverless
+
+        if dbrx_target and entry.get("target_table") and dbrx_target != entry.get("target_table"):
+            mismatches.append(f"target_table: DB={entry.get('target_table')}, Databricks={dbrx_target}")
+            updates["target_table"] = dbrx_target
+
+        if not mismatches:
+            logger.debug(
+                f"Databricks verify: pipeline '{entry.get('pipeline_name')}' "
+                f"(id={databricks_pipeline_id}) — DB matches Databricks"
+            )
+            return
+
+        logger.warning(
+            f"Databricks verify: pipeline '{entry.get('pipeline_name')}' "
+            f"(id={databricks_pipeline_id}) — DB drift detected: {', '.join(mismatches)}. "
+            "Correcting DB to match Databricks."
+        )
+
+        # Update ALL records for this pipeline to match Databricks
+        all_records = await pipeline_repo.list_by_databricks_pipeline_id(databricks_pipeline_id, include_deleted=False)
+        for rec in all_records:
+            try:
+                update_kwargs = {
+                    "share_id": rec.get("share_id"),
+                    "share_pack_id": rec.get("share_pack_id"),
+                    "pipeline_name": rec.get("pipeline_name", ""),
+                    "databricks_pipeline_id": databricks_pipeline_id,
+                    "source_table": rec.get("source_table", ""),
+                    "target_table": updates.get("target_table", rec.get("target_table", "")),
+                    "scd_type": rec.get("scd_type", "2"),
+                    "key_columns": rec.get("key_columns", ""),
+                    "schedule_type": rec.get("schedule_type", "CRON"),
+                    "cron_expression": rec.get("cron_expression", ""),
+                    "timezone": rec.get("timezone", "UTC"),
+                    "serverless": updates.get("serverless", rec.get("serverless", False)),
+                    "created_by": "databricks-verify",
+                    "pipeline_id": rec.get("pipeline_id"),
+                }
+                await pipeline_repo.upsert_from_config(**update_kwargs)
+            except Exception as upd_err:
+                logger.warning(
+                    f"Databricks verify: failed to correct pipeline record "
+                    f"(pipeline_id={rec.get('pipeline_id')}): {upd_err}"
+                )
+    except Exception as verify_err:
+        logger.debug(f"Databricks verify skipped for pipeline '{entry.get('pipeline_name')}': {verify_err}")
 
 
 async def propagate_share_ids_to_pipelines(

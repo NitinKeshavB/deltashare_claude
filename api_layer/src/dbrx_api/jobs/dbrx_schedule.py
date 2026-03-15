@@ -276,6 +276,7 @@ def list_schedules(
             job_info = {
                 "job_id": job_summary.job_id,
                 "job_name": job_name,
+                "description": settings.description or "",
                 "task_types": list(set(task_types)),
                 "pipeline_ids": pipeline_ids,
                 "schedule_type": schedule_type,
@@ -284,6 +285,7 @@ def list_schedules(
                 "continuous_settings": continuous_settings,
                 "schedule_status": schedule_status,
                 "notifications": notifications,
+                "tags": dict(settings.tags) if settings.tags else {},
             }
             all_jobs.append(job_info)
 
@@ -488,6 +490,40 @@ def update_schedule_for_pipeline(
         return f"Schedule updated successfully: {job_id} with cron expression {cron_expression}"
     except Exception as e:
         return f"Error updating schedule for job {job_id} with cron expression {cron_expression}: {str(e)}"
+
+
+def update_schedule_tags(
+    dltshr_workspace_url: str,
+    job_id: str,
+    tags: Dict[str, str],
+) -> str:
+    """Update tags on an existing schedule job, preserving all other settings.
+
+    Args:
+        dltshr_workspace_url: Databricks workspace URL
+        job_id: ID of the job to update
+        tags: Dictionary of tags to set on the job
+
+    Returns:
+        Success or error message string
+    """
+    if not DATABRICKS_SDK_AVAILABLE:
+        return "Error: Databricks SDK is not available"
+
+    try:
+        session_token = get_auth_token(datetime.now(dt_timezone.utc))[0]
+        w_client = WorkspaceClient(host=dltshr_workspace_url, token=session_token)
+
+        job = w_client.jobs.get(job_id=job_id)
+        if not job.settings:
+            return f"Error: Job {job_id} has no settings"
+
+        current_settings = job.settings
+        current_settings.tags = tags
+        w_client.jobs.reset(job_id=job_id, new_settings=current_settings)
+        return f"Schedule tags updated successfully for job {job_id}"
+    except Exception as e:
+        return f"Error updating tags for job {job_id}: {str(e)}"
 
 
 def update_timezone_for_schedule(

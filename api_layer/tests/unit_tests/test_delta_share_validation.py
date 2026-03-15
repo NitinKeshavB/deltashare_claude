@@ -6,19 +6,14 @@ Covers:
 - ``apply_share_tags``: tag idempotency for catalog and schema.
 """
 
-from unittest.mock import (
-    MagicMock,
-    patch,
-)
+from unittest.mock import MagicMock
+from unittest.mock import patch
 
 import pytest
-from dbrx_api.jobs.dbrx_catalog import (
-    _grant_all_privileges,
-    _has_all_privileges,
-    ensure_catalog_and_schema,
-)
+from dbrx_api.jobs.dbrx_catalog import _grant_all_privileges
+from dbrx_api.jobs.dbrx_catalog import _has_all_privileges
+from dbrx_api.jobs.dbrx_catalog import ensure_catalog_and_schema
 from dbrx_api.workflow.orchestrator.share_flow import apply_share_tags
-
 
 # ---------------------------------------------------------------------------
 # Helper: build a mock WorkspaceClient

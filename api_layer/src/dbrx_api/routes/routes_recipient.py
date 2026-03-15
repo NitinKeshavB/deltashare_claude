@@ -40,52 +40,80 @@ async def _sync_recipient_to_db(
     token_expiry_days: Optional[int] = None,
     token_rotation_enabled: Optional[bool] = None,
     token_expires_on: Optional[datetime] = None,
-) -> None:
-    """Best-effort: re-read recipient from Databricks and sync current state to workflow DB.
+) -> dict:
+    """Re-read recipient from Databricks and sync current state to workflow DB.
+
+    Retries once on failure before giving up. Returns sync status so callers
+    can surface drift via response headers.
 
     Token-related overrides (when provided) are written to the recipients table;
     when None, existing DB values are carried forward — making this idempotent.
+
+    Returns:
+        dict: ``{"synced": True/False, "error": str|None}``
     """
     if not (hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None):
-        return
-    try:
-        from dbrx_api.workflow.db.repository_recipient import RecipientRepository
+        return {"synced": False, "error": "No DB pool configured"}
 
-        repo = RecipientRepository(request.app.state.domain_db_pool.pool)
-        updated = get_recipient_by_name(recipient_name, workspace_url)
-        if not updated:
-            return
-        current_ips: list = []
-        if updated.ip_access_list and getattr(updated.ip_access_list, "allowed_ip_addresses", None):
-            current_ips = list(updated.ip_access_list.allowed_ip_addresses)
-        rtype = "D2D" if updated.authentication_type == AuthenticationType.DATABRICKS else "D2O"
-        desc = ""
-        if hasattr(updated, "comment") and updated.comment:
-            desc = updated.comment.strip()
-        databricks_id = str(getattr(updated, "id", recipient_name) or recipient_name)
-        dbrx_org = None
-        if rtype == "D2D" and hasattr(updated, "data_recipient_global_metastore_id"):
-            dbrx_org = updated.data_recipient_global_metastore_id
-        await repo.create_or_upsert_from_api(
-            recipient_name=recipient_name,
-            databricks_recipient_id=databricks_id,
-            recipient_type=rtype,
-            ip_access_list=current_ips if rtype == "D2O" else None,
-            description=desc,
-            recipient_databricks_org=dbrx_org,
-            created_by="api",
-            request_source=request_source,
-            token_expiry_days=token_expiry_days,
-            token_rotation_enabled=token_rotation_enabled,
-            token_expires_on=token_expires_on,
-        )
-        logger.info("Synced recipient state to workflow DB after API update", recipient_name=recipient_name)
-    except Exception as db_err:
-        logger.warning(
-            "Best-effort DB sync failed for recipient (Databricks op succeeded)",
-            recipient_name=recipient_name,
-            error=str(db_err),
-        )
+    import asyncio
+
+    max_attempts = 2
+    last_error = None
+
+    for attempt in range(1, max_attempts + 1):
+        try:
+            from dbrx_api.workflow.db.repository_recipient import RecipientRepository
+
+            repo = RecipientRepository(request.app.state.domain_db_pool.pool)
+            updated = get_recipient_by_name(recipient_name, workspace_url)
+            if not updated:
+                return {"synced": False, "error": f"Recipient '{recipient_name}' not found in Databricks"}
+            current_ips: list = []
+            if updated.ip_access_list and getattr(updated.ip_access_list, "allowed_ip_addresses", None):
+                current_ips = list(updated.ip_access_list.allowed_ip_addresses)
+            rtype = "D2D" if updated.authentication_type == AuthenticationType.DATABRICKS else "D2O"
+            desc = ""
+            if hasattr(updated, "comment") and updated.comment:
+                desc = updated.comment.strip()
+            databricks_id = str(getattr(updated, "id", recipient_name) or recipient_name)
+            dbrx_org = None
+            if rtype == "D2D" and hasattr(updated, "data_recipient_global_metastore_id"):
+                dbrx_org = updated.data_recipient_global_metastore_id
+            await repo.create_or_upsert_from_api(
+                recipient_name=recipient_name,
+                databricks_recipient_id=databricks_id,
+                recipient_type=rtype,
+                ip_access_list=current_ips if rtype == "D2O" else None,
+                description=desc,
+                recipient_databricks_org=dbrx_org,
+                created_by="api",
+                request_source=request_source,
+                token_expiry_days=token_expiry_days,
+                token_rotation_enabled=token_rotation_enabled,
+                token_expires_on=token_expires_on,
+            )
+            logger.info("Synced recipient state to workflow DB after API update", recipient_name=recipient_name)
+            return {"synced": True, "error": None}
+        except Exception as db_err:
+            last_error = str(db_err)
+            if attempt < max_attempts:
+                logger.warning(
+                    "DB sync failed for recipient (attempt %d/%d), retrying...",
+                    attempt,
+                    max_attempts,
+                    recipient_name=recipient_name,
+                    error=last_error,
+                )
+                await asyncio.sleep(1)
+            else:
+                logger.error(
+                    "DB sync failed for recipient after %d attempts — Databricks and DB may be out of sync",
+                    max_attempts,
+                    recipient_name=recipient_name,
+                    error=last_error,
+                )
+
+    return {"synced": False, "error": last_error}
 
 
 async def _sync_activation_token_to_db(
@@ -774,13 +802,15 @@ async def rotate_recipient_tokens(
         # The old token's lifetime is controlled by expire_in_seconds.
         _new_token_expires_on = datetime(9999, 12, 31, 23, 59, 59, tzinfo=timezone.utc)
 
-        await _sync_recipient_to_db(
+        sync_result = await _sync_recipient_to_db(
             request,
             recipient_name,
             workspace_url,
             token_rotation_enabled=True,
             token_expires_on=_new_token_expires_on,
         )
+        if not sync_result.get("synced"):
+            response.headers["X-DB-Sync-Status"] = "failed"
         await _sync_activation_token_to_db(
             request,
             recipient,
@@ -893,7 +923,9 @@ async def add_client_ip_to_databricks_opensharing(
     else:
         response.status_code = status.HTTP_200_OK
         logger.info("IP addresses added successfully to recipient", recipient_name=recipient_name)
-        await _sync_recipient_to_db(request, recipient_name, workspace_url)
+        sync_result = await _sync_recipient_to_db(request, recipient_name, workspace_url)
+        if not sync_result.get("synced"):
+            response.headers["X-DB-Sync-Status"] = "failed"
     return recipient
 
 
@@ -1016,7 +1048,9 @@ async def revoke_client_ip_from_databricks_opensharing(
     else:
         response.status_code = status.HTTP_200_OK
         logger.info("IP addresses revoked successfully from recipient", recipient_name=recipient_name)
-        await _sync_recipient_to_db(request, recipient_name, workspace_url)
+        sync_result = await _sync_recipient_to_db(request, recipient_name, workspace_url)
+        if not sync_result.get("synced"):
+            response.headers["X-DB-Sync-Status"] = "failed"
     return recipient
 
 
@@ -1102,7 +1136,9 @@ async def update_recipients_description(
     else:
         response.status_code = status.HTTP_200_OK
         logger.info("Recipient description updated successfully", recipient_name=recipient_name)
-        await _sync_recipient_to_db(request, recipient_name, workspace_url)
+        sync_result = await _sync_recipient_to_db(request, recipient_name, workspace_url)
+        if not sync_result.get("synced"):
+            response.headers["X-DB-Sync-Status"] = "failed"
         return recipient
 
 
@@ -1208,13 +1244,15 @@ async def update_recipients_expiration_time(
                 if _exp_ms:
                     _new_token_expires_on = datetime.fromtimestamp(_exp_ms / 1000, tz=timezone.utc)
 
-            await _sync_recipient_to_db(
+            sync_result = await _sync_recipient_to_db(
                 request,
                 recipient_name,
                 workspace_url,
                 token_expiry_days=expiration_time_in_days,
                 token_expires_on=_new_token_expires_on,
             )
+            if not sync_result.get("synced"):
+                response.headers["X-DB-Sync-Status"] = "failed"
             await _sync_activation_token_expiry_extension_to_db(
                 request, recipient, recipient_name, expiration_time_in_days
             )

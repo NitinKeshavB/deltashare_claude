@@ -32,7 +32,7 @@ For UPDATE strategy, use the **explicit approach** (`share_assets_to_add`, `shar
 
 ### Pipeline Features
 - **`target_asset`**: Explicit target table name on every pipeline
-- **`reuse: true`**: Attach existing Databricks pipeline to a share (no schedule/notification needed)
+- **`reuse: true`**: Attach existing Databricks pipeline to a share — auto-populates from DB (only `name_prefix`, `source_asset`, `reuse: true` required; provide `target_asset` when source has multiple pipelines)
 - **`continuous: true`**: Streaming pipeline (requires `serverless: true`)
 - **`cluster_config`**: Cluster compute (when `serverless: false`)
 - **`notification_to_add` / `notification_to_remove`**: Incremental notification management (UPDATE)
@@ -40,9 +40,16 @@ For UPDATE strategy, use the **explicit approach** (`share_assets_to_add`, `shar
 - **Schedule actions**: `schedule: continuous`, `schedule: {action: remove}`, cron transitions
 
 ### Share Features
-- **`share_assets_to_remove`**: Remove by SOURCE asset name
+- **`share_assets_to_remove`**: Remove by SOURCE asset name (no pipeline entry needed unless source has multiple pipelines)
 - **`target_assets_to_remove`**: Remove by 3-tier TARGET name (surgical removal when source feeds multiple pipelines)
-- **Cross-share protection**: Pipeline preserved when only one of its shares is deleted
+- **`share_assets_to_add`**: Auto-lookup pipeline from DB (follows `reuse: true` rules)
+- **Cross-share protection**: Pipeline preserved when only one of its shares is deleted; target revoked from share, DB record soft-deleted
+
+### Design Principles
+- **Append-only**: `share_assets`, `recipients`, `notification` never remove existing values — only add. Use explicit `*_to_remove` fields for removal.
+- **Governance**: Only TARGET assets are attached to shares (never source). Source assets are used for pipeline creation/lookup only.
+- **Cross-share safe**: Databricks pipeline deleted only when last share reference is removed.
+- **Pipeline-per-share**: Every share asset gets its own pipeline DB record; Databricks pipeline is shared across shares.
 
 ## Regenerating Excel Templates
 

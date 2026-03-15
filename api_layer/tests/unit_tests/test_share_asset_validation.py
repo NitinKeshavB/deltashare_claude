@@ -12,11 +12,8 @@ from unittest.mock import patch
 
 import pytest
 from dbrx_api.workflow.models.share_pack import ShareConfig
-from dbrx_api.workflow.orchestrator.share_flow import (
-    _assets_to_objects_dict,
-    resolve_share_asset_types,
-)
-
+from dbrx_api.workflow.orchestrator.share_flow import _assets_to_objects_dict
+from dbrx_api.workflow.orchestrator.share_flow import resolve_share_asset_types
 
 # ---------------------------------------------------------------------------
 # Pydantic field validator tests

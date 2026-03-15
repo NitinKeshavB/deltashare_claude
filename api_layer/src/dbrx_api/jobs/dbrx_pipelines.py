@@ -1398,6 +1398,8 @@ def update_pipeline_target_configuration(
 
         if serverless is True:
             update_params["clusters"] = []
+            if tags is not None:
+                update_params["tags"] = tags
         elif serverless is False or cluster_config:
             cfg = cluster_config or {}
             autoscale_cfg = cfg.get("autoscale", {})
@@ -1671,6 +1673,11 @@ def update_pipeline_continuous(dltshr_workspace_url: str, pipeline_name: str, co
         # Preserve notifications
         if existing_notifications is not None:
             update_params["notifications"] = existing_notifications
+
+        # Preserve pipeline-level tags
+        existing_tags = getattr(full_pipeline.spec, "tags", None) if full_pipeline.spec else None
+        if existing_tags is not None:
+            update_params["tags"] = dict(existing_tags)
 
         # Preserve existing clusters (if not serverless), sanitising invalid labels
         if existing_serverless is not True and full_pipeline.spec and full_pipeline.spec.clusters:

@@ -29,41 +29,70 @@ from loguru import logger
 ROUTER_SHARE = APIRouter(tags=["Shares"])
 
 
-async def _sync_share_to_db(request: Request, share_name: str, workspace_url: str) -> None:
-    """Best-effort: re-read share from Databricks and sync current state to workflow DB."""
-    if not (hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None):
-        return
-    try:
-        from dbrx_api.dltshr.share import get_share_objects
-        from dbrx_api.dltshr.share import get_share_recipients
-        from dbrx_api.workflow.db.repository_share import ShareRepository
+async def _sync_share_to_db(request: Request, share_name: str, workspace_url: str) -> dict:
+    """Re-read share from Databricks and sync current state to workflow DB.
 
-        repo = ShareRepository(request.app.state.domain_db_pool.pool)
-        share_info = get_shares(share_name, workspace_url)
-        if not share_info:
-            return
-        databricks_share_id = str(getattr(share_info, "id", share_name) or share_name)
-        desc = ""
-        if hasattr(share_info, "comment") and share_info.comment:
-            desc = share_info.comment.strip()
-        objects = get_share_objects(share_name=share_name, dltshr_workspace_url=workspace_url)
-        actual_assets = objects.get("tables", []) + objects.get("views", []) + objects.get("schemas", [])
-        actual_recipients = get_share_recipients(share_name=share_name, dltshr_workspace_url=workspace_url)
-        await repo.create_or_upsert_from_api(
-            share_name=share_name,
-            databricks_share_id=databricks_share_id,
-            share_assets=actual_assets,
-            recipients_attached=actual_recipients,
-            description=desc,
-            created_by="api",
-        )
-        logger.info("Synced share state to workflow DB after API update", share_name=share_name)
-    except Exception as db_err:
-        logger.warning(
-            "Best-effort DB sync failed for share (Databricks op succeeded)",
-            share_name=share_name,
-            error=str(db_err),
-        )
+    Retries once on failure before giving up. Returns sync status so callers
+    can surface drift via response headers.
+
+    Returns:
+        dict: ``{"synced": True/False, "error": str|None}``
+    """
+    if not (hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None):
+        return {"synced": False, "error": "No DB pool configured"}
+
+    import asyncio
+
+    from dbrx_api.dltshr.share import get_share_objects
+    from dbrx_api.dltshr.share import get_share_recipients
+    from dbrx_api.workflow.db.repository_share import ShareRepository
+
+    max_attempts = 2
+    last_error = None
+
+    for attempt in range(1, max_attempts + 1):
+        try:
+            repo = ShareRepository(request.app.state.domain_db_pool.pool)
+            share_info = get_shares(share_name, workspace_url)
+            if not share_info:
+                return {"synced": False, "error": f"Share '{share_name}' not found in Databricks after mutation"}
+            databricks_share_id = str(getattr(share_info, "id", share_name) or share_name)
+            desc = ""
+            if hasattr(share_info, "comment") and share_info.comment:
+                desc = share_info.comment.strip()
+            objects = get_share_objects(share_name=share_name, dltshr_workspace_url=workspace_url)
+            actual_assets = objects.get("tables", []) + objects.get("views", []) + objects.get("schemas", [])
+            actual_recipients = get_share_recipients(share_name=share_name, dltshr_workspace_url=workspace_url)
+            await repo.create_or_upsert_from_api(
+                share_name=share_name,
+                databricks_share_id=databricks_share_id,
+                share_assets=actual_assets,
+                recipients_attached=actual_recipients,
+                description=desc,
+                created_by="api",
+            )
+            logger.info("Synced share state to workflow DB after API update", share_name=share_name)
+            return {"synced": True, "error": None}
+        except Exception as db_err:
+            last_error = str(db_err)
+            if attempt < max_attempts:
+                logger.warning(
+                    "DB sync failed for share (attempt %d/%d), retrying...",
+                    attempt,
+                    max_attempts,
+                    share_name=share_name,
+                    error=last_error,
+                )
+                await asyncio.sleep(1)
+            else:
+                logger.error(
+                    "DB sync failed for share after %d attempts — Databricks and DB may be out of sync",
+                    max_attempts,
+                    share_name=share_name,
+                    error=last_error,
+                )
+
+    return {"synced": False, "error": last_error}
 
 
 @ROUTER_SHARE.get(
@@ -360,25 +389,9 @@ async def create_share(
 
     response.status_code = status.HTTP_201_CREATED
     logger.info("Share created successfully", share_name=share_name, owner=share_resp.owner)
-    if hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None:
-        try:
-            from dbrx_api.workflow.db.repository_share import ShareRepository
-
-            repo = ShareRepository(request.app.state.domain_db_pool.pool)
-            databricks_share_id = getattr(share_resp, "id", share_resp.name) or share_name
-            await repo.create_or_upsert_from_api(
-                share_name=share_name,
-                databricks_share_id=str(databricks_share_id),
-                description=description,
-                created_by="api",
-            )
-            logger.info("Logged share to workflow DB", share_name=share_name)
-        except Exception as db_err:
-            logger.warning(
-                "Failed to log share to workflow DB (Databricks create succeeded)",
-                share_name=share_name,
-                error=str(db_err),
-            )
+    sync_result = await _sync_share_to_db(request, share_name, workspace_url)
+    if not sync_result.get("synced"):
+        response.headers["X-DB-Sync-Status"] = "failed"
     return share_resp
 
 
@@ -525,7 +538,9 @@ async def add_data_objects_to_share(
 
     response.status_code = status.HTTP_200_OK
     logger.info("Data objects added successfully to share", share_name=share_name)
-    await _sync_share_to_db(request, share_name, workspace_url)
+    sync_result = await _sync_share_to_db(request, share_name, workspace_url)
+    if not sync_result.get("synced"):
+        response.headers["X-DB-Sync-Status"] = "failed"
     return result
 
 
@@ -619,7 +634,9 @@ async def revoke_data_objects_from_share(
 
     response.status_code = status.HTTP_200_OK
     logger.info("Data objects revoked successfully from share", share_name=share_name)
-    await _sync_share_to_db(request, share_name, workspace_url)
+    sync_result = await _sync_share_to_db(request, share_name, workspace_url)
+    if not sync_result.get("synced"):
+        response.headers["X-DB-Sync-Status"] = "failed"
     return result
 
 
@@ -700,7 +717,9 @@ async def add_recipient_to_share(
     # Success - return UpdateSharePermissionsResponse object
     response.status_code = status.HTTP_200_OK
     logger.info("Recipient added successfully to share", share_name=share_name, recipient_name=recipient_name)
-    await _sync_share_to_db(request, share_name, workspace_url)
+    sync_result = await _sync_share_to_db(request, share_name, workspace_url)
+    if not sync_result.get("synced"):
+        response.headers["X-DB-Sync-Status"] = "failed"
     return result
 
 
@@ -776,5 +795,7 @@ async def remove_recipients_from_share(
     # Success - return UpdateSharePermissionsResponse object
     response.status_code = status.HTTP_200_OK
     logger.info("Recipient removed successfully from share", share_name=share_name, recipient_name=recipient_name)
-    await _sync_share_to_db(request, share_name, workspace_url)
+    sync_result = await _sync_share_to_db(request, share_name, workspace_url)
+    if not sync_result.get("synced"):
+        response.headers["X-DB-Sync-Status"] = "failed"
     return result

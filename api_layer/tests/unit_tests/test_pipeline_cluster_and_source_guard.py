@@ -16,15 +16,12 @@ Covers:
 """
 
 import asyncio
-from unittest.mock import (
-    AsyncMock,
-    MagicMock,
-    patch,
-)
+from unittest.mock import AsyncMock
+from unittest.mock import MagicMock
+from unittest.mock import patch
 
 import pytest
 from dbrx_api.workflow.models.share_pack import PipelineConfig
-
 
 # ---------------------------------------------------------------------------
 # Part 1: PipelineConfig continuous + serverless validation
@@ -219,8 +216,13 @@ class TestCreatePipelineAndScheduleContinuous:
 
         mock_create.assert_called_once()
         call_kwargs = mock_create.call_args[1]
-        assert call_kwargs["continuous"] is True
-        assert db_entry["continuous"] is True
+        # Pipeline is created as non-continuous; flip happens after refresh.
+        # DB reflects the ACTUAL Databricks state until flip succeeds.
+        assert call_kwargs["continuous"] is False
+        assert db_entry["continuous"] is False
+        assert db_entry["serverless"] is True
+        assert db_entry["schedule_type"] == "SERVERLESS"
+        assert db_entry["deferred_continuous"] is True
 
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.create_dlt_pipeline_cluster")
@@ -1060,9 +1062,7 @@ class TestScheduleCarryForwardOnServerlessFlip:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_explicit_schedule_overrides_existing(
-        self, mock_get, mock_update, mock_sched, mock_tz, mock_cron
-    ):
+    def test_explicit_schedule_overrides_existing(self, mock_get, mock_update, mock_sched, mock_tz, mock_cron):
         """When YAML provides a schedule, it overrides existing — not carry-forward."""
         mock_get.return_value = self._make_existing_pipeline(serverless=True)
         mock_update.return_value = None
@@ -1101,12 +1101,163 @@ class TestScheduleCarryForwardOnServerlessFlip:
         assert db_entry["timezone"] == "Europe/London"
 
 
+class TestExtractTagsFromSpec:
+    """_extract_tags_from_spec reads tags from both pipeline-level (serverless)
+    and cluster-level (custom_tags) locations."""
+
+    def test_pipeline_level_tags_serverless(self):
+        """Serverless pipelines store tags at spec.tags — should be read."""
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _extract_tags_from_spec
+
+        spec = MagicMock()
+        spec.tags = {"env": "prod", "team": "data"}
+        spec.clusters = []
+
+        result = _extract_tags_from_spec(spec)
+        assert result == {"env": "prod", "team": "data"}
+
+    def test_cluster_level_tags(self):
+        """Cluster pipelines store tags at spec.clusters[0].custom_tags."""
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _extract_tags_from_spec
+
+        cluster = MagicMock()
+        cluster.custom_tags = {"env": "staging"}
+        spec = MagicMock()
+        spec.tags = None
+        spec.clusters = [cluster]
+
+        result = _extract_tags_from_spec(spec)
+        assert result == {"env": "staging"}
+
+    def test_pipeline_tags_take_precedence_over_cluster(self):
+        """When both are present, pipeline-level tags take precedence."""
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _extract_tags_from_spec
+
+        cluster = MagicMock()
+        cluster.custom_tags = {"old": "val"}
+        spec = MagicMock()
+        spec.tags = {"new": "val"}
+        spec.clusters = [cluster]
+
+        result = _extract_tags_from_spec(spec)
+        assert result == {"new": "val"}
+
+    def test_no_tags_returns_none(self):
+        """When no tags exist, return None."""
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _extract_tags_from_spec
+
+        spec = MagicMock()
+        spec.tags = None
+        spec.clusters = []
+
+        result = _extract_tags_from_spec(spec)
+        assert result is None
+
+    def test_none_spec_returns_none(self):
+        """When spec is None, return None."""
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _extract_tags_from_spec
+
+        result = _extract_tags_from_spec(None)
+        assert result is None
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
+    def test_update_serverless_reads_spec_tags_fallback(self, mock_get, mock_update, mock_cont, _sched):
+        """When YAML has no tags, update path falls back to spec.tags for serverless."""
+        spec = MagicMock()
+        spec.configuration = {"pipelines.source_table": "cat.sch.tbl", "pipelines.keys": "id"}
+        spec.catalog = "cat"
+        spec.target = "sch"
+        spec.libraries = []
+        spec.continuous = False
+        spec.notifications = None
+        spec.clusters = []
+        spec.serverless = True
+        spec.tags = {"env": "prod", "cost_center": "999"}
+        existing = MagicMock()
+        existing.spec = spec
+        mock_get.return_value = existing
+        mock_update.return_value = None
+
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
+
+        db_entry = _update_pipeline_and_schedule(
+            workspace_url="https://ws.test",
+            pipeline_name="p_serverless",
+            pipeline_id="pipe-srv",
+            pipeline_config={
+                "source_asset": "cat.sch.tbl",
+                "scd_type": "2",
+                "key_columns": "id",
+            },
+            share_config={"delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}},
+            share_name="s1",
+            created_resources={"pipelines": [], "schedules": []},
+        )
+
+        assert db_entry["tags"] == {"env": "prod", "cost_center": "999"}
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
+    def test_reuse_serverless_reads_spec_tags(self, mock_get, _sched):
+        """Reuse path reads tags from spec.tags for serverless pipelines."""
+        spec = MagicMock()
+        spec.configuration = {
+            "pipelines.source_table": "cat.sch.src",
+            "pipelines.keys": "id",
+            "pipelines.scd_type": "2",
+        }
+        spec.catalog = "cat"
+        spec.target = "sch"
+        spec.serverless = True
+        spec.continuous = False
+        spec.clusters = []
+        spec.tags = {"env": "prod", "project": "q1"}
+        spec.notifications = None
+
+        existing = MagicMock()
+        existing.pipeline_id = "pid-reuse"
+        existing.spec = spec
+        mock_get.return_value = existing
+
+        from dbrx_api.workflow.orchestrator.pipeline_flow import ensure_pipelines
+
+        db_entries: list = []
+        asyncio.run(
+            ensure_pipelines(
+                workspace_url="https://ws.test",
+                shares_config=[
+                    {
+                        "name": "reuse_share",
+                        "delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"},
+                        "pipelines": [
+                            {
+                                "name_prefix": "p_reuse",
+                                "reuse": True,
+                                "source_asset": "cat.sch.src",
+                            }
+                        ],
+                    }
+                ],
+                rollback_list=[],
+                db_entries=db_entries,
+            )
+        )
+
+        assert len(db_entries) == 1
+        assert db_entries[0]["tags"] == {"env": "prod", "project": "q1"}
+
+
 class TestTagsCarryForwardOnModeSwitch:
     """Tags must carry forward through serverless↔cluster and scheduled↔continuous transitions."""
 
+    _TAGS = {"environment": "production", "cost_center": "12345"}
+
     def _make_existing_pipeline(self, serverless: bool = True, continuous: bool = False):
         cluster = MagicMock()
-        cluster.custom_tags = {"environment": "production", "cost_center": "12345"}
+        cluster.custom_tags = dict(self._TAGS)
         spec = MagicMock()
         spec.configuration = {
             "pipelines.source_table": "cat.sch.tbl",
@@ -1119,7 +1270,9 @@ class TestTagsCarryForwardOnModeSwitch:
         spec.continuous = continuous
         spec.serverless = serverless
         spec.notifications = None
-        spec.clusters = [cluster]
+        # Pipeline-level tags for serverless; cluster custom_tags for cluster
+        spec.tags = dict(self._TAGS) if serverless else None
+        spec.clusters = [cluster] if not serverless else []
         pipeline = MagicMock()
         pipeline.spec = spec
         pipeline.pipeline_id = "pipe-tags"
@@ -1138,7 +1291,9 @@ class TestTagsCarryForwardOnModeSwitch:
         mock_update.return_value = None
         mock_cont.return_value = None
         mock_del_sched.return_value = None
-        mock_sched.return_value = [{"job_id": "j1", "cron_schedule": {"cron_expression": "0 0 * * *", "timezone": "UTC"}}]
+        mock_sched.return_value = [
+            {"job_id": "j1", "cron_schedule": {"cron_expression": "0 0 * * *", "timezone": "UTC"}}
+        ]
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
@@ -1202,14 +1357,14 @@ class TestTagsCarryForwardOnModeSwitch:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_tags_carried_forward_on_schedule_remove(
-        self, mock_get, mock_update, mock_sched, mock_del_sched
-    ):
+    def test_tags_carried_forward_on_schedule_remove(self, mock_get, mock_update, mock_sched, mock_del_sched):
         """schedule: {action: remove} without tags in YAML → tags preserved."""
         mock_get.return_value = self._make_existing_pipeline(serverless=True, continuous=False)
         mock_update.return_value = None
         mock_del_sched.return_value = None
-        mock_sched.return_value = [{"job_id": "j1", "cron_schedule": {"cron_expression": "0 0 * * *", "timezone": "UTC"}}]
+        mock_sched.return_value = [
+            {"job_id": "j1", "cron_schedule": {"cron_expression": "0 0 * * *", "timezone": "UTC"}}
+        ]
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
@@ -1235,13 +1390,13 @@ class TestTagsCarryForwardOnModeSwitch:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_tags_carried_forward_serverless_to_cluster(
-        self, mock_get, mock_update, mock_sched
-    ):
+    def test_tags_carried_forward_serverless_to_cluster(self, mock_get, mock_update, mock_sched):
         """Flipping serverless to false without tags in YAML → tags preserved."""
         mock_get.return_value = self._make_existing_pipeline(serverless=True, continuous=False)
         mock_update.return_value = None
-        mock_sched.return_value = [{"job_id": "j1", "cron_schedule": {"cron_expression": "0 0 * * *", "timezone": "UTC"}}]
+        mock_sched.return_value = [
+            {"job_id": "j1", "cron_schedule": {"cron_expression": "0 0 * * *", "timezone": "UTC"}}
+        ]
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
@@ -1277,7 +1432,9 @@ class TestTagsCarryForwardOnModeSwitch:
         mock_update.return_value = None
         mock_cont.return_value = None
         mock_del_sched.return_value = None
-        mock_sched.return_value = [{"job_id": "j1", "cron_schedule": {"cron_expression": "0 0 * * *", "timezone": "UTC"}}]
+        mock_sched.return_value = [
+            {"job_id": "j1", "cron_schedule": {"cron_expression": "0 0 * * *", "timezone": "UTC"}}
+        ]
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
@@ -1298,7 +1455,690 @@ class TestTagsCarryForwardOnModeSwitch:
             created_resources={"pipelines": [], "schedules": []},
         )
 
-        assert db_entry["tags"] == {"environment": "staging", "new_tag": "value"}
+        assert db_entry["tags"] == {"environment": "staging", "cost_center": "12345", "new_tag": "value"}
+
+
+class TestScheduleTagMigration:
+    """Tests for tag migration between schedule jobs and pipeline during mode switches."""
+
+    def _make_existing_pipeline(
+        self,
+        serverless: bool = True,
+        continuous: bool = False,
+        pipeline_tags: dict | None = None,
+        cluster_tags: dict | None = None,
+    ):
+        spec = MagicMock()
+        spec.configuration = {
+            "pipelines.source_table": "cat.sch.tbl",
+            "pipelines.keys": "id",
+            "pipelines.scd_type": "2",
+        }
+        spec.catalog = "cat"
+        spec.target = "sch"
+        spec.libraries = []
+        spec.continuous = continuous
+        spec.serverless = serverless
+        spec.notifications = None
+        spec.tags = pipeline_tags
+        if cluster_tags:
+            cluster = MagicMock()
+            cluster.custom_tags = cluster_tags
+            spec.clusters = [cluster]
+        else:
+            spec.clusters = []
+        pipeline = MagicMock()
+        pipeline.spec = spec
+        pipeline.pipeline_id = "pipe-tags"
+        return pipeline
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.delete_schedule_for_pipeline")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
+    def test_schedule_tags_migrated_to_pipeline_on_continuous_switch(
+        self, mock_get, mock_update, mock_sched, mock_cont, mock_del_sched
+    ):
+        """Schedule job tags migrate to pipeline when switching to continuous."""
+        mock_get.return_value = self._make_existing_pipeline(
+            serverless=True,
+            continuous=False,
+            pipeline_tags=None,
+        )
+        mock_update.return_value = None
+        mock_cont.return_value = None
+        mock_del_sched.return_value = None
+        mock_sched.return_value = [
+            {
+                "job_id": "j1",
+                "tags": {"env": "prod", "team": "data"},
+            }
+        ]
+
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
+
+        db_entry = _update_pipeline_and_schedule(
+            workspace_url="https://ws.test",
+            pipeline_name="p1",
+            pipeline_id="pipe-tags",
+            pipeline_config={
+                "source_asset": "cat.sch.tbl",
+                "scd_type": "2",
+                "key_columns": "id",
+                "continuous": True,
+            },
+            share_config={"delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}},
+            share_name="s1",
+            created_resources={"pipelines": [], "schedules": []},
+        )
+
+        assert db_entry["tags"] == {"env": "prod", "team": "data"}
+        call_kwargs = mock_update.call_args[1]
+        assert call_kwargs["tags"] == {"env": "prod", "team": "data"}
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.delete_schedule_for_pipeline")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
+    def test_yaml_tags_override_schedule_tags_on_continuous_switch(
+        self, mock_get, mock_update, mock_sched, mock_cont, mock_del_sched
+    ):
+        """YAML tags override schedule job tags when switching to continuous."""
+        mock_get.return_value = self._make_existing_pipeline(
+            serverless=True,
+            continuous=False,
+            pipeline_tags={"old": "val"},
+        )
+        mock_update.return_value = None
+        mock_cont.return_value = None
+        mock_del_sched.return_value = None
+        mock_sched.return_value = [
+            {
+                "job_id": "j1",
+                "tags": {"env": "prod"},
+            }
+        ]
+
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
+
+        db_entry = _update_pipeline_and_schedule(
+            workspace_url="https://ws.test",
+            pipeline_name="p1",
+            pipeline_id="pipe-tags",
+            pipeline_config={
+                "source_asset": "cat.sch.tbl",
+                "scd_type": "2",
+                "key_columns": "id",
+                "continuous": True,
+                "tags": {"team": "engineering"},
+            },
+            share_config={"delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}},
+            share_name="s1",
+            created_resources={"pipelines": [], "schedules": []},
+        )
+
+        assert db_entry["tags"] == {"old": "val", "env": "prod", "team": "engineering"}
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.delete_schedule_for_pipeline")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
+    def test_pipeline_and_schedule_tags_merged_on_continuous_switch(
+        self, mock_get, mock_update, mock_sched, mock_cont, mock_del_sched
+    ):
+        """Pipeline tags + schedule tags merge when switching to continuous (schedule wins conflicts)."""
+        mock_get.return_value = self._make_existing_pipeline(
+            serverless=True,
+            continuous=False,
+            pipeline_tags={"a": "1", "b": "2"},
+        )
+        mock_update.return_value = None
+        mock_cont.return_value = None
+        mock_del_sched.return_value = None
+        mock_sched.return_value = [
+            {
+                "job_id": "j1",
+                "tags": {"b": "override", "c": "3"},
+            }
+        ]
+
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
+
+        db_entry = _update_pipeline_and_schedule(
+            workspace_url="https://ws.test",
+            pipeline_name="p1",
+            pipeline_id="pipe-tags",
+            pipeline_config={
+                "source_asset": "cat.sch.tbl",
+                "scd_type": "2",
+                "key_columns": "id",
+                "continuous": True,
+            },
+            share_config={"delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}},
+            share_name="s1",
+            created_resources={"pipelines": [], "schedules": []},
+        )
+
+        assert db_entry["tags"] == {"a": "1", "b": "override", "c": "3"}
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_schedule_tags")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.create_schedule_for_pipeline")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
+    def test_pipeline_tags_migrated_to_schedule_on_scheduled_switch(
+        self, mock_get, mock_update, mock_sched, mock_cont, mock_create_sched, mock_update_tags
+    ):
+        """Pipeline tags migrate to new schedule job when switching continuous -> scheduled."""
+        mock_get.return_value = self._make_existing_pipeline(
+            serverless=True,
+            continuous=True,
+            pipeline_tags={"env": "prod", "team": "data"},
+        )
+        mock_update.return_value = None
+        mock_cont.return_value = None
+        mock_create_sched.return_value = "Schedule created successfully test"
+
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
+
+        db_entry = _update_pipeline_and_schedule(
+            workspace_url="https://ws.test",
+            pipeline_name="p1",
+            pipeline_id="pipe-tags",
+            pipeline_config={
+                "source_asset": "cat.sch.tbl",
+                "scd_type": "2",
+                "key_columns": "id",
+                "serverless": True,
+                "continuous": False,
+                "schedule": {"cron": "0 0 8 * * ?", "timezone": "UTC"},
+            },
+            share_config={"delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}},
+            share_name="s1",
+            created_resources={"pipelines": [], "schedules": []},
+        )
+
+        mock_create_sched.assert_called_once()
+        create_kwargs = mock_create_sched.call_args[1]
+        assert create_kwargs["tags"] == {"env": "prod", "team": "data"}
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_schedule_tags")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.create_schedule_for_pipeline")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
+    def test_yaml_tags_override_pipeline_tags_on_scheduled_switch(
+        self, mock_get, mock_update, mock_sched, mock_cont, mock_create_sched, mock_update_tags
+    ):
+        """YAML tags override pipeline tags when switching continuous -> scheduled."""
+        mock_get.return_value = self._make_existing_pipeline(
+            serverless=True,
+            continuous=True,
+            pipeline_tags={"env": "prod"},
+        )
+        mock_update.return_value = None
+        mock_cont.return_value = None
+        mock_create_sched.return_value = "Schedule created successfully test"
+
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
+
+        db_entry = _update_pipeline_and_schedule(
+            workspace_url="https://ws.test",
+            pipeline_name="p1",
+            pipeline_id="pipe-tags",
+            pipeline_config={
+                "source_asset": "cat.sch.tbl",
+                "scd_type": "2",
+                "key_columns": "id",
+                "serverless": True,
+                "continuous": False,
+                "schedule": {"cron": "0 0 8 * * ?", "timezone": "UTC"},
+                "tags": {"team": "new_team"},
+            },
+            share_config={"delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}},
+            share_name="s1",
+            created_resources={"pipelines": [], "schedules": []},
+        )
+
+        mock_create_sched.assert_called_once()
+        create_kwargs = mock_create_sched.call_args[1]
+        assert create_kwargs["tags"] == {"env": "prod", "team": "new_team"}
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_schedule_tags")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_timezone_for_schedule")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_schedule_for_pipeline")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
+    def test_tags_applied_to_existing_schedule_on_update(
+        self, mock_get, mock_update, mock_sched, mock_update_sched, mock_tz, mock_update_tags
+    ):
+        """Tags are applied via update_schedule_tags when updating an existing schedule."""
+        mock_get.return_value = self._make_existing_pipeline(
+            serverless=True,
+            continuous=False,
+            pipeline_tags=None,
+        )
+        mock_update.return_value = None
+        mock_update_sched.return_value = "ok"
+        mock_tz.return_value = "ok"
+        mock_update_tags.return_value = "ok"
+        mock_sched.return_value = [{"job_id": "j99", "tags": {}}]
+
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
+
+        db_entry = _update_pipeline_and_schedule(
+            workspace_url="https://ws.test",
+            pipeline_name="p1",
+            pipeline_id="pipe-tags",
+            pipeline_config={
+                "source_asset": "cat.sch.tbl",
+                "scd_type": "2",
+                "key_columns": "id",
+                "schedule": {"cron": "0 0 8 * * ?", "timezone": "UTC"},
+                "tags": {"new_tag": "val"},
+            },
+            share_config={"delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}},
+            share_name="s1",
+            created_resources={"pipelines": [], "schedules": []},
+        )
+
+        mock_update_tags.assert_called_once_with(
+            dltshr_workspace_url="https://ws.test",
+            job_id="j99",
+            tags={"new_tag": "val"},
+        )
+
+
+class TestNoLossCarryover:
+    """No-loss mode switch carryover: tags, description, and notifications must
+    survive every mode transition without data loss.  YAML values merge on top
+    of existing values rather than replacing them."""
+
+    _PIPELINE_TAGS = {"environment": "production", "cost_center": "12345"}
+    _SCHEDULE_TAGS = {"team": "data", "tier": "gold"}
+
+    def _make_existing_pipeline(
+        self,
+        serverless: bool = True,
+        continuous: bool = False,
+        pipeline_tags: dict | None = None,
+    ):
+        spec = MagicMock()
+        spec.configuration = {
+            "pipelines.source_table": "cat.sch.tbl",
+            "pipelines.keys": "id",
+            "pipelines.scd_type": "2",
+        }
+        spec.catalog = "cat"
+        spec.target = "sch"
+        spec.libraries = []
+        spec.continuous = continuous
+        spec.serverless = serverless
+        spec.notifications = None
+        spec.tags = pipeline_tags
+        spec.clusters = []
+        spec.name = "Test Pipeline Description"
+        pipeline = MagicMock()
+        pipeline.spec = spec
+        pipeline.pipeline_id = "pipe-carry"
+        return pipeline
+
+    # ── (a) continuous → scheduled: tags + description carry over ────────
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_schedule_tags")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.create_schedule_for_pipeline")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
+    def test_continuous_to_scheduled_tags_and_desc_carry_over(
+        self,
+        mock_get,
+        mock_update,
+        mock_sched,
+        mock_cont,
+        mock_create_sched,
+        mock_update_tags,
+    ):
+        """Continuous → scheduled without tags/desc in YAML: both carry from pipeline."""
+        mock_get.return_value = self._make_existing_pipeline(
+            serverless=True,
+            continuous=True,
+            pipeline_tags=dict(self._PIPELINE_TAGS),
+        )
+        mock_update.return_value = None
+        mock_cont.return_value = None
+        mock_create_sched.return_value = "Schedule created successfully test"
+
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
+
+        db_entry = _update_pipeline_and_schedule(
+            workspace_url="https://ws.test",
+            pipeline_name="p1",
+            pipeline_id="pipe-carry",
+            pipeline_config={
+                "source_asset": "cat.sch.tbl",
+                "scd_type": "2",
+                "key_columns": "id",
+                "serverless": True,
+                "continuous": False,
+                "schedule": {"cron": "0 0 8 * * ?", "timezone": "UTC"},
+            },
+            share_config={"delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}},
+            share_name="s1",
+            created_resources={"pipelines": [], "schedules": []},
+        )
+
+        mock_create_sched.assert_called_once()
+        create_kwargs = mock_create_sched.call_args[1]
+        assert create_kwargs["tags"] == self._PIPELINE_TAGS
+        assert create_kwargs["description"] == "Test Pipeline Description"
+        assert db_entry["tags"] == self._PIPELINE_TAGS
+
+    # ── (b) scheduled → continuous: schedule tags + desc carry over ──────
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.delete_schedule_for_pipeline")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
+    def test_scheduled_to_continuous_tags_carry_over(
+        self, mock_get, mock_update, mock_sched, mock_cont, mock_del_sched
+    ):
+        """Scheduled → continuous: schedule tags merge into pipeline tags."""
+        mock_get.return_value = self._make_existing_pipeline(
+            serverless=True,
+            continuous=False,
+            pipeline_tags={"a": "1"},
+        )
+        mock_update.return_value = None
+        mock_cont.return_value = None
+        mock_del_sched.return_value = None
+        mock_sched.return_value = [
+            {
+                "job_id": "j1",
+                "tags": {"b": "2", "a": "override"},
+                "description": "Old schedule desc",
+            }
+        ]
+
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
+
+        db_entry = _update_pipeline_and_schedule(
+            workspace_url="https://ws.test",
+            pipeline_name="p1",
+            pipeline_id="pipe-carry",
+            pipeline_config={
+                "source_asset": "cat.sch.tbl",
+                "scd_type": "2",
+                "key_columns": "id",
+                "continuous": True,
+            },
+            share_config={"delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}},
+            share_name="s1",
+            created_resources={"pipelines": [], "schedules": []},
+        )
+
+        assert db_entry["tags"] == {"a": "override", "b": "2"}
+        call_kwargs = mock_update.call_args[1]
+        assert call_kwargs["tags"] == {"a": "override", "b": "2"}
+
+    # ── (c) non-switch: existing schedule tags preserved when YAML omits ─
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_schedule_tags")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_timezone_for_schedule")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_schedule_for_pipeline")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
+    def test_existing_schedule_tags_preserved_no_yaml_tags(
+        self, mock_get, mock_update, mock_sched, mock_update_sched, mock_tz, mock_update_tags
+    ):
+        """Non-switch update without tags in YAML: existing schedule tags preserved."""
+        mock_get.return_value = self._make_existing_pipeline(
+            serverless=True,
+            continuous=False,
+            pipeline_tags=None,
+        )
+        mock_update.return_value = None
+        mock_update_sched.return_value = "ok"
+        mock_tz.return_value = "ok"
+        mock_update_tags.return_value = "ok"
+        mock_sched.return_value = [
+            {
+                "job_id": "j99",
+                "tags": dict(self._SCHEDULE_TAGS),
+                "description": "Existing schedule",
+            }
+        ]
+
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
+
+        db_entry = _update_pipeline_and_schedule(
+            workspace_url="https://ws.test",
+            pipeline_name="p1",
+            pipeline_id="pipe-carry",
+            pipeline_config={
+                "source_asset": "cat.sch.tbl",
+                "scd_type": "2",
+                "key_columns": "id",
+                "schedule": {"cron": "0 0 8 * * ?", "timezone": "UTC"},
+            },
+            share_config={"delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}},
+            share_name="s1",
+            created_resources={"pipelines": [], "schedules": []},
+        )
+
+        mock_update_tags.assert_called_once_with(
+            dltshr_workspace_url="https://ws.test",
+            job_id="j99",
+            tags=self._SCHEDULE_TAGS,
+        )
+
+    # ── (d) non-switch: YAML tags merge on top of existing schedule tags ─
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_schedule_tags")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_timezone_for_schedule")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_schedule_for_pipeline")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
+    def test_yaml_tags_merge_over_existing_schedule_tags(
+        self, mock_get, mock_update, mock_sched, mock_update_sched, mock_tz, mock_update_tags
+    ):
+        """Non-switch update with YAML tags: merge on top of existing schedule tags."""
+        mock_get.return_value = self._make_existing_pipeline(
+            serverless=True,
+            continuous=False,
+            pipeline_tags=None,
+        )
+        mock_update.return_value = None
+        mock_update_sched.return_value = "ok"
+        mock_tz.return_value = "ok"
+        mock_update_tags.return_value = "ok"
+        mock_sched.return_value = [
+            {
+                "job_id": "j99",
+                "tags": {"existing_key": "old_val", "shared_key": "old"},
+                "description": "",
+            }
+        ]
+
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
+
+        db_entry = _update_pipeline_and_schedule(
+            workspace_url="https://ws.test",
+            pipeline_name="p1",
+            pipeline_id="pipe-carry",
+            pipeline_config={
+                "source_asset": "cat.sch.tbl",
+                "scd_type": "2",
+                "key_columns": "id",
+                "schedule": {"cron": "0 0 8 * * ?", "timezone": "UTC"},
+                "tags": {"shared_key": "new", "new_key": "added"},
+            },
+            share_config={"delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}},
+            share_name="s1",
+            created_resources={"pipelines": [], "schedules": []},
+        )
+
+        expected = {"existing_key": "old_val", "shared_key": "new", "new_key": "added"}
+        mock_update_tags.assert_called_once_with(
+            dltshr_workspace_url="https://ws.test",
+            job_id="j99",
+            tags=expected,
+        )
+
+    # ── (e) description fallback chain ───────────────────────────────────
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_schedule_tags")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_timezone_for_schedule")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_schedule_for_pipeline")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
+    def test_description_fallback_to_existing_schedule(
+        self, mock_get, mock_update, mock_sched, mock_update_sched, mock_tz, mock_update_tags
+    ):
+        """Description falls back to existing schedule description when YAML omits it."""
+        mock_get.return_value = self._make_existing_pipeline(
+            serverless=True,
+            continuous=False,
+            pipeline_tags=None,
+        )
+        mock_update.return_value = None
+        mock_update_sched.return_value = "ok"
+        mock_tz.return_value = "ok"
+        mock_update_tags.return_value = "ok"
+        mock_sched.return_value = [
+            {
+                "job_id": "j99",
+                "tags": {},
+                "description": "Schedule-level description",
+            }
+        ]
+
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
+
+        _update_pipeline_and_schedule(
+            workspace_url="https://ws.test",
+            pipeline_name="p1",
+            pipeline_id="pipe-carry",
+            pipeline_config={
+                "source_asset": "cat.sch.tbl",
+                "scd_type": "2",
+                "key_columns": "id",
+                "schedule": {"cron": "0 0 8 * * ?", "timezone": "UTC"},
+            },
+            share_config={"delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}},
+            share_name="s1",
+            created_resources={"pipelines": [], "schedules": []},
+        )
+
+        # Schedule already exists, so no create call — but no description loss
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_schedule_tags")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.create_schedule_for_pipeline")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
+    def test_description_fallback_to_pipeline_name(
+        self,
+        mock_get,
+        mock_update,
+        mock_sched,
+        mock_cont,
+        mock_create_sched,
+        mock_update_tags,
+    ):
+        """Description falls back to pipeline name when no schedule desc and no YAML desc."""
+        mock_get.return_value = self._make_existing_pipeline(
+            serverless=True,
+            continuous=True,
+            pipeline_tags=None,
+        )
+        mock_update.return_value = None
+        mock_cont.return_value = None
+        mock_create_sched.return_value = "Schedule created successfully test"
+
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
+
+        _update_pipeline_and_schedule(
+            workspace_url="https://ws.test",
+            pipeline_name="p1",
+            pipeline_id="pipe-carry",
+            pipeline_config={
+                "source_asset": "cat.sch.tbl",
+                "scd_type": "2",
+                "key_columns": "id",
+                "serverless": True,
+                "continuous": False,
+                "schedule": {"cron": "0 0 8 * * ?", "timezone": "UTC"},
+            },
+            share_config={"delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}},
+            share_name="s1",
+            created_resources={"pipelines": [], "schedules": []},
+        )
+
+        mock_create_sched.assert_called_once()
+        create_kwargs = mock_create_sched.call_args[1]
+        assert create_kwargs["description"] == "Test Pipeline Description"
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_schedule_tags")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.create_schedule_for_pipeline")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
+    def test_yaml_description_overrides_fallback(
+        self,
+        mock_get,
+        mock_update,
+        mock_sched,
+        mock_cont,
+        mock_create_sched,
+        mock_update_tags,
+    ):
+        """Explicit YAML description takes priority over pipeline name fallback."""
+        mock_get.return_value = self._make_existing_pipeline(
+            serverless=True,
+            continuous=True,
+            pipeline_tags=None,
+        )
+        mock_update.return_value = None
+        mock_cont.return_value = None
+        mock_create_sched.return_value = "Schedule created successfully test"
+
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
+
+        _update_pipeline_and_schedule(
+            workspace_url="https://ws.test",
+            pipeline_name="p1",
+            pipeline_id="pipe-carry",
+            pipeline_config={
+                "source_asset": "cat.sch.tbl",
+                "scd_type": "2",
+                "key_columns": "id",
+                "serverless": True,
+                "continuous": False,
+                "schedule": {"cron": "0 0 8 * * ?", "timezone": "UTC"},
+                "description": "User-provided description",
+            },
+            share_config={"delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}},
+            share_name="s1",
+            created_resources={"pipelines": [], "schedules": []},
+        )
+
+        mock_create_sched.assert_called_once()
+        create_kwargs = mock_create_sched.call_args[1]
+        assert create_kwargs["description"] == "User-provided description"
 
 
 class TestDbPersistPreserveServerless:
@@ -1555,9 +2395,7 @@ class TestDbEntrySchemaCleanup:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_updated_db_entry_has_3tier_target_table(
-        self, mock_get, mock_update, _mock_cont, _sched, _create_sched
-    ):
+    def test_updated_db_entry_has_3tier_target_table(self, mock_get, mock_update, _mock_cont, _sched, _create_sched):
         spec = MagicMock()
         spec.configuration = {"pipelines.source_table": "cat.sch.tbl", "pipelines.keys": "id"}
         spec.catalog = "dltshr_prod"
@@ -1711,8 +2549,15 @@ class TestUpdatePipelineScheduleNotifications:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     def test_schedule_present_notifications_at_schedule_level(
-        self, mock_get, mock_update, _mock_cont, mock_list_sched,
-        mock_create_sched, mock_cron_update, mock_tz_update, mock_add_notif
+        self,
+        mock_get,
+        mock_update,
+        _mock_cont,
+        mock_list_sched,
+        mock_create_sched,
+        mock_cron_update,
+        mock_tz_update,
+        mock_add_notif,
     ):
         """When schedule exists, notifications go to schedule, not pipeline."""
         mock_get.return_value = self._make_existing_pipeline()
@@ -1763,8 +2608,16 @@ class TestUpdatePipelineScheduleNotifications:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     def test_notification_to_remove_applied_at_schedule(
-        self, mock_get, mock_update, _mock_cont, mock_list_sched,
-        mock_create_sched, mock_cron_update, mock_tz_update, mock_add_notif, mock_rm_notif
+        self,
+        mock_get,
+        mock_update,
+        _mock_cont,
+        mock_list_sched,
+        mock_create_sched,
+        mock_cron_update,
+        mock_tz_update,
+        mock_add_notif,
+        mock_rm_notif,
     ):
         """notification_to_remove is applied at schedule level."""
         mock_get.return_value = self._make_existing_pipeline()
@@ -1808,8 +2661,7 @@ class TestUpdatePipelineScheduleNotifications:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     def test_schedule_cron_and_timezone_updated(
-        self, mock_get, mock_update, _mock_cont, mock_list_sched,
-        mock_tz_update, mock_cron_update
+        self, mock_get, mock_update, _mock_cont, mock_list_sched, mock_tz_update, mock_cron_update
     ):
         """Schedule cron and timezone changes are applied via SDK."""
         mock_get.return_value = self._make_existing_pipeline()
@@ -1855,8 +2707,7 @@ class TestUpdatePipelineScheduleNotifications:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     def test_schedule_update_failure_raises(
-        self, mock_get, mock_update, _mock_cont, mock_list_sched,
-        mock_tz_update, mock_cron_update
+        self, mock_get, mock_update, _mock_cont, mock_list_sched, mock_tz_update, mock_cron_update
     ):
         """Schedule update failure raises RuntimeError."""
         mock_get.return_value = self._make_existing_pipeline()
@@ -1900,9 +2751,11 @@ class TestPipelineLevelNotificationRemove:
 
         from databricks.sdk.service.pipelines import Notifications
 
-        spec.notifications = [
-            Notifications(email_recipients=recipients, alerts=["on-update-failure", "on-update-success"])
-        ] if recipients else None
+        spec.notifications = (
+            [Notifications(email_recipients=recipients, alerts=["on-update-failure", "on-update-success"])]
+            if recipients
+            else None
+        )
 
         pipeline = MagicMock()
         pipeline.spec = spec
@@ -1951,9 +2804,7 @@ class TestPipelineLevelNotificationRemove:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_notification_to_remove_all_preserves_existing(
-        self, mock_get, mock_update, _mock_cont, mock_list_sched
-    ):
+    def test_notification_to_remove_all_preserves_existing(self, mock_get, mock_update, _mock_cont, mock_list_sched):
         """If notification_to_remove removes ALL emails, preserve existing notifications."""
         mock_get.return_value = self._make_existing_pipeline_with_notifications(
             ["only_one@jll.com"],
@@ -1991,10 +2842,12 @@ class TestPipelineLevelNotificationRemove:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_new_notifications_with_remove_at_pipeline_level(
-        self, mock_get, mock_update, _mock_cont, mock_list_sched
-    ):
-        """New notification list + notification_to_remove combined at pipeline level."""
+    def test_new_notifications_with_remove_at_pipeline_level(self, mock_get, mock_update, _mock_cont, mock_list_sched):
+        """New notification list + notification_to_remove combined at pipeline level.
+
+        Append-only: existing recipients are preserved, notification merges,
+        then notification_to_remove subtracts.
+        """
         mock_get.return_value = self._make_existing_pipeline_with_notifications(
             ["existing@jll.com"],
         )
@@ -2025,7 +2878,8 @@ class TestPipelineLevelNotificationRemove:
         notif = call_kwargs.get("notifications")
         assert notif is not None
         assert len(notif) == 1
-        assert notif[0].email_recipients == ["alpha@jll.com"]
+        # Append-only: existing + notification - notification_to_remove
+        assert notif[0].email_recipients == ["existing@jll.com", "alpha@jll.com"]
 
 
 class TestRefreshAndAttachTargetTableGating:
@@ -2050,14 +2904,22 @@ class TestRefreshAndAttachTargetTableGating:
                 "dbrx_api.workflow.orchestrator.pipeline_flow._assets_to_objects_dict",
                 return_value={"tables": ["cat.sch.tbl"], "views": [], "schemas": []},
             ) as mock_dict,
+            patch("dbrx_api.dbrx_auth.token_gen.get_auth_token", return_value=("tok", None)),
+            patch("databricks.sdk.WorkspaceClient") as mock_wc_cls,
         ):
+            wc = MagicMock()
+            wc.tables.get.return_value = MagicMock()
+            mock_wc_cls.return_value = wc
+
             from dbrx_api.workflow.orchestrator.pipeline_flow import refresh_and_attach_pipeline_targets
 
             asyncio.run(
                 refresh_and_attach_pipeline_targets(
                     workspace_url="https://ws.test",
                     pipeline_db_entries=[entry],
-                    shares_config=[{"name": "s1", "delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}}],
+                    shares_config=[
+                        {"name": "s1", "delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}}
+                    ],
                     share_db_entries=[{"share_name": "s1", "share_assets": []}],
                     share_rollback_list=[],
                 )
@@ -2103,13 +2965,141 @@ class TestRefreshAndAttachTargetTableGating:
                 refresh_and_attach_pipeline_targets(
                     workspace_url="https://ws.test",
                     pipeline_db_entries=[entry],
-                    shares_config=[{"name": "s1", "delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}}],
+                    shares_config=[
+                        {"name": "s1", "delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}}
+                    ],
                     share_db_entries=[{"share_name": "s1", "share_assets": []}],
                     share_rollback_list=[],
                 )
             )
 
         mock_refresh.assert_not_called()
+
+
+class TestRefreshClassificationTargetExistence:
+    """Classification in refresh_and_attach_pipeline_targets checks target table existence
+    for updated/already_exists actions, not just created."""
+
+    @pytest.mark.asyncio
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.add_data_object_to_share", return_value=MagicMock())
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.trigger_and_wait_pipeline_refresh")
+    @patch("dbrx_api.dbrx_auth.token_gen.get_auth_token", return_value=("tok", None))
+    @patch("databricks.sdk.WorkspaceClient")
+    async def test_updated_pipeline_missing_target_triggers_refresh(
+        self, mock_wc_cls, _mock_auth, mock_refresh, mock_attach
+    ):
+        """An 'updated' pipeline whose target table does NOT exist should trigger refresh."""
+        mock_refresh.return_value = {
+            "success": True,
+            "pipeline_name": "p1_tbl",
+            "pipeline_id": "pid-1",
+            "message": "ok",
+            "final_state": "IDLE",
+        }
+        wc = MagicMock()
+        wc.tables.get.side_effect = Exception("TABLE_DOES_NOT_EXIST")
+        mock_wc_cls.return_value = wc
+
+        from dbrx_api.workflow.orchestrator.pipeline_flow import refresh_and_attach_pipeline_targets
+
+        entry = {
+            "action": "updated",
+            "pipeline_name": "p1_tbl",
+            "databricks_pipeline_id": "pid-1",
+            "share_name": "s1",
+            "source_table": "cat.sch.src",
+            "target_table": "cat.sch.tgt",
+        }
+
+        failures = await refresh_and_attach_pipeline_targets(
+            workspace_url="https://ws.test",
+            pipeline_db_entries=[entry],
+            shares_config=[{"name": "s1", "delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}}],
+            share_db_entries=[{"share_name": "s1", "share_assets": []}],
+            share_rollback_list=[],
+        )
+
+        mock_refresh.assert_called_once()
+        assert len(failures) == 0
+
+    @pytest.mark.asyncio
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.add_data_object_to_share", return_value=MagicMock())
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.trigger_and_wait_pipeline_refresh")
+    @patch("dbrx_api.dbrx_auth.token_gen.get_auth_token", return_value=("tok", None))
+    @patch("databricks.sdk.WorkspaceClient")
+    async def test_already_exists_pipeline_missing_target_triggers_refresh(
+        self, mock_wc_cls, _mock_auth, mock_refresh, mock_attach
+    ):
+        """An 'already_exists' pipeline whose target does NOT exist should trigger refresh."""
+        mock_refresh.return_value = {
+            "success": True,
+            "pipeline_name": "p2_tbl",
+            "pipeline_id": "pid-2",
+            "message": "ok",
+            "final_state": "IDLE",
+        }
+        wc = MagicMock()
+        wc.tables.get.side_effect = Exception("TABLE_DOES_NOT_EXIST")
+        mock_wc_cls.return_value = wc
+
+        from dbrx_api.workflow.orchestrator.pipeline_flow import refresh_and_attach_pipeline_targets
+
+        entry = {
+            "action": "already_exists",
+            "pipeline_name": "p2_tbl",
+            "databricks_pipeline_id": "pid-2",
+            "share_name": "s1",
+            "source_table": "cat.sch.src2",
+            "target_table": "cat.sch.tgt2",
+        }
+
+        failures = await refresh_and_attach_pipeline_targets(
+            workspace_url="https://ws.test",
+            pipeline_db_entries=[entry],
+            shares_config=[{"name": "s1", "delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}}],
+            share_db_entries=[{"share_name": "s1", "share_assets": []}],
+            share_rollback_list=[],
+        )
+
+        mock_refresh.assert_called_once()
+        assert len(failures) == 0
+
+    @pytest.mark.asyncio
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.add_data_object_to_share", return_value=MagicMock())
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow._assets_to_objects_dict")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.trigger_and_wait_pipeline_refresh")
+    @patch("dbrx_api.dbrx_auth.token_gen.get_auth_token", return_value=("tok", None))
+    @patch("databricks.sdk.WorkspaceClient")
+    async def test_updated_pipeline_existing_target_skips_refresh(
+        self, mock_wc_cls, _mock_auth, mock_refresh, mock_dict, mock_attach
+    ):
+        """An 'updated' pipeline whose target table already exists should skip refresh."""
+        mock_dict.return_value = {"tables": ["cat.sch.tgt"], "views": [], "schemas": []}
+        wc = MagicMock()
+        wc.tables.get.return_value = MagicMock()
+        mock_wc_cls.return_value = wc
+
+        from dbrx_api.workflow.orchestrator.pipeline_flow import refresh_and_attach_pipeline_targets
+
+        entry = {
+            "action": "updated",
+            "pipeline_name": "p3_tbl",
+            "databricks_pipeline_id": "pid-3",
+            "share_name": "s1",
+            "source_table": "cat.sch.src3",
+            "target_table": "cat.sch.tgt",
+        }
+
+        failures = await refresh_and_attach_pipeline_targets(
+            workspace_url="https://ws.test",
+            pipeline_db_entries=[entry],
+            shares_config=[{"name": "s1", "delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}}],
+            share_db_entries=[{"share_name": "s1", "share_assets": []}],
+            share_rollback_list=[],
+        )
+
+        mock_refresh.assert_not_called()
+        assert len(failures) == 0
 
 
 class TestNotificationToAdd:
@@ -2127,9 +3117,11 @@ class TestNotificationToAdd:
 
         from databricks.sdk.service.pipelines import Notifications
 
-        spec.notifications = [
-            Notifications(email_recipients=recipients, alerts=["on-update-failure", "on-update-success"])
-        ] if recipients else None
+        spec.notifications = (
+            [Notifications(email_recipients=recipients, alerts=["on-update-failure", "on-update-success"])]
+            if recipients
+            else None
+        )
 
         pipeline = MagicMock()
         pipeline.spec = spec
@@ -2199,8 +3191,15 @@ class TestNotificationToAdd:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     def test_notification_to_add_at_schedule_level(
-        self, mock_get, mock_update, _mock_cont, mock_list_sched,
-        mock_create_sched, mock_cron_update, mock_tz_update, mock_add_notif
+        self,
+        mock_get,
+        mock_update,
+        _mock_cont,
+        mock_list_sched,
+        mock_create_sched,
+        mock_cron_update,
+        mock_tz_update,
+        mock_add_notif,
     ):
         """notification_to_add appends to notification list at schedule level."""
         mock_get.return_value = self._make_existing_pipeline_with_notifications([])
@@ -2241,13 +3240,9 @@ class TestNotificationToAdd:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_notification_to_add_with_remove_no_schedule(
-        self, mock_get, mock_update, _mock_cont, _mock_sched
-    ):
+    def test_notification_to_add_with_remove_no_schedule(self, mock_get, mock_update, _mock_cont, _mock_sched):
         """notification_to_add + notification_to_remove work together at pipeline level."""
-        mock_get.return_value = self._make_existing_pipeline_with_notifications(
-            ["keep@jll.com", "drop@jll.com"]
-        )
+        mock_get.return_value = self._make_existing_pipeline_with_notifications(["keep@jll.com", "drop@jll.com"])
         mock_update.return_value = None
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
@@ -2688,8 +3683,322 @@ class TestContinuousScheduleBehavior:
         )
 
         mock_create_sched.assert_not_called()
-        assert db_entry["schedule_type"] == "CONTINUOUS"
+        # DB shows actual Databricks state (SERVERLESS) until deferred flip
+        assert db_entry["schedule_type"] == "SERVERLESS"
         assert db_entry["cron_expression"] == ""
+        assert db_entry["deferred_continuous"] is True
+
+
+class TestDeferredContinuousFlip:
+    """Tests for the deferred continuous strategy: create as serverless,
+    refresh, then flip to continuous after success."""
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.create_dlt_pipeline_serverless")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.create_schedule_for_pipeline")
+    def test_create_continuous_defers_flip(self, mock_schedule, mock_create):
+        """continuous=True creates pipeline as non-continuous with deferred_continuous=True."""
+        from databricks.sdk.service.pipelines import CreatePipelineResponse
+
+        resp = MagicMock(spec=CreatePipelineResponse)
+        resp.pipeline_id = "pipe-deferred"
+        mock_create.return_value = resp
+
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _create_pipeline_and_schedule
+
+        pipe_id, db_entry = _create_pipeline_and_schedule(
+            workspace_url="https://ws.test",
+            share_name="s1",
+            share_config={"delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}},
+            pipeline_config={
+                "name_prefix": "p1",
+                "source_asset": "cat.sch.tbl",
+                "target_asset": "tbl",
+                "serverless": True,
+                "continuous": True,
+                "schedule": "continuous",
+                "scd_type": "2",
+                "key_columns": "id",
+            },
+            pipeline_name="p1_tbl",
+            created_resources={"pipelines": [], "schedules": []},
+        )
+
+        call_kwargs = mock_create.call_args[1]
+        assert call_kwargs["continuous"] is False, "Pipeline must be created as non-continuous"
+        # DB reflects ACTUAL Databricks state (serverless, non-continuous)
+        # until the deferred flip succeeds after refresh
+        assert db_entry["continuous"] is False, "DB must show actual state: non-continuous"
+        assert db_entry["serverless"] is True, "DB must show actual state: serverless"
+        assert db_entry["schedule_type"] == "SERVERLESS", "DB must show actual schedule type"
+        assert db_entry["deferred_continuous"] is True, "deferred_continuous flag must be set"
+
+    @pytest.mark.asyncio
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.trigger_and_wait_pipeline_refresh")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.add_data_object_to_share")
+    @patch("dbrx_api.dbrx_auth.token_gen.get_auth_token", return_value=("tok", None))
+    @patch("databricks.sdk.WorkspaceClient")
+    async def test_refresh_success_flips_to_continuous(
+        self, mock_wc_cls, _mock_auth, mock_attach, mock_refresh, mock_cont
+    ):
+        """After refresh succeeds, deferred_continuous pipeline is flipped to continuous."""
+        mock_refresh.return_value = {
+            "success": True,
+            "pipeline_name": "p1_tbl",
+            "pipeline_id": "pid-1",
+            "message": "ok",
+            "final_state": "IDLE",
+        }
+        mock_cont.return_value = None
+        mock_attach.return_value = None
+        # Make _target_table_exists_in_databricks return False (table not found)
+        wc = MagicMock()
+        wc.tables.get.side_effect = Exception("TABLE_DOES_NOT_EXIST")
+        mock_wc_cls.return_value = wc
+
+        from dbrx_api.workflow.orchestrator.pipeline_flow import refresh_and_attach_pipeline_targets
+
+        entries = [
+            {
+                "action": "created",
+                "pipeline_name": "p1_tbl",
+                "databricks_pipeline_id": "pid-1",
+                "share_name": "s1",
+                "source_table": "cat.sch.src",
+                "target_table": "cat.sch.tgt",
+                "continuous": False,
+                "serverless": True,
+                "schedule_type": "SERVERLESS",
+                "deferred_continuous": True,
+            }
+        ]
+
+        failures = await refresh_and_attach_pipeline_targets(
+            workspace_url="https://ws.test",
+            pipeline_db_entries=entries,
+            shares_config=[{"name": "s1", "delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}}],
+            share_db_entries=[{"share_name": "s1", "share_assets": "[]"}],
+            share_rollback_list=[],
+        )
+
+        mock_cont.assert_called_once_with(
+            dltshr_workspace_url="https://ws.test",
+            pipeline_name="p1_tbl",
+            continuous=True,
+        )
+        # After successful flip, the entry is updated to reflect continuous state
+        assert entries[0]["continuous"] is True
+        assert entries[0]["schedule_type"] == "CONTINUOUS"
+        assert entries[0]["deferred_continuous"] is False
+
+    @pytest.mark.asyncio
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.trigger_and_wait_pipeline_refresh")
+    @patch("dbrx_api.dbrx_auth.token_gen.get_auth_token", return_value=("tok", None))
+    @patch("databricks.sdk.WorkspaceClient")
+    async def test_refresh_failure_skips_continuous_flip(self, mock_wc_cls, _mock_auth, mock_refresh, mock_cont):
+        """When refresh fails, deferred continuous flip is skipped (warning only)."""
+        mock_refresh.return_value = {
+            "success": False,
+            "pipeline_name": "p1_tbl",
+            "pipeline_id": "pid-1",
+            "message": "FAILED",
+            "final_state": "FAILED",
+        }
+        wc = MagicMock()
+        wc.tables.get.side_effect = Exception("TABLE_DOES_NOT_EXIST")
+        mock_wc_cls.return_value = wc
+
+        from dbrx_api.workflow.orchestrator.pipeline_flow import refresh_and_attach_pipeline_targets
+
+        entries = [
+            {
+                "action": "created",
+                "pipeline_name": "p1_tbl",
+                "databricks_pipeline_id": "pid-1",
+                "share_name": "s1",
+                "source_table": "cat.sch.src",
+                "target_table": "cat.sch.tgt",
+                "continuous": False,
+                "serverless": True,
+                "schedule_type": "SERVERLESS",
+                "deferred_continuous": True,
+            }
+        ]
+
+        failures = await refresh_and_attach_pipeline_targets(
+            workspace_url="https://ws.test",
+            pipeline_db_entries=entries,
+            shares_config=[{"name": "s1"}],
+            share_db_entries=[],
+            share_rollback_list=[],
+        )
+
+        mock_cont.assert_not_called()
+        assert any(f["failure_type"] == "refresh" for f in failures)
+        # DB entry stays as serverless — user sees the actual state
+        assert entries[0]["continuous"] is False
+        assert entries[0]["deferred_continuous"] is False
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
+    def test_update_continuous_flips_immediately_even_with_refresh(self, _sched, mock_get, mock_update, mock_cont):
+        """Update to continuous flips immediately — no deferral even if needs_refresh."""
+        spec = MagicMock()
+        spec.configuration = {
+            "pipelines.source_table": "cat.sch.tbl",
+            "pipelines.keys": "id",
+            "pipelines.target_table": "old_tgt",
+        }
+        spec.catalog = "cat"
+        spec.target = "sch"
+        spec.libraries = []
+        spec.continuous = False
+        spec.notifications = None
+        spec.clusters = []
+        spec.serverless = True
+        existing = MagicMock()
+        existing.spec = spec
+        mock_get.return_value = existing
+        mock_update.return_value = None
+        mock_cont.return_value = None
+
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
+
+        db_entry = _update_pipeline_and_schedule(
+            workspace_url="https://ws.test",
+            pipeline_name="p1_tbl",
+            pipeline_id="pipe-abc",
+            pipeline_config={
+                "source_asset": "cat.sch.tbl",
+                "target_asset": "new_tgt",
+                "serverless": True,
+                "continuous": True,
+                "scd_type": "2",
+                "key_columns": "id",
+            },
+            share_config={"delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}},
+            share_name="s1",
+            created_resources={"pipelines": [], "schedules": []},
+        )
+
+        # For existing pipelines, continuous flip is applied immediately
+        mock_cont.assert_called_once_with(
+            dltshr_workspace_url="https://ws.test",
+            pipeline_name="p1_tbl",
+            continuous=True,
+        )
+        assert db_entry["deferred_continuous"] is False
+        assert db_entry["needs_refresh"] is True
+        assert db_entry["continuous"] is True
+        assert db_entry["schedule_type"] == "CONTINUOUS"
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
+    def test_update_serverless_to_continuous_no_refresh(self, _sched, mock_get, mock_update, mock_cont):
+        """Pure mode switch (serverless -> continuous) with no field changes:
+        flip immediately, no refresh, DB shows continuous=True."""
+        spec = MagicMock()
+        spec.configuration = {"pipelines.source_table": "cat.sch.tbl", "pipelines.keys": "id"}
+        spec.catalog = "cat"
+        spec.target = "sch"
+        spec.libraries = []
+        spec.continuous = False
+        spec.notifications = None
+        spec.clusters = []
+        spec.serverless = True
+        existing = MagicMock()
+        existing.spec = spec
+        mock_get.return_value = existing
+        mock_update.return_value = None
+        mock_cont.return_value = None
+
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
+
+        db_entry = _update_pipeline_and_schedule(
+            workspace_url="https://ws.test",
+            pipeline_name="p1_tbl",
+            pipeline_id="pipe-abc",
+            pipeline_config={
+                "source_asset": "cat.sch.tbl",
+                "serverless": True,
+                "continuous": True,
+                "scd_type": "2",
+                "key_columns": "id",
+            },
+            share_config={"delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}},
+            share_name="s1",
+            created_resources={"pipelines": [], "schedules": []},
+        )
+
+        mock_cont.assert_called_once_with(
+            dltshr_workspace_url="https://ws.test",
+            pipeline_name="p1_tbl",
+            continuous=True,
+        )
+        assert db_entry["continuous"] is True
+        assert db_entry["schedule_type"] == "CONTINUOUS"
+        assert db_entry["deferred_continuous"] is False
+        assert db_entry["needs_refresh"] is False
+
+    @pytest.mark.asyncio
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.trigger_and_wait_pipeline_refresh")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.add_data_object_to_share")
+    @patch("dbrx_api.dbrx_auth.token_gen.get_auth_token", return_value=("tok", None))
+    @patch("databricks.sdk.WorkspaceClient")
+    async def test_continuous_flip_failure_keeps_serverless_in_db(
+        self, mock_wc_cls, _mock_auth, mock_attach, mock_refresh, mock_cont
+    ):
+        """When refresh succeeds but the continuous flip fails, DB stays serverless."""
+        mock_refresh.return_value = {
+            "success": True,
+            "pipeline_name": "p1_tbl",
+            "pipeline_id": "pid-1",
+            "message": "ok",
+            "final_state": "IDLE",
+        }
+        mock_cont.return_value = "Error: could not flip to continuous"
+        mock_attach.return_value = None
+        wc = MagicMock()
+        wc.tables.get.side_effect = Exception("TABLE_DOES_NOT_EXIST")
+        mock_wc_cls.return_value = wc
+
+        from dbrx_api.workflow.orchestrator.pipeline_flow import refresh_and_attach_pipeline_targets
+
+        entries = [
+            {
+                "action": "created",
+                "pipeline_name": "p1_tbl",
+                "databricks_pipeline_id": "pid-1",
+                "share_name": "s1",
+                "source_table": "cat.sch.src",
+                "target_table": "cat.sch.tgt",
+                "continuous": False,
+                "serverless": True,
+                "schedule_type": "SERVERLESS",
+                "deferred_continuous": True,
+            }
+        ]
+
+        failures = await refresh_and_attach_pipeline_targets(
+            workspace_url="https://ws.test",
+            pipeline_db_entries=entries,
+            shares_config=[{"name": "s1", "delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}}],
+            share_db_entries=[{"share_name": "s1", "share_assets": "[]"}],
+            share_rollback_list=[],
+        )
+
+        mock_cont.assert_called_once()
+        assert any(f["failure_type"] == "continuous_flip" for f in failures)
+        # DB entry remains as serverless — flip did not succeed
+        assert entries[0]["continuous"] is False
+        assert entries[0]["deferred_continuous"] is False
+        assert entries[0]["schedule_type"] == "SERVERLESS"
 
 
 class TestScheduleActionRemove:
@@ -2754,9 +4063,7 @@ class TestScheduleActionRemove:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_action_remove_no_existing_schedule(
-        self, mock_get, mock_update_config, mock_update_cont, mock_list_sched
-    ):
+    def test_action_remove_no_existing_schedule(self, mock_get, mock_update_config, mock_update_cont, mock_list_sched):
         """schedule={action: remove} with no existing schedule is a no-op."""
         spec = MagicMock()
         spec.configuration = {"pipelines.source_table": "cat.sch.tbl", "pipelines.keys": "id"}
@@ -3049,12 +4356,12 @@ class TestNotificationMigrationOnScheduleDelete:
             created_resources=created_resources,
         )
 
-        # notification replaces all — old schedule emails should NOT appear
+        # Append-only: notification merges with migrated schedule emails
         _notifs = db_entry["notification_emails"]
         assert isinstance(_notifs, dict)
-        assert _notifs["on_start"] == ["replace@x.com"]
-        assert _notifs["on_success"] == ["replace@x.com"]
-        assert _notifs["on_failure"] == ["replace@x.com"]
+        assert _notifs["on_start"] == ["old@x.com", "replace@x.com"]
+        assert _notifs["on_success"] == ["old@x.com", "replace@x.com"]
+        assert _notifs["on_failure"] == ["old@x.com", "replace@x.com"]
 
 
 # ── Notification migration: continuous → scheduled ───────────────────────────
@@ -3099,12 +4406,21 @@ class TestNotificationMigrationContinuousToScheduled:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     def test_pipeline_emails_migrate_to_schedule(
-        self, mock_get, mock_update_config, mock_update_cont, mock_list_sched,
-        mock_create_sched, mock_update_sched, mock_tz, mock_add_notif, mock_rm_notif,
+        self,
+        mock_get,
+        mock_update_config,
+        mock_update_cont,
+        mock_list_sched,
+        mock_create_sched,
+        mock_update_sched,
+        mock_tz,
+        mock_add_notif,
+        mock_rm_notif,
     ):
         """Pipeline-level emails are forwarded to the new schedule and cleared from pipeline."""
         mock_get.return_value = _mock_wc_spec_continuous(
-            pipeline_emails=["pipe@x.com", "ops@x.com"], continuous=True,
+            pipeline_emails=["pipe@x.com", "ops@x.com"],
+            continuous=True,
         )
         mock_update_config.return_value = None
         mock_update_cont.return_value = None
@@ -3176,13 +4492,22 @@ class TestNotificationMigrationContinuousToScheduled:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_yaml_notification_replaces_pipeline_emails_on_schedule(
-        self, mock_get, mock_update_config, mock_update_cont, mock_list_sched,
-        mock_create_sched, mock_update_sched, mock_tz, mock_add_notif, mock_rm_notif,
+    def test_yaml_notification_merges_pipeline_emails_on_schedule(
+        self,
+        mock_get,
+        mock_update_config,
+        mock_update_cont,
+        mock_list_sched,
+        mock_create_sched,
+        mock_update_sched,
+        mock_tz,
+        mock_add_notif,
+        mock_rm_notif,
     ):
-        """YAML 'notification' replaces migrated pipeline emails on the schedule."""
+        """YAML 'notification' merges with migrated pipeline emails on the schedule (append-only)."""
         mock_get.return_value = _mock_wc_spec_continuous(
-            pipeline_emails=["old@x.com"], continuous=True,
+            pipeline_emails=["old@x.com"],
+            continuous=True,
         )
         mock_update_config.return_value = None
         mock_update_cont.return_value = None
@@ -3192,9 +4517,9 @@ class TestNotificationMigrationContinuousToScheduled:
             "cron_schedule": {"cron_expression": "0 0 * * * ?", "timezone": "UTC"},
             "notifications": {
                 "email_notifications": {
-                    "on_start": ["new@x.com"],
-                    "on_success": ["new@x.com"],
-                    "on_failure": ["new@x.com"],
+                    "on_start": ["old@x.com", "new@x.com"],
+                    "on_success": ["old@x.com", "new@x.com"],
+                    "on_failure": ["old@x.com", "new@x.com"],
                 }
             },
         }
@@ -3229,11 +4554,12 @@ class TestNotificationMigrationContinuousToScheduled:
         )
 
         create_kwargs = mock_create_sched.call_args.kwargs
-        assert create_kwargs["email_notifications"] == ["new@x.com"]
+        # Append-only: pipeline carryover emails + YAML notification merged
+        assert create_kwargs["email_notifications"] == ["old@x.com", "new@x.com"]
         _notifs = db_entry["notification_emails"]
         assert isinstance(_notifs, dict)
-        assert _notifs["on_start"] == ["new@x.com"]
-        assert _notifs["on_failure"] == ["new@x.com"]
+        assert _notifs["on_start"] == ["old@x.com", "new@x.com"]
+        assert _notifs["on_failure"] == ["old@x.com", "new@x.com"]
 
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.remove_schedule_notifications")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.add_schedule_notifications")
@@ -3245,12 +4571,21 @@ class TestNotificationMigrationContinuousToScheduled:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     def test_yaml_add_and_remove_applied_on_schedule(
-        self, mock_get, mock_update_config, mock_update_cont, mock_list_sched,
-        mock_create_sched, mock_update_sched, mock_tz, mock_add_notif, mock_rm_notif,
+        self,
+        mock_get,
+        mock_update_config,
+        mock_update_cont,
+        mock_list_sched,
+        mock_create_sched,
+        mock_update_sched,
+        mock_tz,
+        mock_add_notif,
+        mock_rm_notif,
     ):
         """notification_to_add merges with pipeline emails; notification_to_remove applies at schedule."""
         mock_get.return_value = _mock_wc_spec_continuous(
-            pipeline_emails=["keep@x.com", "drop@x.com"], continuous=True,
+            pipeline_emails=["keep@x.com", "drop@x.com"],
+            continuous=True,
         )
         mock_update_config.return_value = None
         mock_update_cont.return_value = None
@@ -3430,7 +4765,7 @@ class TestShareAssetsToRemoveSourceMapping:
 # Part 12: Cross-share pipeline DB synchronisation
 # ---------------------------------------------------------------------------
 
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 
 def _make_pipeline_rec(**overrides):
@@ -3623,9 +4958,7 @@ class TestCrossSharePipelineSync:
         )
 
         assert pipeline_repo.upsert_from_config.call_count == 2
-        called_pids = {
-            call.kwargs["pipeline_id"] for call in pipeline_repo.upsert_from_config.call_args_list
-        }
+        called_pids = {call.kwargs["pipeline_id"] for call in pipeline_repo.upsert_from_config.call_args_list}
         assert called_pids == {sib1_pid, sib2_pid}
 
     def test_sync_error_is_non_fatal(self):
@@ -3662,6 +4995,145 @@ class TestCrossSharePipelineSync:
                 entry=entry,
             )
         )
+
+
+class TestCrossShareSyncTagSafety:
+    """Cross-share sync must not overwrite sibling tags with None/empty."""
+
+    def test_sync_preserves_sibling_tags_when_source_has_none(self):
+        """When source entry has tags=None, sibling's existing tags are preserved."""
+        from dbrx_api.workflow.orchestrator.db_persist import _sync_cross_share_pipeline_entries
+
+        source_pid = uuid4()
+        sibling_pid = uuid4()
+        sibling = _make_pipeline_rec(
+            pipeline_id=sibling_pid,
+            tags='{"env": "prod", "cost_center": "999"}',
+        )
+
+        pipeline_repo = AsyncMock()
+        pipeline_repo.list_by_databricks_pipeline_id.return_value = [
+            _make_pipeline_rec(pipeline_id=source_pid),
+            sibling,
+        ]
+        pipeline_repo.upsert_from_config.return_value = uuid4()
+
+        entry = {
+            "pipeline_name": "shared_pipe",
+            "databricks_pipeline_id": "dbrx-pipe-123",
+            "schedule_type": "CRON",
+            "cron_expression": "0 0 * * *",
+            "timezone": "UTC",
+            "serverless": True,
+            "cluster_config": None,
+            "tags": None,
+            "notification_emails": [],
+            "databricks_job_id": "",
+            "target_table": "cat.sch.tgt",
+            "key_columns": "id",
+        }
+
+        asyncio.run(
+            _sync_cross_share_pipeline_entries(
+                pipeline_repo=pipeline_repo,
+                databricks_pipeline_id="dbrx-pipe-123",
+                source_pipeline_id=source_pid,
+                entry=entry,
+            )
+        )
+
+        call_kwargs = pipeline_repo.upsert_from_config.call_args.kwargs
+        assert call_kwargs["tags"] == {"env": "prod", "cost_center": "999"}
+
+    def test_sync_preserves_sibling_tags_when_source_has_empty_dict(self):
+        """When source entry has tags={}, sibling's existing tags are preserved."""
+        from dbrx_api.workflow.orchestrator.db_persist import _sync_cross_share_pipeline_entries
+
+        source_pid = uuid4()
+        sibling_pid = uuid4()
+        sibling = _make_pipeline_rec(
+            pipeline_id=sibling_pid,
+            tags='{"team": "data"}',
+        )
+
+        pipeline_repo = AsyncMock()
+        pipeline_repo.list_by_databricks_pipeline_id.return_value = [
+            _make_pipeline_rec(pipeline_id=source_pid),
+            sibling,
+        ]
+        pipeline_repo.upsert_from_config.return_value = uuid4()
+
+        entry = {
+            "pipeline_name": "shared_pipe",
+            "databricks_pipeline_id": "dbrx-pipe-123",
+            "schedule_type": "CRON",
+            "cron_expression": "0 0 * * *",
+            "timezone": "UTC",
+            "serverless": True,
+            "cluster_config": None,
+            "tags": {},
+            "notification_emails": [],
+            "databricks_job_id": "",
+            "target_table": "cat.sch.tgt",
+            "key_columns": "id",
+        }
+
+        asyncio.run(
+            _sync_cross_share_pipeline_entries(
+                pipeline_repo=pipeline_repo,
+                databricks_pipeline_id="dbrx-pipe-123",
+                source_pipeline_id=source_pid,
+                entry=entry,
+            )
+        )
+
+        call_kwargs = pipeline_repo.upsert_from_config.call_args.kwargs
+        assert call_kwargs["tags"] == {"team": "data"}
+
+    def test_sync_uses_source_tags_when_present(self):
+        """When source entry has real tags, they are propagated to sibling."""
+        from dbrx_api.workflow.orchestrator.db_persist import _sync_cross_share_pipeline_entries
+
+        source_pid = uuid4()
+        sibling_pid = uuid4()
+        sibling = _make_pipeline_rec(
+            pipeline_id=sibling_pid,
+            tags='{"old": "val"}',
+        )
+
+        pipeline_repo = AsyncMock()
+        pipeline_repo.list_by_databricks_pipeline_id.return_value = [
+            _make_pipeline_rec(pipeline_id=source_pid),
+            sibling,
+        ]
+        pipeline_repo.upsert_from_config.return_value = uuid4()
+
+        entry = {
+            "pipeline_name": "shared_pipe",
+            "databricks_pipeline_id": "dbrx-pipe-123",
+            "schedule_type": "CRON",
+            "cron_expression": "0 0 * * *",
+            "timezone": "UTC",
+            "serverless": True,
+            "cluster_config": None,
+            "tags": {"new": "val", "updated": "true"},
+            "notification_emails": [],
+            "databricks_job_id": "",
+            "target_table": "cat.sch.tgt",
+            "key_columns": "id",
+        }
+
+        asyncio.run(
+            _sync_cross_share_pipeline_entries(
+                pipeline_repo=pipeline_repo,
+                databricks_pipeline_id="dbrx-pipe-123",
+                source_pipeline_id=source_pid,
+                entry=entry,
+            )
+        )
+
+        call_kwargs = pipeline_repo.upsert_from_config.call_args.kwargs
+        assert call_kwargs["tags"] == {"new": "val", "updated": "true"}
 
 
 class TestCrossShareDeleteProtection:
@@ -3839,9 +5311,7 @@ class TestCrossShareReuseGuard:
         ]
 
         db_entries: list = []
-        with patch(
-            "dbrx_api.workflow.orchestrator.pipeline_flow._update_pipeline_and_schedule"
-        ) as mock_update:
+        with patch("dbrx_api.workflow.orchestrator.pipeline_flow._update_pipeline_and_schedule") as mock_update:
             mock_update.return_value = {"action": "updated", "pipeline_name": "shared_pipe"}
             asyncio.run(
                 ensure_pipelines(
@@ -4558,10 +6028,12 @@ class TestMultiTargetPerSourceMapping:
         mock_get_recipients.return_value = []
 
         pipeline_repo = AsyncMock()
-        pipeline_repo.list_by_share_name = AsyncMock(return_value=[
-            {"source_table": "cat.sch.orders", "target_table": "ext_cat.ext_sch.tgt1"},
-            {"source_table": "cat.sch.orders", "target_table": "ext_cat.ext_sch.tgt2"},
-        ])
+        pipeline_repo.list_by_share_name = AsyncMock(
+            return_value=[
+                {"source_table": "cat.sch.orders", "target_table": "ext_cat.ext_sch.tgt1"},
+                {"source_table": "cat.sch.orders", "target_table": "ext_cat.ext_sch.tgt2"},
+            ]
+        )
 
         from dbrx_api.workflow.orchestrator.share_flow import ensure_shares
 
@@ -4630,9 +6102,11 @@ class TestMultiTargetPerSourceMapping:
         mock_update_desc.return_value = None
 
         pipeline_repo = AsyncMock()
-        pipeline_repo.list_by_share_name = AsyncMock(return_value=[
-            {"source_table": "cat.sch.orders", "target_table": "ext_cat.ext_sch.tgt1"},
-        ])
+        pipeline_repo.list_by_share_name = AsyncMock(
+            return_value=[
+                {"source_table": "cat.sch.orders", "target_table": "ext_cat.ext_sch.tgt1"},
+            ]
+        )
 
         from dbrx_api.workflow.orchestrator.share_flow import ensure_shares
 
@@ -4703,10 +6177,12 @@ class TestMultiTargetPerSourceMapping:
         mock_update_desc.return_value = None
 
         pipeline_repo = AsyncMock()
-        pipeline_repo.list_by_share_name = AsyncMock(return_value=[
-            {"source_table": "cat.sch.orders", "target_table": "ext_cat.ext_sch.tgt1"},
-            {"source_table": "cat.sch.orders", "target_table": "ext_cat.ext_sch.tgt2"},
-        ])
+        pipeline_repo.list_by_share_name = AsyncMock(
+            return_value=[
+                {"source_table": "cat.sch.orders", "target_table": "ext_cat.ext_sch.tgt1"},
+                {"source_table": "cat.sch.orders", "target_table": "ext_cat.ext_sch.tgt2"},
+            ]
+        )
 
         from dbrx_api.workflow.orchestrator.share_flow import ensure_shares
 
@@ -4745,29 +6221,31 @@ class TestMultiTargetPerSourceMapping:
         from dbrx_api.workflow.orchestrator.pipeline_flow import delete_pipelines_for_removed_assets
 
         pipeline_repo = AsyncMock()
-        pipeline_repo.list_by_share_name = AsyncMock(return_value=[
-            {
-                "pipeline_id": "db-id-1",
-                "pipeline_name": "pipe_scd1",
-                "databricks_pipeline_id": "dbrx-1",
-                "source_table": "cat.sch.orders",
-                "target_table": "ext_cat.ext_sch.tgt1",
-            },
-            {
-                "pipeline_id": "db-id-2",
-                "pipeline_name": "pipe_scd2",
-                "databricks_pipeline_id": "dbrx-2",
-                "source_table": "cat.sch.orders",
-                "target_table": "ext_cat.ext_sch.tgt2",
-            },
-            {
-                "pipeline_id": "db-id-3",
-                "pipeline_name": "pipe_other",
-                "databricks_pipeline_id": "dbrx-3",
-                "source_table": "ext_cat.ext_sch.tgt2",
-                "target_table": "ext_cat.ext_sch.tgt2_derived",
-            },
-        ])
+        pipeline_repo.list_by_share_name = AsyncMock(
+            return_value=[
+                {
+                    "pipeline_id": "db-id-1",
+                    "pipeline_name": "pipe_scd1",
+                    "databricks_pipeline_id": "dbrx-1",
+                    "source_table": "cat.sch.orders",
+                    "target_table": "ext_cat.ext_sch.tgt1",
+                },
+                {
+                    "pipeline_id": "db-id-2",
+                    "pipeline_name": "pipe_scd2",
+                    "databricks_pipeline_id": "dbrx-2",
+                    "source_table": "cat.sch.orders",
+                    "target_table": "ext_cat.ext_sch.tgt2",
+                },
+                {
+                    "pipeline_id": "db-id-3",
+                    "pipeline_name": "pipe_other",
+                    "databricks_pipeline_id": "dbrx-3",
+                    "source_table": "ext_cat.ext_sch.tgt2",
+                    "target_table": "ext_cat.ext_sch.tgt2_derived",
+                },
+            ]
+        )
 
         asyncio.run(
             delete_pipelines_for_removed_assets(
@@ -4789,22 +6267,24 @@ class TestMultiTargetPerSourceMapping:
         from dbrx_api.workflow.orchestrator.pipeline_flow import delete_pipelines_for_removed_assets
 
         pipeline_repo = AsyncMock()
-        pipeline_repo.list_by_share_name = AsyncMock(return_value=[
-            {
-                "pipeline_id": "db-id-1",
-                "pipeline_name": "pipe_a",
-                "databricks_pipeline_id": "dbrx-1",
-                "source_table": "cat.sch.orders",
-                "target_table": "ext_cat.ext_sch.orders_history",
-            },
-            {
-                "pipeline_id": "db-id-2",
-                "pipeline_name": "pipe_b",
-                "databricks_pipeline_id": "dbrx-2",
-                "source_table": "ext_cat.ext_sch.orders_history",
-                "target_table": "ext_cat.ext_sch.orders_agg",
-            },
-        ])
+        pipeline_repo.list_by_share_name = AsyncMock(
+            return_value=[
+                {
+                    "pipeline_id": "db-id-1",
+                    "pipeline_name": "pipe_a",
+                    "databricks_pipeline_id": "dbrx-1",
+                    "source_table": "cat.sch.orders",
+                    "target_table": "ext_cat.ext_sch.orders_history",
+                },
+                {
+                    "pipeline_id": "db-id-2",
+                    "pipeline_name": "pipe_b",
+                    "databricks_pipeline_id": "dbrx-2",
+                    "source_table": "ext_cat.ext_sch.orders_history",
+                    "target_table": "ext_cat.ext_sch.orders_agg",
+                },
+            ]
+        )
 
         asyncio.run(
             delete_pipelines_for_removed_assets(
@@ -4827,22 +6307,24 @@ class TestMultiTargetPerSourceMapping:
         from dbrx_api.workflow.orchestrator.pipeline_flow import delete_pipelines_for_removed_assets
 
         pipeline_repo = AsyncMock()
-        pipeline_repo.list_by_share_name = AsyncMock(return_value=[
-            {
-                "pipeline_id": "db-id-1",
-                "pipeline_name": "pipe_scd1",
-                "databricks_pipeline_id": "dbrx-1",
-                "source_table": "cat.sch.orders",
-                "target_table": "ext_cat.ext_sch.tgt1",
-            },
-            {
-                "pipeline_id": "db-id-2",
-                "pipeline_name": "pipe_scd2",
-                "databricks_pipeline_id": "dbrx-2",
-                "source_table": "cat.sch.orders",
-                "target_table": "ext_cat.ext_sch.tgt2",
-            },
-        ])
+        pipeline_repo.list_by_share_name = AsyncMock(
+            return_value=[
+                {
+                    "pipeline_id": "db-id-1",
+                    "pipeline_name": "pipe_scd1",
+                    "databricks_pipeline_id": "dbrx-1",
+                    "source_table": "cat.sch.orders",
+                    "target_table": "ext_cat.ext_sch.tgt1",
+                },
+                {
+                    "pipeline_id": "db-id-2",
+                    "pipeline_name": "pipe_scd2",
+                    "databricks_pipeline_id": "dbrx-2",
+                    "source_table": "cat.sch.orders",
+                    "target_table": "ext_cat.ext_sch.tgt2",
+                },
+            ]
+        )
 
         with pytest.raises(ValueError, match="target_assets_to_remove"):
             asyncio.run(
@@ -4862,15 +6344,17 @@ class TestMultiTargetPerSourceMapping:
         from dbrx_api.workflow.orchestrator.pipeline_flow import delete_pipelines_for_removed_assets
 
         pipeline_repo = AsyncMock()
-        pipeline_repo.list_by_share_name = AsyncMock(return_value=[
-            {
-                "pipeline_id": "db-id-1",
-                "pipeline_name": "pipe_scd1",
-                "databricks_pipeline_id": "dbrx-1",
-                "source_table": "cat.sch.orders",
-                "target_table": "ext_cat.ext_sch.tgt1",
-            },
-        ])
+        pipeline_repo.list_by_share_name = AsyncMock(
+            return_value=[
+                {
+                    "pipeline_id": "db-id-1",
+                    "pipeline_name": "pipe_scd1",
+                    "databricks_pipeline_id": "dbrx-1",
+                    "source_table": "cat.sch.orders",
+                    "target_table": "ext_cat.ext_sch.tgt1",
+                },
+            ]
+        )
 
         asyncio.run(
             delete_pipelines_for_removed_assets(
@@ -4893,15 +6377,17 @@ class TestMultiTargetPerSourceMapping:
         from dbrx_api.workflow.orchestrator.pipeline_flow import delete_pipelines_for_removed_assets
 
         pipeline_repo = AsyncMock()
-        pipeline_repo.list_by_share_name = AsyncMock(return_value=[
-            {
-                "pipeline_id": "db-id-1",
-                "pipeline_name": "pipe_scd1",
-                "databricks_pipeline_id": "dbrx-1",
-                "source_table": "cat.sch.orders",
-                "target_table": "ext_cat.ext_sch.tgt1",
-            },
-        ])
+        pipeline_repo.list_by_share_name = AsyncMock(
+            return_value=[
+                {
+                    "pipeline_id": "db-id-1",
+                    "pipeline_name": "pipe_scd1",
+                    "databricks_pipeline_id": "dbrx-1",
+                    "source_table": "cat.sch.orders",
+                    "target_table": "ext_cat.ext_sch.tgt1",
+                },
+            ]
+        )
 
         asyncio.run(
             delete_pipelines_for_removed_assets(
@@ -4949,7 +6435,8 @@ class TestMultiTargetPerSourceMapping:
         with patch("dbrx_api.workflow.orchestrator.provisioning.logger") as mock_logger:
             validate_sharepack_config(config)
             warning_calls = [
-                str(c) for c in mock_logger.warning.call_args_list
+                str(c)
+                for c in mock_logger.warning.call_args_list
                 if "source_asset" in str(c) and "2 pipelines" in str(c)
             ]
             assert len(warning_calls) == 1
@@ -5011,7 +6498,12 @@ class TestAutoRefreshOnMutableFieldChange:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
     def test_key_columns_change_sets_needs_refresh(
-        self, _sched, mock_get, mock_update, mock_cont, _create_sched,
+        self,
+        _sched,
+        mock_get,
+        mock_update,
+        mock_cont,
+        _create_sched,
     ):
         """Changing key_columns should set needs_refresh=True."""
         mock_get.return_value = self._make_existing_pipeline(keys="id")
@@ -5044,7 +6536,12 @@ class TestAutoRefreshOnMutableFieldChange:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
     def test_target_asset_change_sets_needs_refresh(
-        self, _sched, mock_get, mock_update, mock_cont, _create_sched,
+        self,
+        _sched,
+        mock_get,
+        mock_update,
+        mock_cont,
+        _create_sched,
     ):
         """Changing target_asset should set needs_refresh=True."""
         mock_get.return_value = self._make_existing_pipeline(target_table="old_tgt")
@@ -5077,11 +6574,17 @@ class TestAutoRefreshOnMutableFieldChange:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
     def test_both_unchanged_needs_refresh_false(
-        self, _sched, mock_get, mock_update, mock_cont, _create_sched,
+        self,
+        _sched,
+        mock_get,
+        mock_update,
+        mock_cont,
+        _create_sched,
     ):
         """When neither key_columns nor target_asset changed, needs_refresh=False."""
         mock_get.return_value = self._make_existing_pipeline(
-            target_table="old_tgt", keys="id",
+            target_table="old_tgt",
+            keys="id",
         )
         mock_update.return_value = MagicMock()
 
@@ -5112,11 +6615,17 @@ class TestAutoRefreshOnMutableFieldChange:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
     def test_both_changed_needs_refresh_true(
-        self, _sched, mock_get, mock_update, mock_cont, _create_sched,
+        self,
+        _sched,
+        mock_get,
+        mock_update,
+        mock_cont,
+        _create_sched,
     ):
         """Changing both key_columns and target_asset should set needs_refresh=True."""
         mock_get.return_value = self._make_existing_pipeline(
-            target_table="old_tgt", keys="id",
+            target_table="old_tgt",
+            keys="id",
         )
         mock_update.return_value = MagicMock()
 
@@ -5191,11 +6700,17 @@ class TestAutoRefreshOnMutableFieldChange:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
     def test_full_refresh_flag_sets_needs_refresh(
-        self, _sched, mock_get, mock_update, mock_cont, _create_sched,
+        self,
+        _sched,
+        mock_get,
+        mock_update,
+        mock_cont,
+        _create_sched,
     ):
         """User passing full_refresh=true should set needs_refresh=True even when fields unchanged."""
         mock_get.return_value = self._make_existing_pipeline(
-            target_table="old_tgt", keys="id",
+            target_table="old_tgt",
+            keys="id",
         )
         mock_update.return_value = MagicMock()
 
@@ -5227,11 +6742,17 @@ class TestAutoRefreshOnMutableFieldChange:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
     def test_full_refresh_false_no_field_change_needs_refresh_false(
-        self, _sched, mock_get, mock_update, mock_cont, _create_sched,
+        self,
+        _sched,
+        mock_get,
+        mock_update,
+        mock_cont,
+        _create_sched,
     ):
         """full_refresh=false (default) with no field changes should leave needs_refresh=False."""
         mock_get.return_value = self._make_existing_pipeline(
-            target_table="old_tgt", keys="id",
+            target_table="old_tgt",
+            keys="id",
         )
         mock_update.return_value = MagicMock()
 
@@ -5263,11 +6784,17 @@ class TestAutoRefreshOnMutableFieldChange:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
     def test_full_refresh_redundant_with_field_change(
-        self, _sched, mock_get, mock_update, mock_cont, _create_sched,
+        self,
+        _sched,
+        mock_get,
+        mock_update,
+        mock_cont,
+        _create_sched,
     ):
         """full_refresh=true combined with a field change still sets needs_refresh=True."""
         mock_get.return_value = self._make_existing_pipeline(
-            target_table="old_tgt", keys="id",
+            target_table="old_tgt",
+            keys="id",
         )
         mock_update.return_value = MagicMock()
 
@@ -5319,8 +6846,7 @@ class TestAutoRefreshOnMutableFieldChange:
         with patch("dbrx_api.workflow.orchestrator.provisioning.logger") as mock_logger:
             validate_sharepack_config(config)
             warning_calls = [
-                str(c) for c in mock_logger.warning.call_args_list
-                if "full_refresh" in str(c) and "ignored" in str(c)
+                str(c) for c in mock_logger.warning.call_args_list if "full_refresh" in str(c) and "ignored" in str(c)
             ]
             assert len(warning_calls) == 1
 
@@ -5395,11 +6921,17 @@ class TestStructuredNotificationInDbEntry:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     def test_continuous_path_stores_structured_notifications(
-        self, mock_get, mock_update, mock_sched, _cont, _del,
+        self,
+        mock_get,
+        mock_update,
+        mock_sched,
+        _cont,
+        _del,
     ):
         """Switching to continuous: notification_emails must be a dict."""
         mock_get.return_value = self._make_existing_pipeline(
-            continuous=False, notification_emails=["alice@jll.com", "bob@jll.com"],
+            continuous=False,
+            notification_emails=["alice@jll.com", "bob@jll.com"],
         )
         mock_update.return_value = MagicMock()
 
@@ -5438,11 +6970,17 @@ class TestStructuredNotificationInDbEntry:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     def test_continuous_path_reflects_notification_removal(
-        self, mock_get, mock_update, mock_sched, _cont, _del,
+        self,
+        mock_get,
+        mock_update,
+        mock_sched,
+        _cont,
+        _del,
     ):
         """Removing a user during continuous switch: DB must NOT contain the removed user."""
         mock_get.return_value = self._make_existing_pipeline(
-            continuous=False, notification_emails=["alice@jll.com", "bob@jll.com"],
+            continuous=False,
+            notification_emails=["alice@jll.com", "bob@jll.com"],
         )
         mock_update.return_value = MagicMock()
 
@@ -5478,7 +7016,11 @@ class TestStructuredNotificationInDbEntry:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     def test_schedule_remove_path_stores_structured_notifications(
-        self, mock_get, mock_update, mock_sched, _del,
+        self,
+        mock_get,
+        mock_update,
+        mock_sched,
+        _del,
     ):
         """schedule.action=remove path: notification_emails is a dict."""
         mock_get.return_value = self._make_existing_pipeline(
@@ -5667,10 +7209,7 @@ class TestNotificationCarryForwardInDbPersist:
         entry = {"notification_emails": {"on_start": [], "on_success": [], "on_failure": []}}
 
         _entry_notifs = entry.get("notification_emails")
-        _notif_is_empty = (
-            not _entry_notifs
-            or (isinstance(_entry_notifs, dict) and not any(_entry_notifs.values()))
-        )
+        _notif_is_empty = not _entry_notifs or (isinstance(_entry_notifs, dict) and not any(_entry_notifs.values()))
         assert _notif_is_empty is True
 
         _parsed = json.loads(raw_notifs)
@@ -5694,10 +7233,7 @@ class TestNotificationCarryForwardInDbPersist:
         entry = {"notification_emails": {"on_start": [], "on_success": [], "on_failure": []}}
 
         _entry_notifs = entry.get("notification_emails")
-        _notif_is_empty = (
-            not _entry_notifs
-            or (isinstance(_entry_notifs, dict) and not any(_entry_notifs.values()))
-        )
+        _notif_is_empty = not _entry_notifs or (isinstance(_entry_notifs, dict) and not any(_entry_notifs.values()))
         assert _notif_is_empty is True
 
         _parsed = json.loads(raw_notifs)
@@ -5722,10 +7258,7 @@ class TestNotificationCarryForwardInDbPersist:
         }
 
         _entry_notifs = entry.get("notification_emails")
-        _notif_is_empty = (
-            not _entry_notifs
-            or (isinstance(_entry_notifs, dict) and not any(_entry_notifs.values()))
-        )
+        _notif_is_empty = not _entry_notifs or (isinstance(_entry_notifs, dict) and not any(_entry_notifs.values()))
         assert _notif_is_empty is False
 
 
@@ -5767,11 +7300,17 @@ class TestNotificationToAddDuringModeSwitch:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     def test_scheduled_to_continuous_notification_to_add_in_db(
-        self, mock_get, mock_update, mock_sched, _cont, _del,
+        self,
+        mock_get,
+        mock_update,
+        mock_sched,
+        _cont,
+        _del,
     ):
         """Scheduled→Continuous with notification_to_add: new email appears in DB."""
         mock_get.return_value = self._make_existing_pipeline(
-            continuous=False, notification_emails=["existing@jll.com"],
+            continuous=False,
+            notification_emails=["existing@jll.com"],
         )
         mock_update.return_value = MagicMock()
         mock_sched.return_value = [
@@ -5825,7 +7364,10 @@ class TestNotificationToAddDuringModeSwitch:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     def test_serverless_flip_no_schedule_notification_to_add_in_db(
-        self, mock_get, mock_update, mock_sched,
+        self,
+        mock_get,
+        mock_update,
+        mock_sched,
     ):
         """Serverless flip (no schedule, not continuous) with notification_to_add: DB has new email."""
         mock_get.return_value = self._make_existing_pipeline(
@@ -5877,12 +7419,21 @@ class TestNotificationToAddDuringModeSwitch:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     def test_continuous_to_scheduled_notification_to_add_in_db(
-        self, mock_get, mock_update, _cont, mock_sched,
-        _create_sched, _upd_sched, _upd_tz, mock_add_notif, _rm_notif,
+        self,
+        mock_get,
+        mock_update,
+        _cont,
+        mock_sched,
+        _create_sched,
+        _upd_sched,
+        _upd_tz,
+        mock_add_notif,
+        _rm_notif,
     ):
         """Continuous→Scheduled with notification_to_add: new email in schedule AND DB."""
         mock_get.return_value = self._make_existing_pipeline(
-            continuous=True, notification_emails=["pipe@jll.com"],
+            continuous=True,
+            notification_emails=["pipe@jll.com"],
         )
         mock_update.return_value = MagicMock()
 
@@ -5929,3 +7480,1986 @@ class TestNotificationToAddDuringModeSwitch:
         assert isinstance(_notifs, dict)
         assert "added@jll.com" in _notifs["on_start"], f"Missing added in DB: {_notifs}"
         assert "pipe@jll.com" in _notifs["on_start"]
+
+
+# ---------------------------------------------------------------------------
+# ensure_pipelines skips pipelines whose assets are being removed
+# ---------------------------------------------------------------------------
+
+
+class TestEnsurePipelinesSkipsRemovedAssets:
+    """Pipelines whose source/target appears in the removal lists must not
+    be re-created by ensure_pipelines, otherwise the removal is undone."""
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow._update_pipeline_and_schedule")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
+    def test_skips_pipeline_with_source_in_share_assets_to_remove(self, mock_get, mock_update, _mock_sched):
+        """Pipeline whose source_asset is in share_assets_to_remove is skipped."""
+        from dbrx_api.workflow.orchestrator.pipeline_flow import ensure_pipelines
+
+        shares_config = [
+            {
+                "name": "TestShare",
+                "share_assets_to_remove": ["dltshr_dev.01_bronze.jc_citibike_02"],
+                "delta_share": {"ext_catalog_name": "dltshr_prod", "ext_schema_name": "03_gold"},
+                "pipelines": [
+                    {
+                        "name_prefix": "wd_pipeline_3",
+                        "source_asset": "dltshr_dev.01_bronze.jc_citibike_02",
+                        "target_asset": "cmg_daily_sales_type2",
+                        "scd_type": "2",
+                        "key_columns": "ride_id",
+                        "serverless": True,
+                    },
+                    {
+                        "name_prefix": "wd_pipeline_1",
+                        "source_asset": "dltshr_dev.01_bronze.jc_citibike",
+                        "target_asset": "jc_citibike",
+                        "scd_type": "2",
+                        "key_columns": "ride_id,start_station_id",
+                        "serverless": True,
+                    },
+                ],
+            }
+        ]
+
+        mock_existing = MagicMock()
+        mock_existing.pipeline_id = "pipe-1"
+        mock_existing.spec = MagicMock()
+        mock_existing.spec.continuous = False
+        mock_get.return_value = mock_existing
+        mock_update.return_value = {"action": "updated", "pipeline_name": "wd_pipeline_1"}
+
+        rollback = []
+        db_entries = []
+        asyncio.run(
+            ensure_pipelines(
+                workspace_url="https://ws.test",
+                shares_config=shares_config,
+                rollback_list=rollback,
+                db_entries=db_entries,
+            )
+        )
+
+        mock_get.assert_called_once_with(
+            dltshr_workspace_url="https://ws.test",
+            pipeline_name="wd_pipeline_1",
+        )
+        assert len(db_entries) == 1
+        assert db_entries[0]["pipeline_name"] == "wd_pipeline_1"
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
+    def test_skips_pipeline_with_target_in_target_assets_to_remove(self, mock_get):
+        """Pipeline whose resolved target is in target_assets_to_remove is skipped."""
+        from dbrx_api.workflow.orchestrator.pipeline_flow import ensure_pipelines
+
+        shares_config = [
+            {
+                "name": "TestShare",
+                "target_assets_to_remove": ["dltshr_demo.shared_schema.cmg_daily_sales_type2"],
+                "delta_share": {"ext_catalog_name": "dltshr_prod", "ext_schema_name": "03_gold"},
+                "pipelines": [
+                    {
+                        "name_prefix": "wd_pipeline_3",
+                        "source_asset": "dltshr_dev.01_bronze.jc_citibike_02",
+                        "target_asset": "cmg_daily_sales_type2",
+                        "ext_catalog_name": "dltshr_demo",
+                        "ext_schema_name": "shared_schema",
+                        "scd_type": "2",
+                        "key_columns": "ride_id",
+                        "serverless": True,
+                    },
+                ],
+            }
+        ]
+
+        rollback = []
+        db_entries = []
+        asyncio.run(
+            ensure_pipelines(
+                workspace_url="https://ws.test",
+                shares_config=shares_config,
+                rollback_list=rollback,
+                db_entries=db_entries,
+            )
+        )
+
+        mock_get.assert_not_called()
+        assert len(db_entries) == 0
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow._update_pipeline_and_schedule")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
+    def test_does_not_skip_pipeline_with_different_source(self, mock_get, mock_update, _mock_sched):
+        """Pipeline whose source_asset is NOT in share_assets_to_remove is processed."""
+        from dbrx_api.workflow.orchestrator.pipeline_flow import ensure_pipelines
+
+        shares_config = [
+            {
+                "name": "TestShare",
+                "share_assets_to_remove": ["dltshr_dev.01_bronze.jc_citibike_02"],
+                "delta_share": {"ext_catalog_name": "dltshr_prod", "ext_schema_name": "03_gold"},
+                "pipelines": [
+                    {
+                        "name_prefix": "wd_pipeline_1",
+                        "source_asset": "dltshr_dev.01_bronze.jc_citibike",
+                        "target_asset": "jc_citibike",
+                        "scd_type": "2",
+                        "key_columns": "ride_id,start_station_id",
+                        "serverless": True,
+                    },
+                ],
+            }
+        ]
+
+        mock_existing = MagicMock()
+        mock_existing.pipeline_id = "pipe-1"
+        mock_existing.spec = MagicMock()
+        mock_existing.spec.continuous = False
+        mock_get.return_value = mock_existing
+        mock_update.return_value = {"action": "updated", "pipeline_name": "wd_pipeline_1"}
+
+        rollback = []
+        db_entries = []
+        asyncio.run(
+            ensure_pipelines(
+                workspace_url="https://ws.test",
+                shares_config=shares_config,
+                rollback_list=rollback,
+                db_entries=db_entries,
+            )
+        )
+
+        mock_get.assert_called_once()
+        assert len(db_entries) == 1
+
+
+# ---------------------------------------------------------------------------
+# Preflight: ext_catalog/ext_schema resolution for share_assets_to_remove
+# ---------------------------------------------------------------------------
+
+
+class TestPreflightExtCatalogValidation:
+    """validate_sharepack_config must reject share_assets_to_remove entries
+    when neither delta_share nor the matching pipeline supplies
+    ext_catalog_name / ext_schema_name."""
+
+    _BASE_CONFIG = {
+        "metadata": {
+            "strategy": "UPDATE",
+            "requestor": "test@jll.com",
+            "contact_email": "test@jll.com",
+            "project_name": "test",
+            "business_line": "WD",
+            "delta_share_region": "AM",
+            "configurator": "test@jll.com",
+            "approver": "test@jll.com",
+            "executive_team": "test@jll.com",
+            "approver_status": "approved",
+            "workspace_url": "https://ws.test",
+            "servicenow": "123",
+        },
+        "recipient": [],
+    }
+
+    def test_raises_when_no_ext_catalog_anywhere(self):
+        """No delta_share, no pipeline-level ext — must raise."""
+        from dbrx_api.workflow.orchestrator.provisioning import validate_sharepack_config
+
+        config = {
+            **self._BASE_CONFIG,
+            "share": [
+                {
+                    "name": "S1",
+                    "share_assets_to_remove": ["cat.sch.tbl"],
+                    "pipelines": [
+                        {
+                            "name_prefix": "p1",
+                            "source_asset": "cat.sch.tbl",
+                            "target_asset": "tbl",
+                            "scd_type": "2",
+                            "key_columns": "id",
+                            "serverless": True,
+                        }
+                    ],
+                }
+            ],
+        }
+
+        with pytest.raises(ValueError, match="ext_catalog_name is required"):
+            validate_sharepack_config(config)
+
+    def test_passes_with_share_level_delta_share(self):
+        """delta_share provides ext_catalog + ext_schema — must pass."""
+        from dbrx_api.workflow.orchestrator.provisioning import validate_sharepack_config
+
+        config = {
+            **self._BASE_CONFIG,
+            "share": [
+                {
+                    "name": "S1",
+                    "share_assets_to_remove": ["cat.sch.tbl"],
+                    "delta_share": {
+                        "ext_catalog_name": "ext_cat",
+                        "ext_schema_name": "ext_sch",
+                    },
+                    "pipelines": [
+                        {
+                            "name_prefix": "p1",
+                            "source_asset": "cat.sch.tbl",
+                            "target_asset": "tbl",
+                            "scd_type": "2",
+                            "key_columns": "id",
+                            "serverless": True,
+                            "schedule": {"cron": "0 0 * * * ?", "timezone": "UTC"},
+                        }
+                    ],
+                }
+            ],
+        }
+
+        validate_sharepack_config(config)
+
+    def test_passes_with_pipeline_level_ext(self):
+        """Pipeline-level ext_catalog + ext_schema (alongside share-level
+        delta_share) — must pass the preflight removal check."""
+        from dbrx_api.workflow.orchestrator.provisioning import validate_sharepack_config
+
+        config = {
+            **self._BASE_CONFIG,
+            "share": [
+                {
+                    "name": "S1",
+                    "share_assets_to_remove": ["cat.sch.tbl2"],
+                    "delta_share": {
+                        "ext_catalog_name": "ext_cat",
+                        "ext_schema_name": "ext_sch",
+                    },
+                    "pipelines": [
+                        {
+                            "name_prefix": "p1",
+                            "source_asset": "cat.sch.tbl2",
+                            "target_asset": "tbl2",
+                            "scd_type": "2",
+                            "key_columns": "id",
+                            "serverless": True,
+                            "ext_catalog_name": "other_cat",
+                            "ext_schema_name": "other_sch",
+                            "schedule": {"cron": "0 0 * * * ?", "timezone": "UTC"},
+                        }
+                    ],
+                }
+            ],
+        }
+
+        validate_sharepack_config(config)
+
+    def test_no_pipelines_no_delta_share_passes(self):
+        """share_assets_to_remove with no pipelines and no delta_share passes
+        preflight (resolution happens at runtime in share_flow)."""
+        from dbrx_api.workflow.orchestrator.provisioning import validate_sharepack_config
+
+        config = {
+            **self._BASE_CONFIG,
+            "share": [
+                {
+                    "name": "S1",
+                    "share_assets_to_remove": ["cat.sch.tbl"],
+                    "pipelines": [],
+                }
+            ],
+        }
+
+        validate_sharepack_config(config)
+
+
+# ---------------------------------------------------------------------------
+# Part 20: removed_assets_per_share populated even when share is empty
+# ---------------------------------------------------------------------------
+
+
+class TestRemovedAssetsPopulatedWhenShareEmpty:
+    """When the share has no current assets, the 'already matching' guard fires.
+
+    ``removed_assets_per_share`` must still be populated so Step 5.5 in
+    ``provisioning_update`` can delete the corresponding pipelines/schedules.
+    """
+
+    @patch("dbrx_api.workflow.orchestrator.share_flow.update_share_description")
+    @patch("dbrx_api.workflow.orchestrator.share_flow.get_share_recipients")
+    @patch("dbrx_api.workflow.orchestrator.share_flow.get_share_objects")
+    @patch("dbrx_api.workflow.orchestrator.share_flow.get_shares")
+    def test_share_assets_to_remove_populates_when_share_empty(
+        self,
+        mock_get_shares,
+        mock_get_objects,
+        mock_get_recips,
+        mock_update_desc,
+    ):
+        """share_assets_to_remove should populate removed_assets_per_share even when the share has no assets."""
+        from dbrx_api.workflow.orchestrator.share_flow import ensure_shares
+
+        existing_share = MagicMock()
+        existing_share.comment = "desc"
+        existing_share.name = "WD_share_API"
+        mock_get_shares.return_value = existing_share
+        mock_get_objects.return_value = {"tables": [], "views": [], "schemas": []}
+        mock_get_recips.return_value = []
+
+        shares_config = [
+            {
+                "name": "WD_share_API",
+                "description": "desc",
+                "share_assets_to_remove": ["dltshr_dev.01_bronze.jc_citibike_02"],
+                "delta_share": {
+                    "ext_catalog_name": "dltshr_prod",
+                    "ext_schema_name": "03_gold",
+                },
+                "pipelines": [
+                    {
+                        "source_asset": "dltshr_dev.01_bronze.jc_citibike_02",
+                        "target_asset": "cmg_daily_sales_type2",
+                        "ext_catalog_name": "dltshr_demo",
+                        "ext_schema_name": "shared_schema",
+                    }
+                ],
+            }
+        ]
+
+        removed_assets_per_share: list = []
+        asyncio.run(
+            ensure_shares(
+                workspace_url="https://ws.test",
+                shares_config=shares_config,
+                rollback_list=[],
+                db_entries=[],
+                removed_assets_per_share=removed_assets_per_share,
+            )
+        )
+
+        assert len(removed_assets_per_share) == 1
+        entry = removed_assets_per_share[0]
+        assert entry["share_name"] == "WD_share_API"
+        assert "dltshr_dev.01_bronze.jc_citibike_02" in entry["removed_assets"]
+
+    @patch("dbrx_api.workflow.orchestrator.share_flow.update_share_description")
+    @patch("dbrx_api.workflow.orchestrator.share_flow.get_share_recipients")
+    @patch("dbrx_api.workflow.orchestrator.share_flow.get_share_objects")
+    @patch("dbrx_api.workflow.orchestrator.share_flow.get_shares")
+    def test_target_assets_to_remove_populates_when_share_empty(
+        self,
+        mock_get_shares,
+        mock_get_objects,
+        mock_get_recips,
+        mock_update_desc,
+    ):
+        """target_assets_to_remove should populate removed_assets_per_share even when the share has no assets."""
+        from dbrx_api.workflow.orchestrator.share_flow import ensure_shares
+
+        existing_share = MagicMock()
+        existing_share.comment = "desc"
+        existing_share.name = "WD_share_API"
+        mock_get_shares.return_value = existing_share
+        mock_get_objects.return_value = {"tables": [], "views": [], "schemas": []}
+        mock_get_recips.return_value = []
+
+        shares_config = [
+            {
+                "name": "WD_share_API",
+                "description": "desc",
+                "target_assets_to_remove": ["dltshr_demo.shared_schema.cmg_daily_sales_type2"],
+                "delta_share": {
+                    "ext_catalog_name": "dltshr_prod",
+                    "ext_schema_name": "03_gold",
+                },
+            }
+        ]
+
+        removed_assets_per_share: list = []
+        asyncio.run(
+            ensure_shares(
+                workspace_url="https://ws.test",
+                shares_config=shares_config,
+                rollback_list=[],
+                db_entries=[],
+                removed_assets_per_share=removed_assets_per_share,
+            )
+        )
+
+        assert len(removed_assets_per_share) == 1
+        entry = removed_assets_per_share[0]
+        assert entry["share_name"] == "WD_share_API"
+        assert "dltshr_demo.shared_schema.cmg_daily_sales_type2" in entry["target_assets"]
+
+    @patch("dbrx_api.workflow.orchestrator.share_flow.update_share_description")
+    @patch("dbrx_api.workflow.orchestrator.share_flow.get_share_recipients")
+    @patch("dbrx_api.workflow.orchestrator.share_flow.get_share_objects")
+    @patch("dbrx_api.workflow.orchestrator.share_flow.get_shares")
+    def test_no_removal_means_empty_collector(
+        self,
+        mock_get_shares,
+        mock_get_objects,
+        mock_get_recips,
+        mock_update_desc,
+    ):
+        """When no removal keys are present and share is empty, removed_assets_per_share stays empty."""
+        from dbrx_api.workflow.orchestrator.share_flow import ensure_shares
+
+        existing_share = MagicMock()
+        existing_share.comment = "desc"
+        existing_share.name = "WD_share_API"
+        mock_get_shares.return_value = existing_share
+        mock_get_objects.return_value = {"tables": [], "views": [], "schemas": []}
+        mock_get_recips.return_value = []
+
+        shares_config = [
+            {
+                "name": "WD_share_API",
+                "description": "desc",
+                "delta_share": {
+                    "ext_catalog_name": "dltshr_prod",
+                    "ext_schema_name": "03_gold",
+                },
+            }
+        ]
+
+        removed_assets_per_share: list = []
+        asyncio.run(
+            ensure_shares(
+                workspace_url="https://ws.test",
+                shares_config=shares_config,
+                rollback_list=[],
+                db_entries=[],
+                removed_assets_per_share=removed_assets_per_share,
+            )
+        )
+
+        assert len(removed_assets_per_share) == 0
+
+
+# ---------------------------------------------------------------------------
+# Part 21: _delete_single_pipeline revokes target from share
+# ---------------------------------------------------------------------------
+
+
+class TestDeleteSinglePipelineRevokesFromShare:
+    """After pipeline deletion, _delete_single_pipeline must revoke the target asset from the share."""
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.revoke_data_object_from_share")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.delete_schedule_for_pipeline")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.delete_pipeline")
+    def test_revoke_called_with_target_table(self, mock_del_pipeline, mock_del_sched, mock_revoke):
+        """When target_table is provided, revoke_data_object_from_share is called after pipeline deletion."""
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _delete_single_pipeline
+
+        source_pid = uuid4()
+        pipeline_repo = AsyncMock()
+        pipeline_repo.list_by_databricks_pipeline_id.return_value = [
+            _make_pipeline_rec(pipeline_id=source_pid),
+        ]
+        pipeline_repo.soft_delete.return_value = None
+        mock_del_pipeline.return_value = True
+        mock_revoke.return_value = None
+
+        deleted: list = []
+        asyncio.run(
+            _delete_single_pipeline(
+                workspace_url="https://ws.test",
+                pipeline_id="dbrx-pipe-123",
+                pipeline_name="test_pipe",
+                source_table="cat.sch.src",
+                deleted=deleted,
+                pipeline_repo=pipeline_repo,
+                current_pipeline_db_id=source_pid,
+                current_share_name="WD_share_API",
+                target_table="dltshr_prod.03_gold.jc_citibike",
+            )
+        )
+
+        mock_revoke.assert_called_once_with(
+            dltshr_workspace_url="https://ws.test",
+            share_name="WD_share_API",
+            objects_to_revoke={"tables": ["dltshr_prod.03_gold.jc_citibike"], "views": [], "schemas": []},
+        )
+        assert deleted == ["test_pipe"]
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.revoke_data_object_from_share")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.delete_schedule_for_pipeline")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.delete_pipeline")
+    def test_revoke_not_called_without_target_table(self, mock_del_pipeline, mock_del_sched, mock_revoke):
+        """When target_table is None, revoke_data_object_from_share is NOT called."""
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _delete_single_pipeline
+
+        source_pid = uuid4()
+        pipeline_repo = AsyncMock()
+        pipeline_repo.list_by_databricks_pipeline_id.return_value = [
+            _make_pipeline_rec(pipeline_id=source_pid),
+        ]
+        pipeline_repo.soft_delete.return_value = None
+        mock_del_pipeline.return_value = True
+
+        deleted: list = []
+        asyncio.run(
+            _delete_single_pipeline(
+                workspace_url="https://ws.test",
+                pipeline_id="dbrx-pipe-123",
+                pipeline_name="test_pipe",
+                source_table="cat.sch.src",
+                deleted=deleted,
+                pipeline_repo=pipeline_repo,
+                current_pipeline_db_id=source_pid,
+                current_share_name="WD_share_API",
+            )
+        )
+
+        mock_revoke.assert_not_called()
+        assert deleted == ["test_pipe"]
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.revoke_data_object_from_share")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.delete_schedule_for_pipeline")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.delete_pipeline")
+    def test_revoke_not_found_does_not_fail(self, mock_del_pipeline, mock_del_sched, mock_revoke):
+        """When target is already absent from share, revoke returns 'not found' — should not fail."""
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _delete_single_pipeline
+
+        source_pid = uuid4()
+        pipeline_repo = AsyncMock()
+        pipeline_repo.list_by_databricks_pipeline_id.return_value = [
+            _make_pipeline_rec(pipeline_id=source_pid),
+        ]
+        pipeline_repo.soft_delete.return_value = None
+        mock_del_pipeline.return_value = True
+        mock_revoke.return_value = "Data object not found in share"
+
+        deleted: list = []
+        asyncio.run(
+            _delete_single_pipeline(
+                workspace_url="https://ws.test",
+                pipeline_id="dbrx-pipe-123",
+                pipeline_name="test_pipe",
+                source_table="cat.sch.src",
+                deleted=deleted,
+                pipeline_repo=pipeline_repo,
+                current_pipeline_db_id=source_pid,
+                current_share_name="WD_share_API",
+                target_table="dltshr_prod.03_gold.jc_citibike",
+            )
+        )
+
+        mock_revoke.assert_called_once()
+        assert deleted == ["test_pipe"]
+        pipeline_repo.soft_delete.assert_called_once()
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.revoke_data_object_from_share")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.delete_schedule_for_pipeline")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.delete_pipeline")
+    def test_revoke_exception_does_not_fail(self, mock_del_pipeline, mock_del_sched, mock_revoke):
+        """When revoke raises an exception, pipeline deletion still succeeds."""
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _delete_single_pipeline
+
+        source_pid = uuid4()
+        pipeline_repo = AsyncMock()
+        pipeline_repo.list_by_databricks_pipeline_id.return_value = [
+            _make_pipeline_rec(pipeline_id=source_pid),
+        ]
+        pipeline_repo.soft_delete.return_value = None
+        mock_del_pipeline.return_value = True
+        mock_revoke.side_effect = RuntimeError("network error")
+
+        deleted: list = []
+        asyncio.run(
+            _delete_single_pipeline(
+                workspace_url="https://ws.test",
+                pipeline_id="dbrx-pipe-123",
+                pipeline_name="test_pipe",
+                source_table="cat.sch.src",
+                deleted=deleted,
+                pipeline_repo=pipeline_repo,
+                current_pipeline_db_id=source_pid,
+                current_share_name="WD_share_API",
+                target_table="dltshr_prod.03_gold.jc_citibike",
+            )
+        )
+
+        mock_revoke.assert_called_once()
+        assert deleted == ["test_pipe"]
+        pipeline_repo.soft_delete.assert_called_once()
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Redesign: reuse DB lookup tests
+# (Superseded by TestReuseReadsFromDatabricks which tests the reuse path
+# via ensure_pipelines — the _reuse_from_db helper was never extracted.)
+# ═══════════════════════════════════════════════════════════════════════
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Redesign: cross-share protection revokes target on partial delete
+# ═══════════════════════════════════════════════════════════════════════
+
+
+class TestCrossShareProtectionRevokesTarget:
+    """When cross-share protection fires, target should still be revoked."""
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.revoke_data_object_from_share")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.delete_schedule_for_pipeline")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.delete_pipeline")
+    def test_cross_share_revokes_target_but_keeps_pipeline(self, mock_del_pipe, mock_del_sched, mock_revoke):
+        """Cross-share: revoke target from share, do NOT delete Databricks pipeline."""
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _delete_single_pipeline
+
+        current_pid = uuid4()
+        other_pid = uuid4()
+        pipeline_repo = AsyncMock()
+        pipeline_repo.list_by_databricks_pipeline_id.return_value = [
+            _make_pipeline_rec(pipeline_id=current_pid),
+            _make_pipeline_rec(pipeline_id=other_pid),
+        ]
+        pipeline_repo.soft_delete.return_value = None
+        mock_revoke.return_value = None
+
+        deleted: list = []
+        asyncio.run(
+            _delete_single_pipeline(
+                workspace_url="https://ws.test",
+                pipeline_id="dbrx-pipe-123",
+                pipeline_name="test_pipe",
+                source_table="cat.sch.src",
+                deleted=deleted,
+                pipeline_repo=pipeline_repo,
+                current_pipeline_db_id=current_pid,
+                current_share_name="WD_share_API",
+                target_table="dltshr_prod.03_gold.jc_citibike",
+            )
+        )
+
+        mock_revoke.assert_called_once()
+        revoke_call = mock_revoke.call_args
+        assert revoke_call.kwargs["share_name"] == "WD_share_API"
+        assert "dltshr_prod.03_gold.jc_citibike" in revoke_call.kwargs["objects_to_revoke"]["tables"]
+
+        mock_del_pipe.assert_not_called()
+        mock_del_sched.assert_not_called()
+
+        pipeline_repo.soft_delete.assert_called_once()
+        assert deleted == ["test_pipe"]
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Redesign: preflight pipeline coverage validation
+# ═══════════════════════════════════════════════════════════════════════
+
+
+class TestPreflightPipelineCoverage:
+    """Preflight validation ensures share assets have pipeline entries."""
+
+    def test_assets_without_pipeline_section_raises(self):
+        """share_assets with no pipelines section at all raises ValueError."""
+        from dbrx_api.workflow.orchestrator.provisioning import validate_sharepack_config
+
+        config = {
+            "metadata": {"strategy": "NEW", "workspace_url": "https://ws.test"},
+            "recipient": [],
+            "share": [
+                {
+                    "name": "Test_Share",
+                    "share_assets": ["cat.sch.table1"],
+                }
+            ],
+        }
+
+        with pytest.raises(ValueError, match="no pipeline configuration"):
+            validate_sharepack_config(config)
+
+    def test_assets_to_add_without_pipeline_section_raises(self):
+        """share_assets_to_add with no pipelines section at all raises ValueError."""
+        from dbrx_api.workflow.orchestrator.provisioning import validate_sharepack_config
+
+        config = {
+            "metadata": {"strategy": "UPDATE", "workspace_url": "https://ws.test"},
+            "recipient": [],
+            "share": [
+                {
+                    "name": "Test_Share",
+                    "share_assets_to_add": ["cat.sch.table2"],
+                }
+            ],
+        }
+
+        with pytest.raises(ValueError, match="no pipeline configuration"):
+            validate_sharepack_config(config)
+
+    def test_assets_covered_by_pipeline_passes(self):
+        """share_assets with matching pipeline entry passes validation."""
+        from dbrx_api.workflow.orchestrator.provisioning import validate_sharepack_config
+
+        config = {
+            "metadata": {"strategy": "NEW", "workspace_url": "https://ws.test"},
+            "recipient": [],
+            "share": [
+                {
+                    "name": "Test_Share",
+                    "share_assets": ["cat.sch.table1"],
+                    "delta_share": {"ext_catalog_name": "ext_cat", "ext_schema_name": "ext_sch"},
+                    "pipelines": [
+                        {
+                            "name_prefix": "pipe_1",
+                            "source_asset": "cat.sch.table1",
+                            "target_asset": "tgt1",
+                            "schedule": {"cron": "0 0 * * *", "timezone": "UTC"},
+                        }
+                    ],
+                }
+            ],
+        }
+
+        validate_sharepack_config(config)
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Redesign: propagation skip for reuse: true
+# ═══════════════════════════════════════════════════════════════════════
+
+
+class TestPropagationSkipsReuse:
+    """propagate_shared_pipeline_configs must NOT copy fields into reuse pipelines."""
+
+    def test_reuse_pipeline_not_overwritten(self):
+        """A reuse: true pipeline should keep its minimal config."""
+        from dbrx_api.workflow.orchestrator.provisioning import propagate_shared_pipeline_configs
+
+        config = {
+            "share": [
+                {
+                    "name": "Share_A",
+                    "pipelines": [
+                        {
+                            "name_prefix": "shared_pipe",
+                            "source_asset": "cat.sch.src",
+                            "target_asset": "tgt",
+                            "schedule": {"cron": "0 0 * * *", "timezone": "UTC"},
+                            "notification": ["a@b.com"],
+                        }
+                    ],
+                },
+                {
+                    "name": "Share_B",
+                    "pipelines": [
+                        {
+                            "name_prefix": "shared_pipe",
+                            "reuse": True,
+                            "source_asset": "cat.sch.src",
+                        }
+                    ],
+                },
+            ]
+        }
+
+        propagate_shared_pipeline_configs(config)
+
+        reuse_pipe = config["share"][1]["pipelines"][0]
+        assert reuse_pipe.get("reuse") is True
+        assert "schedule" not in reuse_pipe
+        assert "notification" not in reuse_pipe
+        assert "target_asset" not in reuse_pipe
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Redesign: reuse guard ignores Pydantic defaults
+# ═══════════════════════════════════════════════════════════════════════
+
+
+class TestReuseGuardDefaults:
+    """Reuse guard should not flag fields that are Pydantic defaults."""
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
+    def test_pydantic_defaults_not_flagged(self, mock_get_pipe, mock_sched):
+        """serverless=True, continuous=False, tags={} etc. should NOT trigger guard."""
+        from dbrx_api.workflow.orchestrator.pipeline_flow import ensure_pipelines
+
+        spec_mock = MagicMock()
+        spec_mock.configuration = {"pipelines.source_table": "cat.sch.src"}
+        spec_mock.catalog = "ext_cat"
+        spec_mock.target = "ext_sch"
+        spec_mock.serverless = True
+        spec_mock.continuous = False
+        spec_mock.clusters = []
+        spec_mock.notifications = []
+
+        existing_mock = MagicMock()
+        existing_mock.pipeline_id = "dbrx-pipe-1"
+        existing_mock.spec = spec_mock
+        mock_get_pipe.return_value = existing_mock
+
+        pipeline_repo = AsyncMock()
+        other_share_rec = _make_pipeline_rec(
+            share_name="Other_Share",
+            databricks_pipeline_id="dbrx-pipe-1",
+        )
+        pipeline_repo.list_by_databricks_pipeline_id.return_value = [other_share_rec]
+        pipeline_repo.list_by_share_name.return_value = []
+
+        shares_config = [
+            {
+                "name": "New_Share",
+                "pipelines": [
+                    {
+                        "name_prefix": "shared_pipe",
+                        "reuse": True,
+                        "source_asset": "cat.sch.src",
+                        "serverless": True,
+                        "continuous": False,
+                        "tags": {},
+                        "notification": [],
+                        "notification_type": ["failure", "success"],
+                        "cluster_config": None,
+                        "full_refresh": False,
+                    }
+                ],
+            }
+        ]
+
+        db_entries: list = []
+        rollback_list: list = []
+        created_resources = {"pipelines": [], "schedules": []}
+
+        asyncio.run(
+            ensure_pipelines(
+                workspace_url="https://ws.test",
+                shares_config=shares_config,
+                db_entries=db_entries,
+                rollback_list=rollback_list,
+                pipeline_repo=pipeline_repo,
+                created_resources=created_resources,
+            )
+        )
+
+        assert len(db_entries) == 1
+        assert db_entries[0]["action"] == "created"
+        assert db_entries[0]["share_name"] == "New_Share"
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
+    def test_real_overrides_are_flagged(self, mock_get_pipe):
+        """Non-default values on reuse pipeline SHOULD trigger guard."""
+        from dbrx_api.workflow.orchestrator.pipeline_flow import ensure_pipelines
+
+        existing_mock = MagicMock()
+        existing_mock.pipeline_id = "dbrx-pipe-1"
+        existing_mock.spec = MagicMock()
+        mock_get_pipe.return_value = existing_mock
+
+        pipeline_repo = AsyncMock()
+        pipeline_repo.list_by_databricks_pipeline_id.return_value = [
+            _make_pipeline_rec(databricks_pipeline_id="dbrx-pipe-1")
+        ]
+        pipeline_repo.list_by_share_name.return_value = []
+
+        shares_config = [
+            {
+                "name": "New_Share",
+                "pipelines": [
+                    {
+                        "name_prefix": "shared_pipe",
+                        "reuse": True,
+                        "schedule": {"cron": "0 5 * * *", "timezone": "UTC"},
+                    }
+                ],
+            }
+        ]
+
+        with pytest.raises(ValueError, match="must not include modifying fields"):
+            asyncio.run(
+                ensure_pipelines(
+                    workspace_url="https://ws.test",
+                    shares_config=shares_config,
+                    db_entries=[],
+                    rollback_list=[],
+                    pipeline_repo=pipeline_repo,
+                )
+            )
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Redesign: two-pass ordering (non-reuse first, reuse second)
+# ═══════════════════════════════════════════════════════════════════════
+
+
+class TestTwoPassOrdering:
+    """ensure_pipelines processes non-reuse pipelines before reuse ones."""
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow._update_pipeline_and_schedule")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
+    def test_non_reuse_processed_before_reuse(self, mock_get_pipe, mock_update, mock_sched):
+        """Even when reuse appears first in YAML, non-reuse is processed first."""
+        from dbrx_api.workflow.orchestrator.pipeline_flow import ensure_pipelines
+
+        spec_mock = MagicMock()
+        spec_mock.configuration = {"pipelines.source_table": "cat.sch.src", "pipelines.scd_type": "2"}
+        spec_mock.catalog = "ext_cat"
+        spec_mock.target = "ext_sch"
+        spec_mock.serverless = True
+        spec_mock.continuous = False
+        spec_mock.clusters = []
+        spec_mock.notifications = []
+
+        existing_mock = MagicMock()
+        existing_mock.pipeline_id = "dbrx-pipe-1"
+        existing_mock.spec = spec_mock
+        mock_get_pipe.return_value = existing_mock
+
+        mock_update.return_value = {"action": "updated", "pipeline_name": "shared_pipe"}
+
+        pipeline_repo = AsyncMock()
+        pipeline_repo.list_by_databricks_pipeline_id.return_value = [
+            _make_pipeline_rec(share_name="Owner_Share", databricks_pipeline_id="dbrx-pipe-1")
+        ]
+        pipeline_repo.list_by_share_name.side_effect = lambda sn: (
+            [_make_pipeline_rec(databricks_pipeline_id="dbrx-pipe-1")] if sn == "Owner_Share" else []
+        )
+
+        call_order: list = []
+
+        mock_update.side_effect
+
+        def track_update(**kwargs):
+            call_order.append(("update", kwargs.get("pipeline_name")))
+            return {"action": "updated", "pipeline_name": kwargs.get("pipeline_name")}
+
+        mock_update.side_effect = track_update
+
+        shares_config = [
+            {
+                "name": "Reuse_Share",
+                "pipelines": [
+                    {"name_prefix": "shared_pipe", "reuse": True, "source_asset": "cat.sch.src"},
+                ],
+            },
+            {
+                "name": "Owner_Share",
+                "pipelines": [
+                    {
+                        "name_prefix": "shared_pipe",
+                        "source_asset": "cat.sch.src",
+                        "target_asset": "tgt",
+                        "tags": {"env": "prod"},
+                    },
+                ],
+            },
+        ]
+
+        db_entries: list = []
+        asyncio.run(
+            ensure_pipelines(
+                workspace_url="https://ws.test",
+                shares_config=shares_config,
+                db_entries=db_entries,
+                rollback_list=[],
+                pipeline_repo=pipeline_repo,
+            )
+        )
+
+        assert len(db_entries) == 2
+        update_entry = next((e for e in db_entries if e.get("action") == "updated"), None)
+        reuse_entry = next((e for e in db_entries if e.get("action") == "created"), None)
+        assert update_entry is not None, "Non-reuse pipeline should have been updated"
+        assert reuse_entry is not None, "Reuse pipeline should have been created"
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Redesign: reuse reads scd_type/key_columns from Databricks spec
+# ═══════════════════════════════════════════════════════════════════════
+
+
+class TestReuseReadsFromDatabricks:
+    """Reuse path reads scd_type, key_columns, target_asset from Databricks spec."""
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
+    def test_scd_type_and_keys_from_spec(self, mock_get_pipe, mock_sched):
+        """DB entry should reflect spec configuration, not YAML/Pydantic defaults."""
+        from dbrx_api.workflow.orchestrator.pipeline_flow import ensure_pipelines
+
+        spec_mock = MagicMock()
+        spec_mock.configuration = {
+            "pipelines.source_table": "cat.sch.src",
+            "pipelines.target_table": "data_target",
+            "pipelines.scd_type": "1",
+            "pipelines.keys": "pk_col",
+        }
+        spec_mock.catalog = "ext_cat"
+        spec_mock.target = "ext_sch"
+        spec_mock.serverless = True
+        spec_mock.continuous = False
+        spec_mock.clusters = []
+        spec_mock.notifications = []
+
+        existing_mock = MagicMock()
+        existing_mock.pipeline_id = "dbrx-pipe-1"
+        existing_mock.spec = spec_mock
+        mock_get_pipe.return_value = existing_mock
+
+        pipeline_repo = AsyncMock()
+        pipeline_repo.list_by_databricks_pipeline_id.return_value = []
+        pipeline_repo.list_by_share_name.return_value = []
+
+        shares_config = [
+            {
+                "name": "Reuse_Share",
+                "pipelines": [{"name_prefix": "shared_pipe", "reuse": True}],
+            }
+        ]
+
+        db_entries: list = []
+        asyncio.run(
+            ensure_pipelines(
+                workspace_url="https://ws.test",
+                shares_config=shares_config,
+                db_entries=db_entries,
+                rollback_list=[],
+                pipeline_repo=pipeline_repo,
+            )
+        )
+
+        assert len(db_entries) == 1
+        entry = db_entries[0]
+        assert entry["scd_type"] == "1"
+        assert entry["key_columns"] == "pk_col"
+        assert entry["ext_catalog_name"] == "ext_cat"
+        assert entry["ext_schema_name"] == "ext_sch"
+        assert entry["target_table"] == "ext_cat.ext_sch.data_target"
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
+    def test_yaml_target_overrides_spec(self, mock_get_pipe, mock_sched):
+        """If user provides target_asset in YAML, it overrides spec value."""
+        from dbrx_api.workflow.orchestrator.pipeline_flow import ensure_pipelines
+
+        spec_mock = MagicMock()
+        spec_mock.configuration = {
+            "pipelines.source_table": "cat.sch.src",
+            "pipelines.target_table": "default_target",
+            "pipelines.scd_type": "2",
+            "pipelines.keys": "id",
+        }
+        spec_mock.catalog = "ext_cat"
+        spec_mock.target = "ext_sch"
+        spec_mock.serverless = True
+        spec_mock.continuous = False
+        spec_mock.clusters = []
+        spec_mock.notifications = []
+
+        existing_mock = MagicMock()
+        existing_mock.pipeline_id = "dbrx-pipe-1"
+        existing_mock.spec = spec_mock
+        mock_get_pipe.return_value = existing_mock
+
+        pipeline_repo = AsyncMock()
+        pipeline_repo.list_by_databricks_pipeline_id.return_value = []
+        pipeline_repo.list_by_share_name.return_value = []
+
+        shares_config = [
+            {
+                "name": "Reuse_Share",
+                "pipelines": [
+                    {
+                        "name_prefix": "shared_pipe",
+                        "reuse": True,
+                        "target_asset": "my_custom_target",
+                    }
+                ],
+            }
+        ]
+
+        db_entries: list = []
+        asyncio.run(
+            ensure_pipelines(
+                workspace_url="https://ws.test",
+                shares_config=shares_config,
+                db_entries=db_entries,
+                rollback_list=[],
+                pipeline_repo=pipeline_repo,
+            )
+        )
+
+        assert db_entries[0]["target_table"] == "ext_cat.ext_sch.my_custom_target"
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Redesign: relaxed delta_share preflight
+# ═══════════════════════════════════════════════════════════════════════
+
+
+class TestRelaxedDeltaSharePreflight:
+    """delta_share section not required when all pipelines are reuse: true."""
+
+    def test_all_reuse_no_delta_share_passes(self):
+        """Share with only reuse pipelines should not require delta_share."""
+        from dbrx_api.workflow.orchestrator.provisioning import validate_sharepack_config
+
+        config = {
+            "metadata": {"strategy": "UPDATE", "workspace_url": "https://ws.test"},
+            "recipient": [],
+            "share": [
+                {
+                    "name": "Reuse_Share",
+                    "pipelines": [
+                        {"name_prefix": "pipe_1", "reuse": True, "source_asset": "cat.sch.src"},
+                    ],
+                }
+            ],
+        }
+
+        validate_sharepack_config(config)
+
+    def test_mixed_reuse_and_normal_needs_delta_share(self):
+        """Non-reuse pipeline without own ext values needs global delta_share."""
+        from dbrx_api.workflow.orchestrator.provisioning import validate_sharepack_config
+
+        config = {
+            "metadata": {"strategy": "NEW", "workspace_url": "https://ws.test"},
+            "recipient": [],
+            "share": [
+                {
+                    "name": "Mixed_Share",
+                    "pipelines": [
+                        {"name_prefix": "pipe_reuse", "reuse": True},
+                        {
+                            "name_prefix": "pipe_new",
+                            "source_asset": "cat.sch.src2",
+                            "target_asset": "tgt2",
+                            "schedule": {"cron": "0 0 * * *", "timezone": "UTC"},
+                        },
+                    ],
+                }
+            ],
+        }
+
+        with pytest.raises(ValueError, match="ext_catalog_name is required"):
+            validate_sharepack_config(config)
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Redesign: preflight Check 4 target_table fallback + ambiguity
+# ═══════════════════════════════════════════════════════════════════════
+
+
+class TestPreflightTargetAssetLookup:
+    """Preflight check 4 also matches share_assets by target_table in DB."""
+
+    def test_asset_matched_by_target_in_db(self):
+        """Asset not in YAML pipelines matched as target_table in DB."""
+        from dbrx_api.workflow.orchestrator.provisioning import validate_pipeline_source_uniqueness
+
+        pipeline_repo = AsyncMock()
+        pipeline_repo.list_by_source_table.return_value = []
+        pipeline_repo.list_by_target_table.return_value = [
+            _make_pipeline_rec(
+                pipeline_name="pipe_A",
+                source_table="cat.sch.real_src",
+                target_table="ext.sch.my_target",
+            )
+        ]
+
+        config = {
+            "share": [
+                {
+                    "name": "Test_Share",
+                    "share_assets": ["ext.sch.my_target"],
+                    "pipelines": [],
+                }
+            ]
+        }
+
+        with pytest.raises(ValueError, match="appears to be a TARGET name"):
+            asyncio.run(validate_pipeline_source_uniqueness(config, pipeline_repo))
+
+    def test_ambiguous_source_multiple_pipelines_warns(self):
+        """Asset matching multiple pipelines by source raises ambiguity warning."""
+        from dbrx_api.workflow.orchestrator.provisioning import validate_pipeline_source_uniqueness
+
+        pipeline_repo = AsyncMock()
+        pipeline_repo.list_by_source_table.return_value = [
+            _make_pipeline_rec(pipeline_name="pipe_A", source_table="cat.sch.src"),
+            _make_pipeline_rec(pipeline_name="pipe_B", source_table="cat.sch.src"),
+        ]
+
+        config = {
+            "share": [
+                {
+                    "name": "Test_Share",
+                    "share_assets": ["cat.sch.src"],
+                    "pipelines": [],
+                }
+            ]
+        }
+
+        with pytest.raises(ValueError, match="AMBIGUITY WARNING"):
+            asyncio.run(validate_pipeline_source_uniqueness(config, pipeline_repo))
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Redesign: delete_pipelines target_table fallback
+# ═══════════════════════════════════════════════════════════════════════
+
+
+class TestDeletePipelinesTargetFallback:
+    """delete_pipelines_for_removed_assets matches by target_table when source fails."""
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.delete_schedule_for_pipeline")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.delete_pipeline")
+    def test_target_name_fallback_deletes_pipeline(self, mock_del_pipe, mock_del_sched):
+        """If asset matches target_table (not source), pipeline is still deleted."""
+        from dbrx_api.workflow.orchestrator.pipeline_flow import delete_pipelines_for_removed_assets
+
+        rec = _make_pipeline_rec(
+            source_table="cat.sch.src",
+            target_table="ext.sch.my_target",
+            databricks_pipeline_id="dbrx-pipe-99",
+        )
+
+        pipeline_repo = AsyncMock()
+        pipeline_repo.list_by_share_name.return_value = [rec]
+        # Only the current record — no cross-share references
+        pipeline_repo.list_by_databricks_pipeline_id.return_value = [rec]
+        pipeline_repo.soft_delete.return_value = None
+
+        mock_del_pipe.return_value = None
+        mock_del_sched.return_value = None
+
+        result = asyncio.run(
+            delete_pipelines_for_removed_assets(
+                workspace_url="https://ws.test",
+                share_name="Test_Share",
+                removed_assets=["ext.sch.my_target"],
+                pipeline_repo=pipeline_repo,
+            )
+        )
+
+        assert len(result) == 1
+        assert result[0] == "shared_pipe"
+
+
+# ---------------------------------------------------------------------------
+# Part 22: Share asset DB consistency fixes
+# ---------------------------------------------------------------------------
+
+
+class TestDeletePipelinesPassesTargetTable:
+    """delete_pipelines_for_removed_assets must pass target_table to _delete_single_pipeline
+    in all three phases so _revoke_target can detach the asset from the Databricks share."""
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.revoke_data_object_from_share")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.delete_schedule_for_pipeline")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.delete_pipeline")
+    def test_phase0_target_assets_passes_target_table(self, mock_del_pipe, mock_del_sched, mock_revoke):
+        """Phase 0 (target_assets channel) passes target_table so revoke fires."""
+        from dbrx_api.workflow.orchestrator.pipeline_flow import delete_pipelines_for_removed_assets
+
+        pid = uuid4()
+        rec = _make_pipeline_rec(
+            pipeline_id=pid,
+            target_table="ext.sch.target_1",
+            databricks_pipeline_id="dbrx-001",
+        )
+        pipeline_repo = AsyncMock()
+        pipeline_repo.list_by_share_name.return_value = [rec]
+        pipeline_repo.list_by_databricks_pipeline_id.return_value = [rec]
+        pipeline_repo.list_by_target_table.return_value = [rec]
+        pipeline_repo.soft_delete.return_value = None
+        mock_del_pipe.return_value = True
+
+        asyncio.run(
+            delete_pipelines_for_removed_assets(
+                workspace_url="https://ws.test",
+                share_name="TestShare",
+                removed_assets=[],
+                pipeline_repo=pipeline_repo,
+                target_assets=["ext.sch.target_1"],
+            )
+        )
+
+        mock_revoke.assert_called_once()
+        call_kwargs = mock_revoke.call_args
+        assert "ext.sch.target_1" in call_kwargs[1]["objects_to_revoke"]["tables"]
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.revoke_data_object_from_share")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.delete_schedule_for_pipeline")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.delete_pipeline")
+    def test_phase1_source_match_passes_target_table(self, mock_del_pipe, mock_del_sched, mock_revoke):
+        """Phase 1 (source match) resolves target_table from DB record and passes it."""
+        from dbrx_api.workflow.orchestrator.pipeline_flow import delete_pipelines_for_removed_assets
+
+        pid = uuid4()
+        rec = _make_pipeline_rec(
+            pipeline_id=pid,
+            source_table="src_cat.src_sch.orders",
+            target_table="ext.gold.orders",
+            databricks_pipeline_id="dbrx-002",
+        )
+        pipeline_repo = AsyncMock()
+        pipeline_repo.list_by_share_name.return_value = [rec]
+        pipeline_repo.list_by_databricks_pipeline_id.return_value = [rec]
+        pipeline_repo.list_by_target_table.return_value = [rec]
+        pipeline_repo.soft_delete.return_value = None
+        mock_del_pipe.return_value = True
+
+        asyncio.run(
+            delete_pipelines_for_removed_assets(
+                workspace_url="https://ws.test",
+                share_name="TestShare",
+                removed_assets=["src_cat.src_sch.orders"],
+                pipeline_repo=pipeline_repo,
+            )
+        )
+
+        mock_revoke.assert_called_once()
+        call_kwargs = mock_revoke.call_args
+        assert "ext.gold.orders" in call_kwargs[1]["objects_to_revoke"]["tables"]
+
+
+class TestCrossShareTargetProtectionOnRevoke:
+    """When another share's pipeline references the same target, revocation from Databricks
+    share should be skipped to avoid breaking the other share."""
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.revoke_data_object_from_share")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.delete_schedule_for_pipeline")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.delete_pipeline")
+    def test_revoke_skipped_when_other_share_has_same_target(self, mock_del_pipe, mock_del_sched, mock_revoke):
+        """Target is NOT revoked from Databricks when another share also has a pipeline referencing it."""
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _delete_single_pipeline
+
+        current_pid = uuid4()
+        other_pid = uuid4()
+        pipeline_repo = AsyncMock()
+        pipeline_repo.list_by_databricks_pipeline_id.return_value = [
+            _make_pipeline_rec(pipeline_id=current_pid, databricks_pipeline_id="dbrx-001"),
+        ]
+        pipeline_repo.list_by_target_table.return_value = [
+            _make_pipeline_rec(pipeline_id=current_pid, target_table="ext.sch.tgt"),
+            _make_pipeline_rec(pipeline_id=other_pid, target_table="ext.sch.tgt"),
+        ]
+        pipeline_repo.soft_delete.return_value = None
+        mock_del_pipe.return_value = True
+
+        deleted: list = []
+        asyncio.run(
+            _delete_single_pipeline(
+                workspace_url="https://ws.test",
+                pipeline_id="dbrx-001",
+                pipeline_name="pipe1",
+                source_table="cat.sch.src",
+                deleted=deleted,
+                pipeline_repo=pipeline_repo,
+                current_pipeline_db_id=current_pid,
+                current_share_name="Share_A",
+                target_table="ext.sch.tgt",
+            )
+        )
+
+        mock_revoke.assert_not_called()
+        assert "pipe1" in deleted
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.revoke_data_object_from_share")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.delete_schedule_for_pipeline")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.delete_pipeline")
+    def test_revoke_proceeds_when_no_other_share_has_target(self, mock_del_pipe, mock_del_sched, mock_revoke):
+        """Target IS revoked when only the current pipeline references it."""
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _delete_single_pipeline
+
+        current_pid = uuid4()
+        pipeline_repo = AsyncMock()
+        pipeline_repo.list_by_databricks_pipeline_id.return_value = [
+            _make_pipeline_rec(pipeline_id=current_pid, databricks_pipeline_id="dbrx-001"),
+        ]
+        pipeline_repo.list_by_target_table.return_value = [
+            _make_pipeline_rec(pipeline_id=current_pid, target_table="ext.sch.tgt"),
+        ]
+        pipeline_repo.soft_delete.return_value = None
+        mock_del_pipe.return_value = True
+
+        deleted: list = []
+        asyncio.run(
+            _delete_single_pipeline(
+                workspace_url="https://ws.test",
+                pipeline_id="dbrx-001",
+                pipeline_name="pipe1",
+                source_table="cat.sch.src",
+                deleted=deleted,
+                pipeline_repo=pipeline_repo,
+                current_pipeline_db_id=current_pid,
+                current_share_name="Share_A",
+                target_table="ext.sch.tgt",
+            )
+        )
+
+        mock_revoke.assert_called_once()
+        assert "pipe1" in deleted
+
+
+class TestExtractClusterConfigFromSpec:
+    """Tests for _extract_cluster_config_from_spec helper."""
+
+    def test_cluster_config_from_cluster_spec(self):
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _extract_cluster_config_from_spec
+
+        cluster = MagicMock()
+        cluster.num_workers = 4
+        cluster.node_type_id = "Standard_DS3_v2"
+        cluster.driver_node_type_id = None
+        cluster.spark_conf = None
+        cluster.aws_attributes = None
+        cluster.autoscale = None
+        cluster.custom_tags = {"env": "prod"}
+        spec = MagicMock()
+        spec.clusters = [cluster]
+        result = _extract_cluster_config_from_spec(spec)
+        assert result is not None
+        assert result["num_workers"] == 4
+        assert result["node_type_id"] == "Standard_DS3_v2"
+        assert result["custom_tags"] == {"env": "prod"}
+
+    def test_returns_none_for_serverless(self):
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _extract_cluster_config_from_spec
+
+        spec = MagicMock()
+        spec.clusters = []
+        assert _extract_cluster_config_from_spec(spec) is None
+
+    def test_returns_none_for_none_spec(self):
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _extract_cluster_config_from_spec
+
+        assert _extract_cluster_config_from_spec(None) is None
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
+    def test_reuse_path_reads_cluster_config(self, mock_get_pipe, mock_list_sched):
+        """Reuse path in ensure_pipelines reads cluster_config from Databricks spec."""
+        from dbrx_api.workflow.orchestrator.pipeline_flow import ensure_pipelines
+
+        cluster = MagicMock()
+        cluster.num_workers = 2
+        cluster.node_type_id = "Standard_DS3_v2"
+        cluster.driver_node_type_id = None
+        cluster.spark_conf = None
+        cluster.aws_attributes = None
+        cluster.autoscale = None
+        cluster.custom_tags = None
+        spec = MagicMock()
+        spec.configuration = {"pipelines.source_table": "src", "pipelines.target_table": "tgt"}
+        spec.catalog = "ext_cat"
+        spec.target = "ext_sch"
+        spec.serverless = False
+        spec.continuous = False
+        spec.clusters = [cluster]
+        spec.tags = None
+        spec.notifications = []
+        pipe = MagicMock()
+        pipe.pipeline_id = "dbrx-123"
+        pipe.name = "reuse_pipe"
+        pipe.spec = spec
+        mock_get_pipe.return_value = pipe
+        mock_list_sched.return_value = []
+
+        other_pid = uuid4()
+        pipeline_repo = AsyncMock()
+        pipeline_repo.list_by_databricks_pipeline_id.return_value = [
+            _make_pipeline_rec(pipeline_id=other_pid, databricks_pipeline_id="dbrx-123"),
+        ]
+        pipeline_repo.list_by_share_name.return_value = []
+
+        shares_config = [
+            {
+                "name": "share_B",
+                "pipelines": [{"name_prefix": "reuse_pipe", "reuse": True}],
+                "delta_share": {},
+            }
+        ]
+        db_entries: list = []
+        rollback: list = []
+        asyncio.run(
+            ensure_pipelines(
+                workspace_url="https://ws.test",
+                shares_config=shares_config,
+                rollback_list=rollback,
+                db_entries=db_entries,
+                created_resources={"pipelines": [], "schedules": []},
+                pipeline_repo=pipeline_repo,
+            )
+        )
+
+        assert len(db_entries) == 1
+        cc = db_entries[0]["cluster_config"]
+        assert cc is not None
+        assert cc["num_workers"] == 2
+
+
+class TestCrossShareSyncClusterConfigSafety:
+    """Cross-share sync must not overwrite sibling's cluster_config with None."""
+
+    def test_sync_preserves_sibling_cluster_config_when_source_has_none(self):
+        from dbrx_api.workflow.orchestrator.db_persist import _sync_cross_share_pipeline_entries
+
+        source_pid = uuid4()
+        sibling_pid = uuid4()
+        pipeline_repo = AsyncMock()
+        sibling_rec = _make_pipeline_rec(
+            pipeline_id=sibling_pid,
+            cluster_config='{"num_workers": 4}',
+            databricks_pipeline_id="dbrx-001",
+        )
+        pipeline_repo.list_by_databricks_pipeline_id.return_value = [
+            _make_pipeline_rec(pipeline_id=source_pid, databricks_pipeline_id="dbrx-001"),
+            sibling_rec,
+        ]
+        pipeline_repo.upsert_from_config.return_value = sibling_pid
+
+        entry = {
+            "pipeline_name": "test_pipe",
+            "target_table": "cat.sch.tgt",
+            "key_columns": "id",
+            "schedule_type": "CRON",
+            "cron_expression": "0 0 * * *",
+            "timezone": "UTC",
+            "serverless": True,
+            "cluster_config": None,
+            "tags": {"env": "prod"},
+            "notification_emails": [],
+            "databricks_job_id": "job-1",
+        }
+        asyncio.run(
+            _sync_cross_share_pipeline_entries(
+                pipeline_repo=pipeline_repo,
+                databricks_pipeline_id="dbrx-001",
+                source_pipeline_id=source_pid,
+                entry=entry,
+            )
+        )
+
+        call_kwargs = pipeline_repo.upsert_from_config.call_args[1]
+        assert call_kwargs["cluster_config"] == {"num_workers": 4}
+
+    def test_sync_uses_source_cluster_config_when_present(self):
+        from dbrx_api.workflow.orchestrator.db_persist import _sync_cross_share_pipeline_entries
+
+        source_pid = uuid4()
+        sibling_pid = uuid4()
+        pipeline_repo = AsyncMock()
+        sibling_rec = _make_pipeline_rec(
+            pipeline_id=sibling_pid,
+            cluster_config='{"num_workers": 2}',
+            databricks_pipeline_id="dbrx-001",
+        )
+        pipeline_repo.list_by_databricks_pipeline_id.return_value = [
+            _make_pipeline_rec(pipeline_id=source_pid, databricks_pipeline_id="dbrx-001"),
+            sibling_rec,
+        ]
+        pipeline_repo.upsert_from_config.return_value = sibling_pid
+
+        entry = {
+            "pipeline_name": "test_pipe",
+            "target_table": "cat.sch.tgt",
+            "key_columns": "id",
+            "schedule_type": "CRON",
+            "cron_expression": "0 0 * * *",
+            "timezone": "UTC",
+            "serverless": False,
+            "cluster_config": {"num_workers": 8, "node_type_id": "Standard_DS4_v2"},
+            "tags": {"env": "prod"},
+            "notification_emails": [],
+            "databricks_job_id": "job-1",
+        }
+        asyncio.run(
+            _sync_cross_share_pipeline_entries(
+                pipeline_repo=pipeline_repo,
+                databricks_pipeline_id="dbrx-001",
+                source_pipeline_id=source_pid,
+                entry=entry,
+            )
+        )
+
+        call_kwargs = pipeline_repo.upsert_from_config.call_args[1]
+        assert call_kwargs["cluster_config"]["num_workers"] == 8
+
+
+class TestShareDbEntryMatchingWritesOnAssetChange:
+    """When share action is 'matching' but share_assets changed (e.g. targets added
+    by refresh_and_attach), persist_shares_to_db must still write to DB."""
+
+    def test_matching_share_upserted_when_assets_differ(self):
+        from dbrx_api.workflow.orchestrator.db_persist import persist_shares_to_db
+
+        share_id = uuid4()
+        share_repo = AsyncMock()
+        share_repo.get_current.return_value = {
+            "share_id": share_id,
+            "record_id": uuid4(),
+            "share_name": "TestShare",
+            "databricks_share_id": "TestShare",
+            "share_assets": '["ext.sch.old_asset"]',
+        }
+        share_repo.list_by_share_name.return_value = [{"share_id": share_id}]
+        new_record_id = uuid4()
+        share_repo.upsert_from_config.return_value = new_record_id
+
+        entry = {
+            "action": "matching",
+            "share_name": "TestShare",
+            "share_id": share_id,
+            "databricks_share_id": "TestShare",
+            "description": "",
+            "storage_root": "",
+            "share_assets": ["ext.sch.old_asset", "ext.sch.new_target"],
+            "recipients_attached": [],
+            "ext_catalog_name": "ext",
+            "ext_schema_name": "sch",
+            "prefix_assetname": "",
+            "share_tags": [],
+        }
+        result = asyncio.run(
+            persist_shares_to_db(
+                db_entries=[entry],
+                share_pack_id=uuid4(),
+                share_repo=share_repo,
+            )
+        )
+
+        share_repo.upsert_from_config.assert_called_once()
+        call_kwargs = share_repo.upsert_from_config.call_args[1]
+        assets = call_kwargs["share_assets"]
+        assert "ext.sch.new_target" in assets
+
+    def test_matching_share_skipped_when_assets_same(self):
+        from dbrx_api.workflow.orchestrator.db_persist import persist_shares_to_db
+
+        share_id = uuid4()
+        share_repo = AsyncMock()
+        share_repo.get_current.return_value = {
+            "share_id": share_id,
+            "record_id": uuid4(),
+            "share_name": "TestShare",
+            "databricks_share_id": "TestShare",
+            "share_assets": '["ext.sch.asset_1"]',
+        }
+        share_repo.list_by_share_name.return_value = [{"share_id": share_id}]
+
+        entry = {
+            "action": "matching",
+            "share_name": "TestShare",
+            "share_id": share_id,
+            "databricks_share_id": "TestShare",
+            "description": "",
+            "storage_root": "",
+            "share_assets": ["ext.sch.asset_1"],
+            "recipients_attached": [],
+            "ext_catalog_name": "ext",
+            "ext_schema_name": "sch",
+            "prefix_assetname": "",
+            "share_tags": [],
+        }
+        result = asyncio.run(
+            persist_shares_to_db(
+                db_entries=[entry],
+                share_pack_id=uuid4(),
+                share_repo=share_repo,
+            )
+        )
+
+        share_repo.upsert_from_config.assert_not_called()
+        assert entry["action"] == "unchanged"
+
+
+class TestShareFlowMatchingUsesCurrentAssets:
+    """The 'matching' share path must populate share_assets from current Databricks state,
+    not from YAML desired state (which may be empty when share_assets is omitted)."""
+
+    @patch("dbrx_api.workflow.orchestrator.share_flow.get_share_recipients")
+    @patch("dbrx_api.workflow.orchestrator.share_flow.get_share_objects")
+    @patch("dbrx_api.workflow.orchestrator.share_flow.get_shares")
+    def test_matching_share_has_current_databricks_assets(self, mock_get_shares, mock_get_objs, mock_get_recips):
+        from dbrx_api.workflow.orchestrator.share_flow import ensure_shares
+
+        existing = MagicMock()
+        existing.name = "TestShare"
+        existing.comment = ""
+        mock_get_shares.return_value = existing
+        mock_get_objs.return_value = {
+            "tables": ["ext.sch.table_a", "ext.sch.table_b"],
+            "views": [],
+            "schemas": [],
+        }
+        mock_get_recips.return_value = ["recipient_1"]
+
+        shares_config = [{"name": "TestShare", "description": ""}]
+        db_entries: list = []
+        rollback: list = []
+        asyncio.run(
+            ensure_shares(
+                workspace_url="https://ws.test",
+                shares_config=shares_config,
+                rollback_list=rollback,
+                db_entries=db_entries,
+            )
+        )
+
+        assert len(db_entries) == 1
+        assert "ext.sch.table_a" in db_entries[0]["share_assets"]
+        assert "ext.sch.table_b" in db_entries[0]["share_assets"]
+        assert db_entries[0]["action"] == "matching"
+
+
+class TestCrossShareSyncOnUnchanged:
+    """Cross-share sync must fire even when the parent entry is 'unchanged' in SCD2 terms,
+    because sibling records from a previous run may have stale field values."""
+
+    def _make_repos_and_entry(self, parent_pid=None, sibling_pid=None, entry_tags=None):
+        parent_pid = parent_pid or uuid4()
+        sibling_pid = sibling_pid or uuid4()
+        share_id = uuid4()
+
+        pipeline_repo = AsyncMock()
+        pipeline_repo.get_current = AsyncMock(return_value={"record_id": "rec-1", "pipeline_id": parent_pid})
+        pipeline_repo.list_by_pipeline_name = AsyncMock(return_value=[])
+        pipeline_repo.upsert_from_config = AsyncMock(return_value=parent_pid)
+        pipeline_repo.exists = AsyncMock(return_value=True)
+
+        sibling_rec = {
+            "pipeline_id": sibling_pid,
+            "share_id": uuid4(),
+            "share_pack_id": uuid4(),
+            "pipeline_name": "pipe_1",
+            "source_table": "src",
+            "target_table": "ext.sch.tgt",
+            "scd_type": "2",
+            "tags": '{"old": "val"}',
+            "cluster_config": None,
+        }
+        pipeline_repo.list_by_databricks_pipeline_id = AsyncMock(return_value=[sibling_rec])
+
+        share_repo = AsyncMock()
+        share_repo.list_by_share_pack = AsyncMock(return_value=[])
+        share_repo.list_by_share_name = AsyncMock(return_value=[{"share_id": share_id, "share_name": "ShareA"}])
+
+        entry = {
+            "action": "updated",
+            "pipeline_id": parent_pid,
+            "share_name": "ShareA",
+            "pipeline_name": "pipe_1",
+            "databricks_pipeline_id": "dbrx-123",
+            "databricks_job_id": "job-1",
+            "source_table": "src",
+            "target_table": "ext.sch.tgt",
+            "scd_type": "2",
+            "key_columns": "",
+            "schedule_type": "CRON",
+            "cron_expression": "0 0 * * *",
+            "timezone": "UTC",
+            "serverless": True,
+            "continuous": False,
+            "deferred_continuous": False,
+            "cluster_config": None,
+            "tags": entry_tags or {"new": "tag"},
+            "notification_emails": {},
+        }
+
+        return pipeline_repo, share_repo, share_id, entry, sibling_pid
+
+    def test_sync_fires_on_unchanged_action(self):
+        from dbrx_api.workflow.orchestrator.db_persist import persist_pipelines_to_db
+
+        pipeline_repo, share_repo, share_id, entry, _ = self._make_repos_and_entry()
+
+        asyncio.run(
+            persist_pipelines_to_db(
+                db_entries=[entry],
+                share_pack_id=uuid4(),
+                share_name_to_id={"ShareA": share_id},
+                share_repo=share_repo,
+                pipeline_repo=pipeline_repo,
+            )
+        )
+
+        assert entry["action"] == "unchanged"
+        assert pipeline_repo.upsert_from_config.call_count == 2
+
+    def test_sync_updates_sibling_with_new_tags(self):
+        from dbrx_api.workflow.orchestrator.db_persist import persist_pipelines_to_db
+
+        parent_pid = uuid4()
+        sibling_pid = uuid4()
+        pipeline_repo, share_repo, share_id, entry, _ = self._make_repos_and_entry(
+            parent_pid=parent_pid,
+            sibling_pid=sibling_pid,
+            entry_tags={"updated": "new_tag"},
+        )
+
+        asyncio.run(
+            persist_pipelines_to_db(
+                db_entries=[entry],
+                share_pack_id=uuid4(),
+                share_name_to_id={"ShareA": share_id},
+                share_repo=share_repo,
+                pipeline_repo=pipeline_repo,
+            )
+        )
+
+        sync_call = pipeline_repo.upsert_from_config.call_args_list[-1]
+        assert sync_call.kwargs.get("tags") == {"updated": "new_tag"}
+        assert sync_call.kwargs.get("pipeline_id") == sibling_pid
+
+
+class TestMatchingPathDirectRevoke:
+    """When the 'matching' path has explicit share_assets_to_remove or
+    target_assets_to_remove, assets must be directly revoked from the
+    Databricks share even if the diff shows zero changes."""
+
+    @patch("dbrx_api.workflow.orchestrator.share_flow.revoke_data_object_from_share")
+    @patch("dbrx_api.workflow.orchestrator.share_flow.get_share_recipients")
+    @patch("dbrx_api.workflow.orchestrator.share_flow.get_share_objects")
+    @patch("dbrx_api.workflow.orchestrator.share_flow.get_shares")
+    def test_target_assets_to_remove_revokes_in_matching_path(
+        self, mock_get_shares, mock_get_objs, mock_get_recips, mock_revoke
+    ):
+        from dbrx_api.workflow.orchestrator.share_flow import ensure_shares
+
+        existing = MagicMock()
+        existing.name = "TestShare"
+        existing.comment = ""
+        mock_get_shares.return_value = existing
+
+        mock_get_objs.side_effect = [
+            {"tables": ["ext.sch.tgt_a", "ext.sch.tgt_b"], "views": [], "schemas": []},
+            {"tables": ["ext.sch.tgt_a", "ext.sch.tgt_b"], "views": [], "schemas": []},
+            {"tables": ["ext.sch.tgt_a"], "views": [], "schemas": []},
+        ]
+        mock_get_recips.return_value = ["r1"]
+        mock_revoke.return_value = MagicMock()
+
+        shares_config = [
+            {
+                "name": "TestShare",
+                "description": "",
+                "target_assets_to_remove": ["ext.sch.tgt_b"],
+            }
+        ]
+        db_entries: list = []
+        rollback: list = []
+        removed: list = []
+        asyncio.run(
+            ensure_shares(
+                workspace_url="https://ws.test",
+                shares_config=shares_config,
+                rollback_list=rollback,
+                db_entries=db_entries,
+                removed_assets_per_share=removed,
+            )
+        )
+
+        mock_revoke.assert_called_once()
+        revoke_args = mock_revoke.call_args
+        assert "ext.sch.tgt_b" in revoke_args.kwargs.get("objects_to_revoke", {}).get("tables", [])
+
+    @patch("dbrx_api.workflow.orchestrator.share_flow.revoke_data_object_from_share")
+    @patch("dbrx_api.workflow.orchestrator.share_flow.get_share_recipients")
+    @patch("dbrx_api.workflow.orchestrator.share_flow.get_share_objects")
+    @patch("dbrx_api.workflow.orchestrator.share_flow.get_shares")
+    def test_share_assets_to_remove_with_source_names_revokes(
+        self, mock_get_shares, mock_get_objs, mock_get_recips, mock_revoke
+    ):
+        """When share_assets_to_remove contains a source name that maps to a
+        target in the expansion, the matching path must still revoke."""
+        from dbrx_api.workflow.orchestrator.share_flow import ensure_shares
+
+        existing = MagicMock()
+        existing.name = "TestShare"
+        existing.comment = ""
+        mock_get_shares.return_value = existing
+
+        mock_get_objs.side_effect = [
+            {"tables": ["ext.sch.tgt_a"], "views": [], "schemas": []},
+            {"tables": ["ext.sch.tgt_a"], "views": [], "schemas": []},
+            {"tables": [], "views": [], "schemas": []},
+        ]
+        mock_get_recips.return_value = []
+        mock_revoke.return_value = MagicMock()
+
+        shares_config = [
+            {
+                "name": "TestShare",
+                "description": "",
+                "share_assets_to_remove": ["cat.sch.source_a"],
+                "delta_share": {"ext_catalog_name": "ext", "ext_schema_name": "sch"},
+                "pipelines": [
+                    {
+                        "name_prefix": "pipe_1",
+                        "source_asset": "cat.sch.source_a",
+                        "target_asset": "tgt_a",
+                    }
+                ],
+            }
+        ]
+        db_entries: list = []
+        rollback: list = []
+        removed: list = []
+        asyncio.run(
+            ensure_shares(
+                workspace_url="https://ws.test",
+                shares_config=shares_config,
+                rollback_list=rollback,
+                db_entries=db_entries,
+                removed_assets_per_share=removed,
+            )
+        )
+
+        # The expansion maps source_a → ext.sch.tgt_a which IS in current
+        # share. So the share should enter the "updated" path, NOT the
+        # "matching" path. Either way, revoke must be called.
+        mock_revoke.assert_called_once()
+
+    @patch("dbrx_api.workflow.orchestrator.share_flow.revoke_data_object_from_share")
+    @patch("dbrx_api.workflow.orchestrator.share_flow.get_share_recipients")
+    @patch("dbrx_api.workflow.orchestrator.share_flow.get_share_objects")
+    @patch("dbrx_api.workflow.orchestrator.share_flow.get_shares")
+    def test_db_entry_updated_after_direct_revoke(self, mock_get_shares, mock_get_objs, mock_get_recips, mock_revoke):
+        """After direct revoke, the db_entry share_assets must reflect
+        the post-revoke Databricks state."""
+        from dbrx_api.workflow.orchestrator.share_flow import ensure_shares
+
+        existing = MagicMock()
+        existing.name = "TestShare"
+        existing.comment = ""
+        mock_get_shares.return_value = existing
+
+        mock_get_objs.side_effect = [
+            {"tables": ["ext.sch.tgt_a", "ext.sch.tgt_b"], "views": [], "schemas": []},
+            {"tables": ["ext.sch.tgt_a", "ext.sch.tgt_b"], "views": [], "schemas": []},
+            {"tables": ["ext.sch.tgt_a"], "views": [], "schemas": []},
+        ]
+        mock_get_recips.return_value = []
+        mock_revoke.return_value = MagicMock()
+
+        shares_config = [
+            {
+                "name": "TestShare",
+                "description": "",
+                "target_assets_to_remove": ["ext.sch.tgt_b"],
+            }
+        ]
+        db_entries: list = []
+        rollback: list = []
+        removed: list = []
+        asyncio.run(
+            ensure_shares(
+                workspace_url="https://ws.test",
+                shares_config=shares_config,
+                rollback_list=rollback,
+                db_entries=db_entries,
+                removed_assets_per_share=removed,
+            )
+        )
+
+        assert len(db_entries) == 1
+        assert "ext.sch.tgt_a" in db_entries[0]["share_assets"]
+        assert "ext.sch.tgt_b" not in db_entries[0]["share_assets"]
