@@ -5,6 +5,12 @@
           "AppOwner": "Swaraj.Gochhayat@jll.com",
           "AppID": "A00004168"
         },
+        "update": "N"
+      },
+    "azr": {
+        "tags": {
+          "AppID": "A00004168"
+        },
         "update": "Y"
       },
       "cmg": {
