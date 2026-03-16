@@ -9,6 +9,7 @@
       },
     "azr": {
         "tags": {
+          "AppName": "Azara",
           "AppID": "A00004168"
         },
         "update": "Y"
