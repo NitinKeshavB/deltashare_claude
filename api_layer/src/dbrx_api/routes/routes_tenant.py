@@ -11,7 +11,6 @@ from fastapi import APIRouter
 from fastapi import HTTPException
 from fastapi import Request
 from fastapi import status
-from fastapi.responses import JSONResponse
 from loguru import logger
 
 ROUTER_TENANT = APIRouter(tags=["Tenants"])
@@ -47,7 +46,6 @@ async def get_tenant(request: Request, tenant_name: str):
 @ROUTER_TENANT.post("/tenants", status_code=status.HTTP_201_CREATED)
 async def create_tenant(request: Request):
     """Create a new tenant."""
-    import json
 
     from dbrx_api.workflow.db.repository_tenant import TenantRepository
 
@@ -213,7 +211,10 @@ async def update_tenant_region(request: Request, tenant_name: str, region: str):
 
     existing = await region_repo.get_by_tenant_and_region(tenant_id, region_upper)
     if not existing:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Region '{region_upper}' not found for tenant '{tenant_name}'")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Region '{region_upper}' not found for tenant '{tenant_name}'",
+        )
 
     new_url = (body.get("workspace_url") or "").strip()
     if not new_url or not new_url.startswith("https://"):
@@ -226,7 +227,9 @@ async def update_tenant_region(request: Request, tenant_name: str, region: str):
         "workspace_url": new_url,
         "is_deleted": False,
     }
-    await region_repo.create_or_update(region_id, fields, body.get("updated_by", "api"), "Region workspace_url updated")
+    await region_repo.create_or_update(
+        region_id, fields, body.get("updated_by", "api"), "Region workspace_url updated"
+    )
     logger.info(f"Updated region '{region_upper}' for tenant '{tenant_name}' → {new_url}")
     return {"Message": f"Region '{region_upper}' updated for tenant '{tenant_name}'"}
 
@@ -250,7 +253,10 @@ async def delete_tenant_region(request: Request, tenant_name: str, region: str):
 
     existing = await region_repo.get_by_tenant_and_region(tenant_id, region_upper)
     if not existing:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Region '{region_upper}' not found for tenant '{tenant_name}'")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Region '{region_upper}' not found for tenant '{tenant_name}'",
+        )
 
     region_id = UUID(str(existing["tenant_region_id"]))
     await region_repo.soft_delete(region_id, deleted_by="api", reason=f"Region '{region_upper}' deleted via API")

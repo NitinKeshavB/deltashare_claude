@@ -120,12 +120,15 @@ async def notify_sharepack_result(
             sg_api_key = os.environ.get("SENDGRID_API_KEY") or os.environ.get("sendgrid_api_key")
             if not sg_api_key:
                 from dbrx_api.settings import Settings
+
                 sg_api_key = Settings().sendgrid_api_key
         except Exception:
             pass
 
         await send_email(
-            to_emails, subj, html,
+            to_emails,
+            subj,
+            html,
             attachments=[attachment],
             notification_type=notif_type,
             related_entity_type="share_pack",

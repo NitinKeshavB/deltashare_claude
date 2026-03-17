@@ -5,8 +5,6 @@ Repository for tenant onboarding pack tracking with SCD Type 2.
 """
 
 import json
-from typing import Any
-from typing import Dict
 from typing import Optional
 from uuid import UUID
 
@@ -60,7 +58,17 @@ class TenantPackRepository(BaseRepository):
         fields = {
             k: v
             for k, v in current.items()
-            if k not in ("record_id", "tenant_pack_id", "effective_from", "effective_to", "is_current", "version", "created_by", "change_reason")
+            if k
+            not in (
+                "record_id",
+                "tenant_pack_id",
+                "effective_from",
+                "effective_to",
+                "is_current",
+                "version",
+                "created_by",
+                "change_reason",
+            )
         }
         fields["tenant_pack_status"] = status
         fields["error_message"] = error_message
@@ -70,9 +78,7 @@ class TenantPackRepository(BaseRepository):
         if tenant_id:
             fields["tenant_id"] = tenant_id
 
-        return await self.create_or_update(
-            tenant_pack_id, fields, updated_by, f"Status updated to {status}"
-        )
+        return await self.create_or_update(tenant_pack_id, fields, updated_by, f"Status updated to {status}")
 
     async def get_by_tenant(self, tenant_id: UUID) -> list:
         """List all tenant packs for a tenant."""
