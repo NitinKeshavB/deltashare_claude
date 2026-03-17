@@ -14,6 +14,7 @@ from uuid import uuid4
 import asyncpg
 from dbrx_api.workflow.db.repository_base import BaseRepository
 from dbrx_api.workflow.db.scd2 import _normalize_row
+from loguru import logger
 
 
 class ProjectRepository(BaseRepository):
@@ -29,6 +30,9 @@ class ProjectRepository(BaseRepository):
         tenant_id: UUID,
         approver: Optional[List[str]] = None,
         configurator: Optional[List[str]] = None,
+        description: Optional[str] = None,
+        client: Optional[str] = None,
+        requestor_email: Optional[str] = None,
         created_by: str = "workflow_system",
     ) -> UUID:
         """
@@ -40,6 +44,9 @@ class ProjectRepository(BaseRepository):
             tenant_id: Parent tenant ID
             approver: List of approver emails/groups
             configurator: List of configurator emails/groups
+            description: Project description
+            client: Client name
+            requestor_email: Requestor email
             created_by: Who is creating this project
 
         Returns:
@@ -52,10 +59,43 @@ class ProjectRepository(BaseRepository):
             "tenant_id": tenant_id,
             "approver": json.dumps(approver or []),
             "configurator": json.dumps(configurator or []),
+            "description": description or "",
+            "client": client,
+            "requestor_email": requestor_email,
             "is_deleted": False,
         }
 
         return await self.create_or_update(project_id, fields, created_by, "Initial creation")
+
+    async def update_project(
+        self,
+        project_id: UUID,
+        updated_by: str = "workflow_system",
+        **kwargs,
+    ) -> UUID:
+        """Update an existing project's mutable fields. Non-None kwargs override existing values."""
+        import json
+
+        current = await self.get_current(project_id)
+        if not current:
+            raise ValueError(f"Project {project_id} not found")
+
+        fields = {
+            "project_name": kwargs.get("project_name") or current.get("project_name", ""),
+            "tenant_id": current.get("tenant_id"),
+            "approver": json.dumps(kwargs["approver"]) if "approver" in kwargs else current.get("approver", "[]"),
+            "configurator": json.dumps(kwargs["configurator"])
+            if "configurator" in kwargs
+            else current.get("configurator", "[]"),
+            "description": kwargs.get("description") if "description" in kwargs else current.get("description", ""),
+            "client": kwargs.get("client") if "client" in kwargs else current.get("client"),
+            "requestor_email": kwargs.get("requestor_email")
+            if "requestor_email" in kwargs
+            else current.get("requestor_email"),
+            "is_deleted": False,
+        }
+
+        return await self.create_or_update(project_id, fields, updated_by, kwargs.get("change_reason", "Updated"))
 
     async def get_by_tenant_and_name(
         self,
@@ -130,8 +170,23 @@ class ProjectRepository(BaseRepository):
         if project:
             return project
 
-        # Create new project
-        project_id = uuid4()
+        # Check for soft-deleted project with same name — reuse project_id
+        async with self.pool.acquire() as conn:
+            deleted_row = await conn.fetchrow(
+                f"""
+                SELECT * FROM deltashare.{self.table}
+                WHERE tenant_id = $1 AND project_name = $2 AND is_current = true AND is_deleted = true
+                """,
+                tenant_id,
+                project_name,
+            )
+
+        if deleted_row:
+            project_id = UUID(str(deleted_row["project_id"]))
+            logger.info(f"Reusing soft-deleted project_id {project_id} for '{project_name}'")
+        else:
+            project_id = uuid4()
+
         await self.create_project(
             project_id,
             project_name,

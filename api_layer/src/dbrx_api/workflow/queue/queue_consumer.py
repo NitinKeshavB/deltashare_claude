@@ -73,6 +73,120 @@ def is_retryable_error(error: Exception) -> bool:
     return False
 
 
+async def _process_tenant_pack_message(body: dict, db_pool, queue_client, msg) -> None:
+    """Process a tenant pack message from the queue.
+
+    Runs tenant onboarding asynchronously — same stages as sync path
+    but executed by the queue consumer in the background.
+    """
+    from uuid import UUID
+
+    from dbrx_api.workflow.db.repository_tenant_pack import TenantPackRepository
+
+    tenant_pack_id = body.get("tenant_pack_id")
+    tenant_name = body.get("tenant_name", "unknown")
+    logger.info(f"Processing tenant pack from queue: {tenant_pack_id} ({tenant_name})")
+
+    tp_repo = TenantPackRepository(db_pool.pool)
+    tenant_pack = await tp_repo.get_current(UUID(tenant_pack_id))
+
+    if not tenant_pack:
+        logger.error(f"Tenant pack {tenant_pack_id} not found in database")
+        queue_client.delete_message(msg)
+        return
+
+    config = tenant_pack.get("config")
+    if isinstance(config, str):
+        import json as _json
+
+        config = _json.loads(config)
+
+    try:
+        # Import tenant onboarding processor
+        from dbrx_api.workflow.orchestrator.tenant_onboarding import process_tenant_onboarding
+
+        result = await process_tenant_onboarding(
+            pool=db_pool.pool,
+            config=config,
+            tenant_pack_id=UUID(tenant_pack_id),
+        )
+        logger.success(f"Tenant pack {tenant_pack_id} onboarded successfully: {result}")
+        queue_client.delete_message(msg)
+
+    except Exception as e:
+        logger.opt(exception=True).error(f"Tenant pack {tenant_pack_id} onboarding failed: {e}")
+        # Mark as FAILED
+        try:
+            await tp_repo.update_status(
+                UUID(tenant_pack_id),
+                status="FAILED",
+                error_message=str(e),
+                updated_by="queue_consumer",
+            )
+        except Exception as st_err:
+            logger.error(f"Failed to mark tenant_pack FAILED: {st_err}")
+
+        # Send failure email
+        try:
+            from dbrx_api.workflow.email.email_service import build_tenant_onboarding_email
+            from dbrx_api.workflow.email.email_service import send_email
+
+            _tenant_cfg = config.get("tenant") or {} if isinstance(config, dict) else {}
+            _requestor = _tenant_cfg.get("requestor_email") or ""
+            _configurators = _tenant_cfg.get("configurator_team") or _tenant_cfg.get("configurator_ad_group") or ""
+            if isinstance(_configurators, str):
+                _configurators = [c.strip() for c in _configurators.split(",") if c.strip()]
+            elif not isinstance(_configurators, list):
+                _configurators = []
+            _to_emails = [_requestor] + _configurators
+            _to_emails = [e_addr for e_addr in _to_emails if e_addr and "@" in e_addr]
+
+            if _to_emails:
+                import os
+
+                _sg_key = os.environ.get("SENDGRID_API_KEY") or os.environ.get("sendgrid_api_key")
+                if not _sg_key:
+                    try:
+                        from dbrx_api.settings import Settings
+
+                        _sg_key = Settings().sendgrid_api_key
+                    except Exception:
+                        pass
+
+                subj, html = build_tenant_onboarding_email(
+                    tenant_name,
+                    "FAILED",
+                    {"requestor": _requestor, "error": str(e), "TenantPackId": tenant_pack_id},
+                    [],
+                )
+                _yaml_bytes = (
+                    json.dumps(config, indent=2, default=str).encode("utf-8") if isinstance(config, dict) else b"{}"
+                )
+                await send_email(
+                    _to_emails,
+                    subj,
+                    html,
+                    attachments=[
+                        {
+                            "filename": "tenant_onboarding.yaml",
+                            "content_bytes": _yaml_bytes,
+                            "content_type": "application/x-yaml",
+                        }
+                    ],
+                    notification_type="TENANT_ONBOARDING_FAILURE",
+                    related_entity_type="tenant_pack",
+                    related_entity_id=UUID(tenant_pack_id),
+                    db_pool=db_pool,
+                    sendgrid_api_key=_sg_key,
+                )
+        except Exception as email_err:
+            logger.warning(f"Failed to send tenant onboarding failure email: {email_err}")
+
+        if not is_retryable_error(e):
+            queue_client.delete_message(msg)
+        # Retryable errors: message stays in queue, becomes visible after timeout
+
+
 async def start_queue_consumer(queue_client, db_pool):
     """
     Start background queue consumer for share pack provisioning.
@@ -100,6 +214,14 @@ async def start_queue_consumer(queue_client, db_pool):
             for msg in messages:
                 try:
                     body = json.loads(msg.content)
+                    message_type = body.get("message_type", "share_pack")
+
+                    # ── Route: Tenant Pack ────────────────────────────────
+                    if message_type == "tenant_pack":
+                        await _process_tenant_pack_message(body, db_pool, queue_client, msg)
+                        continue
+
+                    # ── Route: Share Pack (default) ───────────────────────
                     share_pack_id = body["share_pack_id"]
                     share_pack_name = body.get("share_pack_name", "unknown")
 

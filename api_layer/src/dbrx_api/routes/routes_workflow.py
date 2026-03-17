@@ -54,6 +54,21 @@ async def upload_and_validate_sharepack(
 
     content = await file.read()
 
+    # ── Detect file type: tenant onboarding vs share pack ──────────────────
+    _is_tenant_onboarding = False
+    try:
+        import yaml
+
+        if file.filename and file.filename.lower().endswith((".yaml", ".yml")):
+            _raw = yaml.safe_load(content)
+            if isinstance(_raw, dict) and "tenant" in _raw:
+                _is_tenant_onboarding = True
+    except Exception:
+        pass  # Not YAML or parse error — fall through to share pack parsing
+
+    if _is_tenant_onboarding:
+        return await _process_tenant_onboarding(request, _raw, file.filename)
+
     try:
         config = parse_sharepack_file(content, file.filename)
         logger.debug(f"Parsed share pack: {len(config.recipient)} recipients, {len(config.share)} shares")
@@ -164,59 +179,142 @@ async def upload_and_validate_sharepack(
 
         logger.info(f"Share pack created: {share_pack_id}")
 
-    # 3b. Resolve tenant and project from metadata and log to DB (best-effort).
-    # Tenants and tenant_regions are reference data (manually maintained / admin-uploaded).
-    # We only link share pack to an existing tenant that has at least one tenant_region.
+    # 3b. Resolve tenant and project from metadata — ENFORCED.
+    # Tenant must exist (onboarded via tenant onboarding YAML).
+    # Workspace URL must match registered tenant_region. Fails on mismatch.
     if hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None:
-        try:
-            from dbrx_api.workflow.db.repository_project import ProjectRepository
-            from dbrx_api.workflow.db.repository_tenant import TenantRegionRepository
-            from dbrx_api.workflow.db.repository_tenant import TenantRepository
+        from dbrx_api.workflow.db.repository_project import ProjectRepository
+        from dbrx_api.workflow.db.repository_tenant import TenantRegionRepository
+        from dbrx_api.workflow.db.repository_tenant import TenantRepository
 
-            tenant_repo = TenantRepository(db_pool.pool)
-            tenant_region_repo = TenantRegionRepository(db_pool.pool)
-            project_repo = ProjectRepository(db_pool.pool)
+        tenant_repo = TenantRepository(db_pool.pool)
+        tenant_region_repo = TenantRegionRepository(db_pool.pool)
+        project_repo = ProjectRepository(db_pool.pool)
 
-            tenant = await tenant_repo.get_by_name(business_line)
-            if not tenant:
-                logger.warning(
-                    "Skipping tenant/project link: tenant not found (tenant_regions reference data must be loaded first)",
-                    business_line=business_line,
-                    share_pack_id=str(share_pack_id),
-                )
-            else:
-                regions = await tenant_region_repo.list_by_tenant(UUID(str(tenant["tenant_id"])))
-                if not regions:
-                    logger.warning(
-                        "Skipping tenant/project link: tenant has no tenant_regions (reference data must be loaded first)",
-                        business_line=business_line,
-                        tenant_id=str(tenant["tenant_id"]),
-                        share_pack_id=str(share_pack_id),
-                    )
-                else:
-                    project = await project_repo.get_or_create_by_tenant_and_name(
-                        UUID(str(tenant["tenant_id"])),
-                        project_name,
-                        created_by=requestor,
-                    )
-                    await repo.update_tenant_and_project(
-                        share_pack_id,
-                        UUID(str(tenant["tenant_id"])),
-                        UUID(str(project["project_id"])),
-                        updated_by=requestor,
-                    )
-                    logger.info(
-                        "Resolved tenant and project for share pack",
-                        share_pack_id=str(share_pack_id),
-                        tenant_id=str(tenant["tenant_id"]),
-                        project_id=str(project["project_id"]),
-                    )
-        except Exception as resolve_err:
-            logger.warning(
-                "Failed to resolve tenant/project for share pack (upload succeeded)",
-                share_pack_id=str(share_pack_id),
-                error=str(resolve_err),
+        tenant = await tenant_repo.get_by_name(business_line)
+        if not tenant:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"Tenant '{business_line}' not found. Please onboard the tenant first "
+                    f"by uploading a tenant onboarding YAML via the same upload endpoint."
+                ),
             )
+
+        tenant_id = UUID(str(tenant["tenant_id"]))
+        delta_share_region = config.metadata.delta_share_region.strip().upper()
+        yaml_workspace_url = config.metadata.workspace_url.strip().rstrip("/")
+
+        region_record = await tenant_region_repo.get_by_tenant_and_region(tenant_id, delta_share_region)
+        if not region_record:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"No region '{delta_share_region}' registered for tenant '{business_line}'. "
+                    f"Please update tenant onboarding YAML with this region and re-upload."
+                ),
+            )
+
+        registered_url = region_record["workspace_url"].strip().rstrip("/")
+        if registered_url != yaml_workspace_url:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"Workspace URL mismatch for tenant '{business_line}' region '{delta_share_region}'. "
+                    f"Registered: {registered_url}, YAML: {yaml_workspace_url}. "
+                    f"Update tenant onboarding or fix YAML workspace_url."
+                ),
+            )
+
+        # Project auto-creation — auto-populate optional fields from tenant/project DB
+        import json as _json
+
+        description = getattr(config.metadata, "description", None) or ""
+        client = getattr(config.metadata, "client", None)
+        approver_str = getattr(config.metadata, "approver", None)
+        configurator_str = getattr(config.metadata, "configurator", None)
+        executive_team_str = getattr(config.metadata, "executive_team", None)
+        contact_email = getattr(config.metadata, "contact_email", None)
+
+        # Auto-populate from existing project if it exists
+        existing_project = await project_repo.get_by_tenant_and_name(tenant_id, project_name)
+        if existing_project:
+            if not approver_str:
+                _db_approver = existing_project.get("approver", "[]")
+                if isinstance(_db_approver, str):
+                    _db_approver = _json.loads(_db_approver)
+                approver_str = ",".join(_db_approver) if _db_approver else None
+            if not configurator_str:
+                _db_config = existing_project.get("configurator", "[]")
+                if isinstance(_db_config, str):
+                    _db_config = _json.loads(_db_config)
+                configurator_str = ",".join(_db_config) if _db_config else None
+            if not client:
+                client = existing_project.get("client")
+            if not description:
+                description = existing_project.get("description", "")
+
+        # Auto-populate from tenant if still missing
+        if not executive_team_str:
+            _db_exec = tenant.get("executive_team", "[]")
+            if isinstance(_db_exec, str):
+                _db_exec = _json.loads(_db_exec)
+            if _db_exec:
+                config.metadata.executive_team = ",".join(_db_exec)
+        if not contact_email:
+            config.metadata.contact_email = requestor
+
+        approver_list = [a.strip() for a in approver_str.split(",") if a.strip()] if approver_str else []
+        configurator_list = [c.strip() for c in configurator_str.split(",") if c.strip()] if configurator_str else []
+
+        project = await project_repo.get_or_create_by_tenant_and_name(
+            tenant_id,
+            project_name,
+            created_by=requestor,
+            approver=approver_list,
+            configurator=configurator_list,
+            description=description,
+            client=client,
+            requestor_email=requestor,
+        )
+        project_id = UUID(str(project["project_id"]))
+
+        await repo.update_tenant_and_project(
+            share_pack_id,
+            tenant_id,
+            project_id,
+            updated_by=requestor,
+        )
+        logger.info(
+            "Resolved tenant and project for share pack",
+            share_pack_id=str(share_pack_id),
+            tenant_id=str(tenant_id),
+            project_id=str(project_id),
+        )
+
+        # 3c. Create request record for approval tracking
+        try:
+            from dbrx_api.workflow.db.repository_request import RequestRepository
+
+            request_repo = RequestRepository(db_pool.pool)
+            servicenow = getattr(config.metadata, "servicenow_ticket", "") or ""
+            approver_status = getattr(config.metadata, "approver_status", "approved") or "approved"
+            strategy = config.metadata.strategy
+
+            await request_repo.create_request(
+                request_id=uuid4(),
+                project_id=project_id,
+                share_pack_id=share_pack_id,
+                requested_by=requestor,
+                service_now_ticket=servicenow,
+                approver_status=approver_status,
+                request_type=strategy,
+                request_description=description,
+                created_by=requestor,
+            )
+            logger.info("Created request record for share pack", share_pack_id=str(share_pack_id))
+        except Exception as req_err:
+            logger.warning(f"Failed to create request record (upload proceeds): {req_err}")
 
     # 4. Enqueue for processing
     queue_client = request.app.state.queue_client
@@ -356,3 +454,622 @@ async def workflow_health(
             "QueueMessageCount": queue_message_count,
         },
     )
+
+
+async def _process_tenant_onboarding(request: Request, config: dict, filename: str, tenant_pack_id: UUID = None):
+    """Process a tenant onboarding YAML file.
+
+    Creates or updates tenant, tenant_regions, and projects in the database.
+    Tracks status in deltashare.tenant_packs if tenant_pack_id is provided.
+    """
+    from dbrx_api.workflow.db.repository_project import ProjectRepository
+    from dbrx_api.workflow.db.repository_tenant import TenantRegionRepository
+    from dbrx_api.workflow.db.repository_tenant import TenantRepository
+    from dbrx_api.workflow.db.repository_tenant_pack import TenantPackRepository
+
+    db_pool = request.app.state.domain_db_pool
+    if not db_pool:
+        raise HTTPException(status_code=500, detail="Workflow DB not configured")
+
+    tenant_repo = TenantRepository(db_pool.pool)
+    tenant_region_repo = TenantRegionRepository(db_pool.pool)
+    project_repo = ProjectRepository(db_pool.pool)
+    tenant_pack_repo = TenantPackRepository(db_pool.pool)
+
+    # tenant_pack record created by caller (upload_tenant_onboarding) if tenant_pack_id provided
+
+    tenant_config = config.get("tenant") or {}
+    regions_config = config.get("regions") or []
+    projects_config = config.get("projects") or []
+    regions_to_delete = config.get("regions_to_delete") or []
+    projects_to_delete = config.get("projects_to_delete") or []
+    warnings: list[str] = []
+
+    # ── Validate tenant section ──────────────────────────────────────────
+    tenant_name = (tenant_config.get("business_line") or tenant_config.get("tenant_name") or "").strip()
+    if not tenant_name:
+        raise HTTPException(
+            status_code=400, detail="Tenant onboarding: 'tenant.business_line' or 'tenant.tenant_name' is required"
+        )
+
+    logger.info(f"Tenant onboarding: processing tenant '{tenant_name}' from {filename}")
+
+    # All error handling for status updates is done by the outer caller
+    # (upload_tenant_onboarding). This function just raises on failure.
+    return await _do_tenant_onboarding(
+        db_pool,
+        tenant_repo,
+        tenant_region_repo,
+        project_repo,
+        tenant_pack_repo,
+        tenant_name,
+        tenant_config,
+        regions_config,
+        projects_config,
+        regions_to_delete,
+        projects_to_delete,
+        tenant_pack_id,
+        filename,
+        warnings,
+    )
+
+
+async def _do_tenant_onboarding(
+    db_pool,
+    tenant_repo,
+    tenant_region_repo,
+    project_repo,
+    tenant_pack_repo,
+    tenant_name,
+    tenant_config,
+    regions_config,
+    projects_config,
+    regions_to_delete,
+    projects_to_delete,
+    tenant_pack_id,
+    filename,
+    warnings,
+):
+    """Inner function that does the actual tenant onboarding processing."""
+
+    import re
+
+    from dbrx_api.dependencies import is_valid_databricks_url
+
+    # ── Pre-flight validation ────────────────────────────────────────────
+    validation_errors: list[str] = []
+
+    def _validate_email(value: str, field_name: str) -> None:
+        """Validate a single email or AD group name."""
+        v = value.strip()
+        if not v:
+            return
+        # Allow AD group names (no @ required) but if @ present, validate format
+        if "@" in v:
+            if "." not in v.split("@")[-1]:
+                validation_errors.append(f"Invalid email in {field_name}: '{v}'")
+
+    def _validate_email_list(values, field_name: str) -> None:
+        """Validate a list or comma-separated string of emails/AD groups."""
+        if not values:
+            return
+        if isinstance(values, str):
+            values = [v.strip() for v in values.split(",") if v.strip()]
+        for v in values:
+            _validate_email(v, field_name)
+
+    # Validate email/AD group fields in tenant section
+    _validate_email_list(tenant_config.get("executive_team"), "tenant.executive_team")
+    _validate_email_list(
+        tenant_config.get("configurator_team") or tenant_config.get("configurator_ad_group"),
+        "tenant.configurator_team",
+    )
+    _validate_email(tenant_config.get("requestor_email") or "", "tenant.requestor_email")
+
+    # Validate email/AD group fields in project sections
+    for i, proj in enumerate(projects_config):
+        _validate_email_list(proj.get("approver"), f"projects[{i}].approver")
+        _validate_email_list(proj.get("configurator"), f"projects[{i}].configurator")
+        _validate_email(proj.get("requestor_email") or "", f"projects[{i}].requestor_email")
+
+    # Validate source_workspace_ids — must be numeric Databricks workspace IDs
+    _raw_swids = tenant_config.get("source_workspace_ids") or []
+    if isinstance(_raw_swids, str):
+        _raw_swids = [s.strip() for s in _raw_swids.split(",") if s.strip()]
+    for swid in _raw_swids:
+        swid_clean = str(swid).strip()
+        # Workspace IDs are numeric (e.g., "3328600036097005") or adb-prefixed ("adb-3328600036097005")
+        if not re.match(r"^(adb-?)?\d+$", swid_clean):
+            validation_errors.append(
+                f"Invalid source_workspace_id: '{swid_clean}'. "
+                "Must be a numeric Databricks workspace ID (e.g., '3328600036097005' or 'adb-3328600036097005')"
+            )
+
+    # Validate workspace_url in regions
+    for i, region_entry in enumerate(regions_config):
+        ws_url = (region_entry.get("workspace_url") or "").strip()
+        if ws_url:
+            if not ws_url.startswith("https://"):
+                validation_errors.append(f"regions[{i}].workspace_url must be HTTPS: '{ws_url}'")
+            elif not is_valid_databricks_url(ws_url.rstrip("/") + "/"):
+                validation_errors.append(
+                    f"regions[{i}].workspace_url is not a valid Databricks URL: '{ws_url}'. "
+                    "Must match *.azuredatabricks.net, *.cloud.databricks.com, or *.gcp.databricks.com"
+                )
+
+    if validation_errors:
+        raise HTTPException(
+            status_code=400,
+            detail="Tenant onboarding validation failed:\n" + "\n".join(f"  - {e}" for e in validation_errors),
+        )
+
+    # ── Create or update tenant ──────────────────────────────────────────
+    executive_team = tenant_config.get("executive_team")
+    if isinstance(executive_team, str):
+        executive_team = [e.strip() for e in executive_team.split(",") if e.strip()]
+
+    configurator_team = tenant_config.get("configurator_team") or tenant_config.get("configurator_ad_group")
+    if isinstance(configurator_team, str):
+        configurator_team = [c.strip() for c in configurator_team.split(",") if c.strip()]
+
+    source_workspace_ids = tenant_config.get("source_workspace_ids") or []
+    if isinstance(source_workspace_ids, str):
+        source_workspace_ids = [s.strip() for s in source_workspace_ids.split(",") if s.strip()]
+    source_workspace_ids_to_remove = tenant_config.get("source_workspace_ids_to_remove") or []
+
+    executive_team_to_remove = tenant_config.get("executive_team_to_remove") or []
+    if isinstance(executive_team_to_remove, str):
+        executive_team_to_remove = [e.strip() for e in executive_team_to_remove.split(",") if e.strip()]
+
+    configurator_team_to_remove = tenant_config.get("configurator_team_to_remove") or []
+    if isinstance(configurator_team_to_remove, str):
+        configurator_team_to_remove = [c.strip() for c in configurator_team_to_remove.split(",") if c.strip()]
+
+    requestor_email = tenant_config.get("requestor_email") or tenant_config.get("contact_email")
+
+    import json as _json
+
+    # Use PostgreSQL advisory lock to prevent concurrent read-modify-write
+    # races on the same tenant. Lock key derived from tenant_name hash.
+    # The lock is held across the entire read → merge → write cycle.
+    _lock_key = abs(hash(tenant_name)) % (2**31)
+    logger.info(f"Tenant onboarding: acquiring advisory lock (key={_lock_key}) for '{tenant_name}'")
+
+    async with db_pool.pool.acquire() as _lock_conn:
+        # Acquire advisory lock — blocks other onboardings for same tenant
+        await _lock_conn.execute("SELECT pg_advisory_lock($1)", _lock_key)
+        logger.info(f"Tenant onboarding: advisory lock acquired for '{tenant_name}'")
+        try:
+            existing_tenant = await tenant_repo.get_by_name(tenant_name)
+            logger.info(f"Tenant onboarding: existing_tenant={'found' if existing_tenant else 'not found'}")
+
+            if existing_tenant:
+                # ── UPDATE existing tenant with append/remove/overwrite rules ──
+                tenant_id = UUID(str(existing_tenant["tenant_id"]))
+
+                # short_name: overwrite if different
+                new_short_name = tenant_config.get("short_name") or existing_tenant.get("short_name")
+
+                # executive_team: append only + remove
+                db_exec = existing_tenant.get("executive_team", "[]")
+                if isinstance(db_exec, str):
+                    db_exec = _json.loads(db_exec)
+                merged_exec = list(dict.fromkeys((db_exec or []) + (executive_team or [])))
+                if executive_team_to_remove:
+                    merged_exec = [e for e in merged_exec if e not in set(executive_team_to_remove)]
+
+                # configurator_team: append only + remove
+                db_config = existing_tenant.get("configurator_team", "[]")
+                if isinstance(db_config, str):
+                    db_config = _json.loads(db_config)
+                merged_config_team = list(dict.fromkeys((db_config or []) + (configurator_team or [])))
+                if configurator_team_to_remove:
+                    merged_config_team = [c for c in merged_config_team if c not in set(configurator_team_to_remove)]
+
+                # source_workspace_ids: append only + remove
+                db_swids = existing_tenant.get("source_workspace_ids", "[]")
+                if isinstance(db_swids, str):
+                    db_swids = _json.loads(db_swids)
+                merged_swids = list(dict.fromkeys((db_swids or []) + source_workspace_ids))
+                if source_workspace_ids_to_remove:
+                    merged_swids = [s for s in merged_swids if s not in set(source_workspace_ids_to_remove)]
+
+                # requestor_email: new value creates new SCD2 version
+                new_requestor = requestor_email or existing_tenant.get("requestor_email")
+
+                await tenant_repo.update_tenant(
+                    tenant_id,
+                    updated_by=new_requestor or "tenant_onboarding",
+                    short_name=new_short_name,
+                    executive_team=merged_exec,
+                    configurator_team=merged_config_team,
+                    requestor_email=new_requestor,
+                    source_workspace_ids=merged_swids,
+                    change_reason="Updated via tenant onboarding YAML",
+                )
+                tenant = await tenant_repo.get_current(tenant_id)
+                logger.info(f"Tenant onboarding: updated existing tenant '{tenant_name}' (tenant_id={tenant_id})")
+            else:
+                # ── CREATE new tenant ─────────────────────────────────────
+                tenant = await tenant_repo.get_or_create_by_name(
+                    tenant_name,
+                    created_by=requestor_email or "tenant_onboarding",
+                    short_name=tenant_config.get("short_name"),
+                    executive_team=executive_team,
+                    configurator_team=configurator_team,
+                    requestor_email=requestor_email,
+                    source_workspace_ids=source_workspace_ids,
+                )
+                logger.info(f"Tenant onboarding: created new tenant '{tenant_name}'")
+        finally:
+            # Release advisory lock — other onboardings for this tenant can proceed
+            await _lock_conn.execute("SELECT pg_advisory_unlock($1)", _lock_key)
+
+    tenant_id = UUID(str(tenant["tenant_id"]))
+
+    # ── Process regions ──────────────────────────────────────────────────
+    regions_created = 0
+    for region_entry in regions_config:
+        region = (region_entry.get("region") or "").strip().upper()
+        workspace_url = (region_entry.get("workspace_url") or "").strip()
+
+        if not region or not workspace_url:
+            warnings.append(f"Skipping region entry with missing region or workspace_url: {region_entry}")
+            continue
+
+        if region not in ("AM", "EMEA"):
+            raise HTTPException(status_code=400, detail=f"Invalid region '{region}'. Must be 'AM' or 'EMEA'.")
+
+        if not workspace_url.startswith("https://"):
+            raise HTTPException(
+                status_code=400, detail=f"Region '{region}': workspace_url must be HTTPS: {workspace_url}"
+            )
+
+        existing_region = await tenant_region_repo.get_by_tenant_and_region(tenant_id, region)
+        if existing_region:
+            if existing_region["workspace_url"] != workspace_url:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"Region '{region}' already registered for tenant '{tenant_name}' "
+                        f"with workspace_url '{existing_region['workspace_url']}'. "
+                        f"Cannot change to '{workspace_url}'. "
+                        f"Use the tenant CRUD API to update the region mapping."
+                    ),
+                )
+            logger.info(f"Tenant onboarding: region '{region}' already registered with matching workspace_url")
+        else:
+            await tenant_region_repo.create_tenant_region(
+                tenant_region_id=uuid4(),
+                tenant_id=tenant_id,
+                region=region,
+                workspace_url=workspace_url,
+                created_by=requestor_email or "tenant_onboarding",
+            )
+            regions_created += 1
+            logger.info(f"Tenant onboarding: created region '{region}' → {workspace_url}")
+
+    # Source workspace binding check skipped — deferred to future phase.
+    # source_workspace_ids are stored in DB for reference only.
+
+    # ── Process projects ─────────────────────────────────────────────────
+    # Rules: client=immutable, approver/configurator=append+remove, requestor_email=versioning
+    projects_created = 0
+    projects_updated = 0
+    for proj_entry in projects_config:
+        proj_name = (proj_entry.get("name") or "").strip()
+        if not proj_name:
+            warnings.append(f"Skipping project with missing name: {proj_entry}")
+            continue
+
+        approver_add = proj_entry.get("approver") or []
+        if isinstance(approver_add, str):
+            approver_add = [a.strip() for a in approver_add.split(",") if a.strip()]
+        approver_remove = proj_entry.get("approver_to_remove") or []
+        if isinstance(approver_remove, str):
+            approver_remove = [a.strip() for a in approver_remove.split(",") if a.strip()]
+
+        configurator_add = proj_entry.get("configurator") or []
+        if isinstance(configurator_add, str):
+            configurator_add = [c.strip() for c in configurator_add.split(",") if c.strip()]
+        configurator_remove = proj_entry.get("configurator_to_remove") or []
+        if isinstance(configurator_remove, str):
+            configurator_remove = [c.strip() for c in configurator_remove.split(",") if c.strip()]
+
+        proj_requestor = proj_entry.get("requestor_email") or requestor_email
+
+        existing_project = await project_repo.get_by_tenant_and_name(tenant_id, proj_name)
+        if existing_project:
+            # ── UPDATE existing project ──────────────────────────────────
+            project_id = UUID(str(existing_project["project_id"]))
+
+            # client: immutable — warn if user tries to change
+            yaml_client = proj_entry.get("client")
+            db_client = existing_project.get("client")
+            if yaml_client and db_client and yaml_client != db_client:
+                warnings.append(
+                    f"Project '{proj_name}': client cannot be changed after creation "
+                    f"(current='{db_client}', requested='{yaml_client}'). Keeping current value."
+                )
+
+            # approver: append + remove
+            db_approver = existing_project.get("approver", "[]")
+            if isinstance(db_approver, str):
+                db_approver = _json.loads(db_approver)
+            merged_approver = list(dict.fromkeys((db_approver or []) + approver_add))
+            if approver_remove:
+                merged_approver = [a for a in merged_approver if a not in set(approver_remove)]
+
+            # configurator: append + remove
+            db_configurator = existing_project.get("configurator", "[]")
+            if isinstance(db_configurator, str):
+                db_configurator = _json.loads(db_configurator)
+            merged_configurator = list(dict.fromkeys((db_configurator or []) + configurator_add))
+            if configurator_remove:
+                merged_configurator = [c for c in merged_configurator if c not in set(configurator_remove)]
+
+            # description: overwrite if provided
+            new_desc = proj_entry.get("description") or existing_project.get("description", "")
+
+            await project_repo.update_project(
+                project_id,
+                updated_by=proj_requestor or "tenant_onboarding",
+                approver=merged_approver,
+                configurator=merged_configurator,
+                description=new_desc,
+                requestor_email=proj_requestor,
+                change_reason="Updated via tenant onboarding YAML",
+            )
+            projects_updated += 1
+            logger.info(f"Tenant onboarding: updated project '{proj_name}'")
+        else:
+            # ── CREATE new project ───────────────────────────────────────
+            await project_repo.get_or_create_by_tenant_and_name(
+                tenant_id,
+                proj_name,
+                created_by=proj_requestor or "tenant_onboarding",
+                approver=approver_add,
+                configurator=configurator_add,
+                description=proj_entry.get("description"),
+                client=proj_entry.get("client"),
+                requestor_email=proj_requestor,
+            )
+            projects_created += 1
+            logger.info(f"Tenant onboarding: created project '{proj_name}'")
+
+    # ── Soft-delete regions ─────────────────────────────────────────────
+    regions_deleted = 0
+    for region_entry in regions_to_delete:
+        region = (
+            (region_entry.get("region") or "").strip().upper()
+            if isinstance(region_entry, dict)
+            else str(region_entry).strip().upper()
+        )
+        if not region:
+            continue
+
+        existing_region = await tenant_region_repo.get_by_tenant_and_region(tenant_id, region)
+        if existing_region:
+            region_id = UUID(str(existing_region["tenant_region_id"]))
+            await tenant_region_repo.soft_delete(
+                region_id,
+                deleted_by=requestor_email or "tenant_onboarding",
+                deletion_reason=f"Region '{region}' deleted via tenant onboarding YAML",
+            )
+            regions_deleted += 1
+            logger.info(f"Tenant onboarding: soft-deleted region '{region}' for tenant '{tenant_name}'")
+        else:
+            warnings.append(f"Region '{region}' not found for tenant '{tenant_name}' — skipping delete")
+
+    # ── Soft-delete projects ─────────────────────────────────────────────
+    projects_deleted = 0
+    for proj_entry in projects_to_delete:
+        proj_name = (proj_entry.get("name") or "").strip() if isinstance(proj_entry, dict) else str(proj_entry).strip()
+        if not proj_name:
+            continue
+
+        existing_project = await project_repo.get_by_tenant_and_name(tenant_id, proj_name)
+        if existing_project:
+            project_id_del = UUID(str(existing_project["project_id"]))
+            await project_repo.soft_delete(
+                project_id_del,
+                deleted_by=requestor_email or "tenant_onboarding",
+                deletion_reason=f"Project '{proj_name}' deleted via tenant onboarding YAML",
+            )
+            projects_deleted += 1
+            logger.info(f"Tenant onboarding: soft-deleted project '{proj_name}' for tenant '{tenant_name}'")
+        else:
+            warnings.append(f"Project '{proj_name}' not found for tenant '{tenant_name}' — skipping delete")
+
+    logger.success(
+        f"Tenant onboarding complete: tenant='{tenant_name}', "
+        f"regions={regions_created} created, "
+        f"projects={projects_created} created, {projects_updated} updated, "
+        f"{regions_deleted} regions deleted, {projects_deleted} projects deleted"
+    )
+
+    # Update tenant_pack status — MUST succeed, not best-effort
+    if tenant_pack_id:
+        await tenant_pack_repo.update_status(
+            tenant_pack_id,
+            status="COMPLETED",
+            tenant_id=tenant_id,
+            regions_created=regions_created,
+            projects_created=projects_created,
+            projects_updated=projects_updated,
+            updated_by=requestor_email or "tenant_onboarding",
+        )
+        logger.info(f"Tenant onboarding: tenant_pack {tenant_pack_id} marked COMPLETED")
+
+        # Link tenant_pack_id to tenant record (best-effort — non-critical)
+        try:
+            await tenant_repo.update_tenant(
+                tenant_id,
+                updated_by=requestor_email or "tenant_onboarding",
+                tenant_pack_id=tenant_pack_id,
+                change_reason=f"Linked to tenant_pack {tenant_pack_id}",
+            )
+        except Exception as link_err:
+            logger.warning(f"Failed to link tenant_pack_id to tenant (non-critical): {link_err}")
+            warnings.append(f"Tenant pack linked but tenant_pack_id reference not set: {link_err}")
+
+    return JSONResponse(
+        status_code=status.HTTP_201_CREATED,
+        content={
+            "Message": "Tenant onboarding completed successfully",
+            "TenantName": tenant_name,
+            "TenantId": str(tenant_id),
+            "TenantPackId": str(tenant_pack_id) if tenant_pack_id else None,
+            "RegionsCreated": regions_created,
+            "RegionsDeleted": regions_deleted,
+            "ProjectsCreated": projects_created,
+            "ProjectsUpdated": projects_updated,
+            "ProjectsDeleted": projects_deleted,
+            "Warnings": warnings,
+        },
+    )
+
+
+@ROUTER_WORKFLOW.post(
+    "/tenant/upload",
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Upload tenant onboarding YAML/Excel for async processing",
+    responses={
+        202: {"description": "Tenant pack uploaded, validated, and queued for processing"},
+        400: {"description": "Invalid file format or validation error"},
+    },
+)
+async def upload_tenant_onboarding(
+    request: Request,
+    file: UploadFile = File(..., description="Tenant onboarding YAML or Excel file"),
+):
+    """Upload tenant onboarding YAML. Validates and enqueues for async processing."""
+    import yaml
+
+    content = await file.read()
+    filename = file.filename or "unknown"
+
+    try:
+        if filename.lower().endswith((".yaml", ".yml")):
+            parsed = yaml.safe_load(content)
+        else:
+            raise HTTPException(status_code=400, detail="Only YAML files supported for tenant onboarding currently")
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Invalid file format: {e}")
+
+    if not isinstance(parsed, dict) or "tenant" not in parsed:
+        raise HTTPException(status_code=400, detail="Not a tenant onboarding file: missing 'tenant' key")
+
+    # 1. Store tenant_pack in DB (IN_PROGRESS)
+    tenant_pack_id = uuid4()
+    db_pool = request.app.state.domain_db_pool
+    tenant_name = (
+        (parsed.get("tenant") or {}).get("tenant_name")
+        or (parsed.get("tenant") or {}).get("business_line")
+        or "Unknown"
+    )
+
+    if db_pool:
+        from dbrx_api.workflow.db.repository_tenant_pack import TenantPackRepository
+
+        tp_repo = TenantPackRepository(db_pool.pool)
+
+        # Cleanup stale IN_PROGRESS packs (stuck from previous failed runs)
+        try:
+            stale_packs = await tp_repo.list_stale_in_progress(stale_minutes=5)
+            for stale in stale_packs:
+                stale_id = UUID(str(stale["tenant_pack_id"]))
+                await tp_repo.update_status(
+                    stale_id,
+                    status="FAILED",
+                    error_message="Timed out — marked failed by retry cleanup",
+                    updated_by="tenant_onboarding",
+                )
+                logger.info(f"Cleaned up stale tenant_pack {stale_id} (was IN_PROGRESS)")
+        except Exception as cleanup_err:
+            logger.debug(f"Stale tenant_pack cleanup skipped: {cleanup_err}")
+
+        requestor = (parsed.get("tenant") or {}).get("requestor_email") or "tenant_onboarding"
+        file_fmt = "xlsx" if filename.lower().endswith((".xlsx", ".xls")) else "yaml"
+        await tp_repo.create_from_config(
+            tenant_pack_id=tenant_pack_id,
+            requested_by=requestor,
+            config=parsed,
+            file_format=file_fmt,
+            original_filename=filename,
+            created_by=requestor,
+        )
+
+    # 2. Enqueue for async processing
+    queue_client = getattr(request.app.state, "queue_client", None)
+    if queue_client:
+        queue_client.enqueue_tenant_pack(str(tenant_pack_id), tenant_name)
+        logger.info(f"Tenant pack {tenant_pack_id} enqueued for async processing")
+    else:
+        # Fallback: no queue configured — process synchronously
+        logger.warning("Queue not configured — processing tenant pack synchronously")
+        try:
+            from dbrx_api.workflow.orchestrator.tenant_onboarding import process_tenant_onboarding
+
+            await process_tenant_onboarding(pool=db_pool.pool, config=parsed, tenant_pack_id=tenant_pack_id)
+        except Exception as sync_err:
+            logger.opt(exception=True).error(f"Sync tenant onboarding failed: {sync_err}")
+            if db_pool:
+                try:
+                    await tp_repo.update_status(
+                        tenant_pack_id,
+                        status="FAILED",
+                        error_message=str(sync_err),
+                        updated_by="tenant_onboarding",
+                    )
+                except Exception:
+                    pass
+            raise HTTPException(status_code=500, detail=f"Tenant onboarding failed: {sync_err}")
+
+    return JSONResponse(
+        status_code=status.HTTP_202_ACCEPTED,
+        content={
+            "Message": "Tenant pack uploaded and queued for processing",
+            "TenantPackId": str(tenant_pack_id),
+            "TenantName": tenant_name,
+            "Status": "IN_PROGRESS",
+        },
+    )
+
+
+@ROUTER_WORKFLOW.get(
+    "/tenant/{tenant_pack_id}",
+    summary="Get tenant pack status",
+)
+async def get_tenant_pack_status(
+    request: Request,
+    tenant_pack_id: str,
+):
+    """Get status of a tenant onboarding upload by tenant_pack_id."""
+    from dbrx_api.workflow.db.repository_tenant_pack import TenantPackRepository
+
+    db_pool = request.app.state.domain_db_pool
+    repo = TenantPackRepository(db_pool.pool)
+
+    try:
+        tp_uuid = UUID(tenant_pack_id)
+        tenant_pack = await repo.get_current(tp_uuid)
+    except Exception:
+        raise HTTPException(status_code=404, detail=f"Tenant pack not found: {tenant_pack_id}")
+
+    if not tenant_pack:
+        raise HTTPException(status_code=404, detail=f"Tenant pack not found: {tenant_pack_id}")
+
+    return {
+        "TenantPackId": str(tenant_pack["tenant_pack_id"]),
+        "Status": tenant_pack["tenant_pack_status"],
+        "TenantId": str(tenant_pack.get("tenant_id") or ""),
+        "RequestedBy": tenant_pack["requested_by"],
+        "RegionsCreated": tenant_pack.get("regions_created", 0),
+        "ProjectsCreated": tenant_pack.get("projects_created", 0),
+        "ProjectsUpdated": tenant_pack.get("projects_updated", 0),
+        "ErrorMessage": tenant_pack.get("error_message", ""),
+        "CreatedAt": tenant_pack.get("effective_from"),
+    }

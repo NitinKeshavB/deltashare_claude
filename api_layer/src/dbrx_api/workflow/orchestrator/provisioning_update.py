@@ -510,6 +510,21 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
             else:
                 await tracker.complete(completion_message)
 
+        # Send email notification
+        try:
+            from dbrx_api.workflow.email.sharepack_notifier import notify_sharepack_result
+
+            await notify_sharepack_result(
+                pool,
+                share_pack,
+                "COMPLETED",
+                "UPDATE",
+                all_warnings,
+                created_resources=updated_resources,
+            )
+        except Exception as email_err:
+            logger.warning(f"Failed to send share pack email: {email_err}")
+
     except Exception as e:
         if past_refresh_point:
             # ── POST-REFRESH FAILURE: Do NOT rollback ──────────────────────────
@@ -569,10 +584,37 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                 f"{retry_msg}"
             )
             await tracker.fail(error_detail, current_step or "Post-refresh failure")
+            try:
+                from dbrx_api.workflow.email.sharepack_notifier import notify_sharepack_result
+
+                await notify_sharepack_result(
+                    pool,
+                    share_pack,
+                    "FAILED",
+                    "UPDATE",
+                    all_warnings,
+                    error_message=str(e),
+                    created_resources=updated_resources,
+                )
+            except Exception:
+                pass
             raise
 
         # ── PRE-REFRESH FAILURE: Full rollback (existing behavior) ─────────
         await tracker.fail(str(e), current_step or "Provisioning failed")
+        try:
+            from dbrx_api.workflow.email.sharepack_notifier import notify_sharepack_result
+
+            await notify_sharepack_result(
+                pool,
+                share_pack,
+                "FAILED",
+                "UPDATE",
+                [],
+                error_message=str(e),
+            )
+        except Exception:
+            pass
         logger.error(f"Update failed for {share_pack_id}: {e}", exc_info=True)
         logger.warning(f"Resources updated before failure: {updated_resources}")
 

@@ -1,0 +1,520 @@
+"""
+Email Service — SendGrid-based email notifications for Delta Share API.
+
+Three email types:
+  1. Tenant onboarding (warnings/failures only)
+  2. Share pack provisioning (warnings/failures only)
+  3. D2O activation URL (on token/URL change, to configurators only)
+"""
+
+import base64
+from datetime import datetime
+from datetime import timezone
+from typing import Any
+from typing import Dict
+from typing import List
+from typing import Optional
+from uuid import UUID
+from uuid import uuid4
+
+from loguru import logger
+
+# Branding
+SENDER_EMAIL = "deltashare-noreply@jll.com"
+SENDER_NAME = "JLL Delta Share"
+
+# Styles
+_STYLES = {
+    "container": "font-family: Arial, sans-serif; line-height: 1.6; color: #333; max-width: 700px; margin: 0 auto;",
+    "header": "background: #003366; color: #ffffff; padding: 20px 25px; border-radius: 8px 8px 0 0;",
+    "header_title": "margin: 0; font-size: 22px; font-weight: 600;",
+    "header_subtitle": "margin: 5px 0 0; font-size: 13px; opacity: 0.85;",
+    "body": "padding: 25px; background: #ffffff; border: 1px solid #e0e0e0;",
+    "status_success": "background: #e8f5e9; border-left: 4px solid #4caf50; padding: 12px 18px; margin: 15px 0; border-radius: 4px;",
+    "status_warning": "background: #fff8e1; border-left: 4px solid #ff9800; padding: 12px 18px; margin: 15px 0; border-radius: 4px;",
+    "status_failed": "background: #ffebee; border-left: 4px solid #f44336; padding: 12px 18px; margin: 15px 0; border-radius: 4px;",
+    "table": "border-collapse: collapse; width: 100%; margin: 15px 0;",
+    "th": "background: #f5f5f5; padding: 10px 14px; text-align: left; border: 1px solid #e0e0e0; font-weight: 600; font-size: 13px;",
+    "td": "padding: 10px 14px; border: 1px solid #e0e0e0; font-size: 13px;",
+    "warning_item": "background: #fff8e1; padding: 8px 12px; margin: 4px 0; border-radius: 4px; font-size: 13px; border-left: 3px solid #ff9800;",
+    "error_box": "background: #ffebee; padding: 12px 18px; margin: 15px 0; border-radius: 4px; border-left: 4px solid #f44336; font-size: 13px;",
+    "footer": "padding: 15px 25px; background: #f9f9f9; border: 1px solid #e0e0e0; border-top: none; border-radius: 0 0 8px 8px; font-size: 12px; color: #666;",
+    "activation_url_box": "background: #e3f2fd; border: 2px solid #1976d2; padding: 18px; margin: 15px 0; border-radius: 8px; text-align: center;",
+    "activation_url": "font-size: 14px; word-break: break-all; color: #1976d2; font-weight: 600;",
+}
+
+
+async def send_email(
+    to_emails: List[str],
+    subject: str,
+    html_content: str,
+    from_email: str = SENDER_EMAIL,
+    attachments: Optional[List[Dict[str, Any]]] = None,
+    notification_type: str = "GENERAL",
+    related_entity_type: Optional[str] = None,
+    related_entity_id: Optional[UUID] = None,
+    db_pool=None,
+    sendgrid_api_key: Optional[str] = None,
+) -> bool:
+    """Send email via SendGrid and log to deltashare.notifications.
+
+    Args:
+        to_emails: List of recipient email addresses
+        subject: Email subject
+        html_content: HTML body
+        from_email: Sender email
+        attachments: List of {filename, content_bytes, content_type}
+        notification_type: Type for DB logging (PROVISION_SUCCESS, etc.)
+        related_entity_type: Entity type (share_pack, tenant_pack, etc.)
+        related_entity_id: Entity UUID
+        db_pool: DB pool for logging (optional)
+
+    Returns:
+        True if sent, False if failed
+    """
+    import os
+
+    # Priority: passed param > os.environ (Azure Web App)
+    api_key = sendgrid_api_key or os.environ.get("SENDGRID_API_KEY") or os.environ.get("sendgrid_api_key")
+    if not api_key:
+        logger.warning("SENDGRID_API_KEY not configured — email not sent")
+        return False
+
+    # Deduplicate and filter empty emails
+    clean_emails = list(dict.fromkeys(e.strip() for e in to_emails if e and e.strip() and "@" in e))
+    if not clean_emails:
+        logger.warning("No valid email recipients — email not sent")
+        return False
+
+    # Log PENDING to DB
+    notification_id = uuid4()
+    if db_pool:
+        try:
+            from dbrx_api.workflow.db.repository_notification import NotificationRepository
+
+            notif_repo = NotificationRepository(db_pool.pool if hasattr(db_pool, "pool") else db_pool)
+            await notif_repo.create(
+                notification_id=notification_id,
+                notification_type=notification_type,
+                recipient_email=", ".join(clean_emails),
+                subject=subject,
+                body=html_content[:2000],
+                related_entity_type=related_entity_type,
+                related_entity_id=related_entity_id,
+            )
+        except Exception as db_err:
+            logger.warning(f"Failed to log PENDING notification to DB: {db_err}")
+
+    # Send via SendGrid
+    try:
+        from sendgrid import SendGridAPIClient
+        from sendgrid.helpers.mail import Attachment as SGAttachment
+        from sendgrid.helpers.mail import Disposition
+        from sendgrid.helpers.mail import FileContent
+        from sendgrid.helpers.mail import FileName
+        from sendgrid.helpers.mail import FileType
+        from sendgrid.helpers.mail import Mail
+
+        message = Mail(
+            from_email=from_email,
+            to_emails=clean_emails,
+            subject=subject,
+            html_content=html_content,
+        )
+
+        if attachments:
+            for att in attachments:
+                encoded = base64.b64encode(att["content_bytes"]).decode()
+                sg_att = SGAttachment(
+                    FileContent(encoded),
+                    FileName(att["filename"]),
+                    FileType(att.get("content_type", "application/octet-stream")),
+                    Disposition("attachment"),
+                )
+                message.attachment = sg_att
+
+        sg_client = SendGridAPIClient(api_key)
+        response = sg_client.send(message)
+
+        if response.status_code in (200, 201, 202):
+            logger.info(f"Email sent to {clean_emails} (status={response.status_code})")
+            if db_pool:
+                try:
+                    await notif_repo.mark_sent(notification_id)
+                except Exception:
+                    pass
+            return True
+        else:
+            error_msg = f"SendGrid returned {response.status_code}"
+            logger.error(f"Email failed: {error_msg}")
+            if db_pool:
+                try:
+                    await notif_repo.mark_failed(notification_id, error_msg)
+                except Exception:
+                    pass
+            return False
+
+    except Exception as e:
+        logger.opt(exception=True).error(f"Email send failed: {e}")
+        if db_pool:
+            try:
+                await notif_repo.mark_failed(notification_id, str(e))
+            except Exception:
+                pass
+        return False
+
+
+# ── Email Builders ───────────────────────────────────────────────────────────
+
+
+def _build_row(label: str, value, is_alt: bool = False) -> str:
+    """Build a single table row with alternating background."""
+    bg = "#f8f9fa" if is_alt else "#ffffff"
+    return (
+        f'<tr style="background: {bg};">'
+        f'<td style="padding: 12px 16px; font-size: 14px; color: #555; font-weight: 500; '
+        f'border-bottom: 1px solid #eef0f2; width: 40%;">{label}</td>'
+        f'<td style="padding: 12px 16px; font-size: 14px; color: #1a1a1a; '
+        f'border-bottom: 1px solid #eef0f2;">{value}</td></tr>'
+    )
+
+
+def _build_status_badge(status_label: str, is_failed: bool, has_warnings: bool) -> str:
+    """Build a colored status badge."""
+    if is_failed:
+        bg, color, border = "#fef2f2", "#dc2626", "#fecaca"
+        icon = "&#10060;"
+    elif has_warnings:
+        bg, color, border = "#fffbeb", "#d97706", "#fde68a"
+        icon = "&#9888;&#65039;"
+    else:
+        bg, color, border = "#f0fdf4", "#16a34a", "#bbf7d0"
+        icon = "&#9989;"
+    return (
+        f'<div style="background: {bg}; border: 1px solid {border}; border-radius: 8px; '
+        f'padding: 14px 20px; margin: 20px 0; display: inline-block;">'
+        f'<span style="font-size: 16px; font-weight: 600; color: {color};">'
+        f'{icon}&nbsp;&nbsp;{status_label}</span></div>'
+    )
+
+
+def _build_email_shell(title: str, subtitle: str, body_html: str) -> str:
+    """Wrap body content in the branded email shell."""
+    return f"""
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>
+<body style="margin: 0; padding: 0; background: #f0f2f5; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;">
+<table width="100%" cellpadding="0" cellspacing="0" style="background: #f0f2f5; padding: 30px 0;">
+<tr><td align="center">
+<table width="640" cellpadding="0" cellspacing="0" style="background: #ffffff; border-radius: 12px; overflow: hidden; box-shadow: 0 2px 8px rgba(0,0,0,0.08);">
+
+    <!-- Header -->
+    <tr><td style="background-color: #1e3a5f; padding: 28px 32px;">
+        <h1 style="margin: 0; font-size: 24px; font-weight: 700; color: #ffffff; letter-spacing: -0.3px;">
+            {title}
+        </h1>
+        <p style="margin: 6px 0 0; font-size: 14px; color: #a3bfdb; font-weight: 400;">
+            {subtitle}
+        </p>
+    </td></tr>
+
+    <!-- Body -->
+    <tr><td style="padding: 28px 32px;">
+        {body_html}
+    </td></tr>
+
+    <!-- Footer -->
+    <tr><td style="padding: 20px 32px; background: #f8f9fa; border-top: 1px solid #eef0f2;">
+        <p style="margin: 0; font-size: 12px; color: #9ca3af; text-align: center;">
+            JLL Delta Share API &nbsp;&bull;&nbsp; Automated Notification &nbsp;&bull;&nbsp; Do not reply to this email
+        </p>
+    </td></tr>
+
+</table>
+</td></tr>
+</table>
+</body>
+</html>"""
+
+
+def build_tenant_onboarding_email(
+    tenant_name: str,
+    status: str,
+    result_data: Dict[str, Any],
+    warnings: List[str],
+) -> tuple:
+    """Build tenant onboarding notification email.
+
+    Returns:
+        (subject, html_content) tuple
+    """
+    is_failed = status == "FAILED"
+    has_warnings = bool(warnings)
+    timestamp = datetime.now(timezone.utc).strftime("%B %d, %Y at %H:%M UTC")
+
+    if is_failed:
+        subject = f"[ACTION REQUIRED] Tenant Onboarding Failed — {tenant_name}"
+        status_label = "ONBOARDING FAILED"
+    elif has_warnings:
+        subject = f"[WARNING] Tenant Onboarding — {tenant_name}"
+        status_label = "COMPLETED WITH WARNINGS"
+    else:
+        subject = f"Tenant Onboarding Completed — {tenant_name}"
+        status_label = "COMPLETED SUCCESSFULLY"
+
+    badge = _build_status_badge(status_label, is_failed, has_warnings)
+
+    # Summary table — show all fields for full transparency
+    _tenant_id = result_data.get("TenantId") or result_data.get("tenant_id") or "—"
+    _tenant_pack_id = result_data.get("TenantPackId") or result_data.get("tenant_pack_id") or "—"
+
+    rows_data = [
+        ("Tenant", f"<strong>{tenant_name}</strong>"),
+        ("Tenant ID", f'<code style="font-size: 12px; background: #f1f5f9; padding: 2px 6px; border-radius: 3px;">{_tenant_id}</code>'),
+        ("Tenant Pack ID", f'<code style="font-size: 12px; background: #f1f5f9; padding: 2px 6px; border-radius: 3px;">{_tenant_pack_id}</code>'),
+        ("Requestor", result_data.get("requestor", "—")),
+        ("Projects", ", ".join(f"<strong>{p}</strong>" for p in result_data.get("projects", [])) if result_data.get("projects") else "—"),
+        ("Clients", ", ".join(result_data.get("clients", [])) if result_data.get("clients") else "—"),
+        ("Regions Created", result_data.get("RegionsCreated") or result_data.get("regions_created", 0)),
+        ("Regions Deleted", result_data.get("RegionsDeleted") or result_data.get("regions_deleted", 0)),
+        ("Projects Created", result_data.get("ProjectsCreated") or result_data.get("projects_created", 0)),
+        ("Projects Updated", result_data.get("ProjectsUpdated") or result_data.get("projects_updated", 0)),
+        ("Projects Deleted", result_data.get("ProjectsDeleted") or result_data.get("projects_deleted", 0)),
+        ("Timestamp", timestamp),
+    ]
+    table_rows = "".join(
+        _build_row(label, value, i % 2 == 1)
+        for i, (label, value) in enumerate(rows_data)
+        if value is not None and value != 0 and value != "—"
+    )
+    # Always show Tenant row even if other rows are filtered
+    if not table_rows:
+        table_rows = _build_row("Tenant", f"<strong>{tenant_name}</strong>")
+
+    table_html = (
+        f'<table style="width: 100%; border-collapse: collapse; border-radius: 8px; '
+        f'overflow: hidden; border: 1px solid #eef0f2; margin: 16px 0;">'
+        f'{table_rows}</table>'
+    )
+
+    # Warnings
+    warnings_html = ""
+    if warnings:
+        items = "".join(
+            f'<div style="background: #fffbeb; padding: 10px 14px; margin: 6px 0; border-radius: 6px; '
+            f'font-size: 13px; color: #92400e; border-left: 3px solid #f59e0b;">{w}</div>'
+            for w in warnings
+        )
+        warnings_html = (
+            f'<div style="margin-top: 24px;">'
+            f'<h3 style="margin: 0 0 10px; font-size: 15px; font-weight: 600; color: #92400e;">'
+            f'&#9888;&#65039; Warnings ({len(warnings)})</h3>{items}</div>'
+        )
+
+    # Error
+    error_html = ""
+    if is_failed:
+        error_msg = result_data.get("error", "Unknown error")
+        error_html = (
+            f'<div style="background: #fef2f2; padding: 16px 20px; margin: 20px 0; border-radius: 8px; '
+            f'border: 1px solid #fecaca;">'
+            f'<p style="margin: 0 0 6px; font-size: 13px; font-weight: 600; color: #dc2626; '
+            f'text-transform: uppercase; letter-spacing: 0.5px;">Error Details</p>'
+            f'<p style="margin: 0; font-size: 14px; color: #7f1d1d; line-height: 1.5;">{error_msg}</p></div>'
+        )
+
+    attachment_note = (
+        '<p style="margin: 24px 0 0; font-size: 13px; color: #6b7280;">'
+        '&#128206; The uploaded YAML configuration file is attached for your reference.</p>'
+    )
+
+    body = f"{badge}{table_html}{warnings_html}{error_html}{attachment_note}"
+    html = _build_email_shell("JLL Delta Share", f"Tenant Onboarding Status — {tenant_name}", body)
+    return subject, html
+
+
+def build_sharepack_email(
+    share_pack_name: str,
+    strategy: str,
+    status: str,
+    result_data: Dict[str, Any],
+    warnings: List[str],
+) -> tuple:
+    """Build share pack provisioning notification email.
+
+    Returns:
+        (subject, html_content) tuple
+    """
+    is_failed = status == "FAILED"
+    has_warnings = bool(warnings)
+    timestamp = datetime.now(timezone.utc).strftime("%B %d, %Y at %H:%M UTC")
+
+    if is_failed:
+        subject = f"[ACTION REQUIRED] Share Pack {strategy} Failed — {share_pack_name}"
+        status_label = f"{strategy} PROVISIONING FAILED"
+    elif has_warnings:
+        subject = f"[WARNING] Share Pack {strategy} — {share_pack_name}"
+        status_label = "COMPLETED WITH WARNINGS"
+    else:
+        subject = f"Share Pack {strategy} Completed — {share_pack_name}"
+        status_label = "COMPLETED SUCCESSFULLY"
+
+    badge = _build_status_badge(status_label, is_failed, has_warnings)
+
+    rows_data = [
+        ("Share Pack", f"<strong>{share_pack_name}</strong>"),
+        ("Strategy", f'<span style="background: #e0e7ff; color: #3730a3; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 600;">{strategy}</span>'),
+        ("Requestor", result_data.get("requestor", "—")),
+        ("Recipients", result_data.get("recipients_count", 0)),
+        ("Shares", result_data.get("shares_count", 0)),
+        ("Pipelines", result_data.get("pipelines_count", 0)),
+        ("Timestamp", timestamp),
+    ]
+    table_rows = "".join(
+        _build_row(label, value, i % 2 == 1)
+        for i, (label, value) in enumerate(rows_data)
+        if value and value != 0
+    )
+    table_html = (
+        f'<table style="width: 100%; border-collapse: collapse; border-radius: 8px; '
+        f'overflow: hidden; border: 1px solid #eef0f2; margin: 16px 0;">'
+        f'{table_rows}</table>'
+    )
+
+    warnings_html = ""
+    if warnings:
+        items = "".join(
+            f'<div style="background: #fffbeb; padding: 10px 14px; margin: 6px 0; border-radius: 6px; '
+            f'font-size: 13px; color: #92400e; border-left: 3px solid #f59e0b;">{w}</div>'
+            for w in warnings
+        )
+        warnings_html = (
+            f'<div style="margin-top: 24px;">'
+            f'<h3 style="margin: 0 0 10px; font-size: 15px; font-weight: 600; color: #92400e;">'
+            f'&#9888;&#65039; Warnings ({len(warnings)})</h3>{items}</div>'
+        )
+
+    error_html = ""
+    if is_failed:
+        error_msg = result_data.get("error", "Unknown error")
+        error_html = (
+            f'<div style="background: #fef2f2; padding: 16px 20px; margin: 20px 0; border-radius: 8px; '
+            f'border: 1px solid #fecaca;">'
+            f'<p style="margin: 0 0 6px; font-size: 13px; font-weight: 600; color: #dc2626; '
+            f'text-transform: uppercase; letter-spacing: 0.5px;">Error Details</p>'
+            f'<p style="margin: 0; font-size: 14px; color: #7f1d1d; line-height: 1.5;">{error_msg}</p></div>'
+        )
+
+    attachment_note = (
+        '<p style="margin: 24px 0 0; font-size: 13px; color: #6b7280;">'
+        '&#128206; The uploaded configuration file is attached for your reference.</p>'
+    )
+
+    body = f"{badge}{table_html}{warnings_html}{error_html}{attachment_note}"
+    html = _build_email_shell("JLL Delta Share", f"Share Pack Provisioning — {strategy}", body)
+    return subject, html
+
+
+def build_d2o_activation_email(
+    recipient_name: str,
+    activation_url: str,
+    token_expiry: Optional[str],
+    shares: List[str],
+    share_assets: List[str],
+    requestor: str,
+    event_type: str = "NEW",
+) -> tuple:
+    """Build D2O activation URL notification email for configurators.
+
+    Args:
+        event_type: "NEW" (first creation), "ROTATED" (token rotated),
+                    "EXTENDED" (expiry extended), "UPDATED" (other change)
+
+    Returns:
+        (subject, html_content) tuple
+    """
+    timestamp = datetime.now(timezone.utc).strftime("%B %d, %Y at %H:%M UTC")
+
+    event_labels = {
+        "NEW": ("New Recipient Created", "&#127381; NEW", "#16a34a", "#f0fdf4", "#bbf7d0"),
+        "ROTATED": ("Token Rotated", "&#128260; ROTATED", "#d97706", "#fffbeb", "#fde68a"),
+        "EXTENDED": ("Token Expiry Extended", "&#9200; EXTENDED", "#2563eb", "#eff6ff", "#bfdbfe"),
+        "UPDATED": ("Recipient Updated", "&#128295; UPDATED", "#7c3aed", "#f5f3ff", "#ddd6fe"),
+    }
+    event_desc, event_badge_text, event_color, event_bg, event_border = event_labels.get(
+        event_type, event_labels["UPDATED"]
+    )
+
+    subject = f"[SECURE] D2O {event_desc} — {recipient_name}"
+    expiry_display = token_expiry or "Never expires"
+
+    rows_data = [
+        ("Recipient", f"<strong>{recipient_name}</strong>"),
+        ("Type", '<span style="background: #dbeafe; color: #1e40af; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 600;">D2O (Databricks-to-Open)</span>'),
+        ("Event", f'<span style="background: {event_bg}; color: {event_color}; padding: 2px 10px; border-radius: 4px; font-size: 12px; font-weight: 700; border: 1px solid {event_border};">{event_badge_text}</span>'),
+        ("Token Expiry", expiry_display),
+        ("Requested By", requestor),
+        ("Generated At", timestamp),
+    ]
+    table_rows = "".join(_build_row(label, value, i % 2 == 1) for i, (label, value) in enumerate(rows_data))
+    table_html = (
+        f'<table style="width: 100%; border-collapse: collapse; border-radius: 8px; '
+        f'overflow: hidden; border: 1px solid #eef0f2; margin: 16px 0;">'
+        f'{table_rows}</table>'
+    )
+
+    # Activation URL — prominent display
+    url_box = (
+        f'<div style="background: linear-gradient(135deg, #eff6ff 0%, #dbeafe 100%); '
+        f'border: 2px solid #93c5fd; border-radius: 10px; padding: 24px; margin: 20px 0; text-align: center;">'
+        f'<p style="margin: 0 0 10px; font-size: 11px; font-weight: 700; color: #6b7280; '
+        f'text-transform: uppercase; letter-spacing: 1.5px;">Activation URL</p>'
+        f'<p style="margin: 0; font-size: 14px; word-break: break-all; color: #1d4ed8; '
+        f'font-weight: 600; line-height: 1.6;">{activation_url}</p></div>'
+    )
+
+    # Security notice
+    security_notice = (
+        '<div style="background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; '
+        'padding: 14px 18px; margin: 20px 0;">'
+        '<p style="margin: 0; font-size: 13px; color: #92400e; line-height: 1.5;">'
+        '<strong>&#128274; Security Notice:</strong> This activation URL provides access to shared data. '
+        'Share it only with the intended recipient through a secure channel. '
+        'Do not forward this email to unauthorized parties.</p></div>'
+    )
+
+    # Shares list
+    shares_html = ""
+    if shares:
+        items = "".join(
+            f'<div style="background: #f0fdf4; padding: 8px 12px; margin: 4px 0; border-radius: 6px; '
+            f'font-size: 13px; color: #166534; border-left: 3px solid #22c55e;">{s}</div>'
+            for s in shares
+        )
+        shares_html = (
+            f'<div style="margin-top: 24px;">'
+            f'<h3 style="margin: 0 0 10px; font-size: 15px; font-weight: 600; color: #1a1a1a;">'
+            f'&#128194; Shares Attached</h3>{items}</div>'
+        )
+
+    # Assets list
+    assets_html = ""
+    if share_assets:
+        items = "".join(
+            f'<div style="background: #f8f9fa; padding: 6px 12px; margin: 3px 0; border-radius: 4px; '
+            f'font-size: 12px; color: #374151; font-family: \'Courier New\', monospace;">{a}</div>'
+            for a in share_assets[:20]
+        )
+        extra = ""
+        if len(share_assets) > 20:
+            extra = f'<p style="font-size: 12px; color: #6b7280; margin: 6px 0 0;">... and {len(share_assets) - 20} more assets</p>'
+        assets_html = (
+            f'<div style="margin-top: 24px;">'
+            f'<h3 style="margin: 0 0 10px; font-size: 15px; font-weight: 600; color: #1a1a1a;">'
+            f'&#128451; Accessible Share Assets</h3>{items}{extra}</div>'
+        )
+
+    body = f"{_build_status_badge(event_desc.upper(), False, False)}{table_html}{url_box}{security_notice}{shares_html}{assets_html}"
+    html = _build_email_shell("JLL Delta Share", "D2O Recipient Activation", body)
+    return subject, html

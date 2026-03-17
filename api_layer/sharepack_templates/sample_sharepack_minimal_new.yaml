@@ -1,0 +1,67 @@
+# ============================================================================
+# MINIMAL Share Pack — NEW Strategy
+# ============================================================================
+#
+# Assumes tenant is already onboarded via tenant onboarding YAML.
+# Only the minimum required fields are shown.
+#
+# Prerequisites:
+#   1. Tenant onboarded (tenant_name + regions registered)
+#   2. workspace_url matches registered tenant_region
+#   3. ServiceNow ticket approved
+#
+# ============================================================================
+
+metadata:
+  requestor: jane.smith@jll.com
+  tenant: "Global Data Platform"                  # Must match onboarded tenant_name
+  project_name: "Q1 Sales Sharing"
+  strategy: "NEW"
+  delta_share_region: "AM"                         # Must match onboarded region
+  workspace_url: "https://adb-1234567890123456.12.azuredatabricks.net"
+  approver_status: approved
+  servicenow: "INC0012345"
+
+# ── Recipients ──────────────────────────────────────────────────────────────
+# Define who receives the data. Minimum: name + type.
+recipient:
+  # D2D — internal Databricks workspace
+  - name: analytics_team
+    type: D2D
+    recipient_databricks_org: "aws:us-west-2:a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+
+  # D2O — external partner (token-based)
+  - name: partner_acme
+    type: D2O
+    token_expiry: 30
+    token_rotation: true
+
+# ── Shares ──────────────────────────────────────────────────────────────────
+# Define what data to share. Minimum: name + share_assets + pipelines.
+share:
+  - name: sales_data_share
+    share_assets:
+      - prod_catalog.sales.daily_transactions
+      - prod_catalog.sales.customer_orders
+    recipients:
+      - analytics_team
+      - partner_acme
+    delta_share:
+      ext_catalog_name: ext_sales
+      ext_schema_name: shared
+    pipelines:
+      # Pipeline per source asset — minimum fields shown
+      - name_prefix: txn_sync
+        source_asset: prod_catalog.sales.daily_transactions
+        scd_type: "2"
+        key_columns: "txn_id"
+        schedule:
+          cron: "0 0 2 * * ?"
+          timezone: "UTC"
+
+      - name_prefix: orders_sync
+        source_asset: prod_catalog.sales.customer_orders
+        scd_type: "1"
+        schedule:
+          cron: "0 0 */6 * * ?"
+          timezone: "UTC"

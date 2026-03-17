@@ -73,6 +73,7 @@ class SharePackQueueClient:
             Exception: If queue operation fails
         """
         message = {
+            "message_type": "share_pack",
             "share_pack_id": share_pack_id,
             "share_pack_name": share_pack_name,
         }
@@ -82,6 +83,20 @@ class SharePackQueueClient:
             logger.info(f"Enqueued share pack for provisioning: {share_pack_id}")
         except Exception as e:
             logger.error(f"Failed to enqueue share pack {share_pack_id}: {e}")
+            raise
+
+    def enqueue_tenant_pack(self, tenant_pack_id: str, tenant_name: str) -> None:
+        """Enqueue a tenant pack for async onboarding processing."""
+        message = {
+            "message_type": "tenant_pack",
+            "tenant_pack_id": tenant_pack_id,
+            "tenant_name": tenant_name,
+        }
+        try:
+            self.client.send_message(json.dumps(message))
+            logger.info(f"Enqueued tenant pack for onboarding: {tenant_pack_id} ({tenant_name})")
+        except Exception as e:
+            logger.error(f"Failed to enqueue tenant pack {tenant_pack_id}: {e}")
             raise
 
     def receive_messages(

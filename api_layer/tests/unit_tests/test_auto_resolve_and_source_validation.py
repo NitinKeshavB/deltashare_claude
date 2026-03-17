@@ -9,13 +9,11 @@ Covers:
 - _sync_share_to_db: retry on first failure, header surfacing on final failure
 """
 
-import asyncio
 from unittest.mock import AsyncMock
 from unittest.mock import MagicMock
 from unittest.mock import patch
 
 import pytest
-
 
 # ---------------------------------------------------------------------------
 # Part 1: auto_resolve_pipelines_for_assets
@@ -179,11 +177,19 @@ class TestAutoResolvePipelinesForAssets:
         async def source_lookup(asset, include_deleted=False):
             if asset == "prod.silver.orders":
                 return [
-                    {"pipeline_name": "orders_pipe", "source_table": "prod.silver.orders", "target_table": "ext.sch.orders"}
+                    {
+                        "pipeline_name": "orders_pipe",
+                        "source_table": "prod.silver.orders",
+                        "target_table": "ext.sch.orders",
+                    }
                 ]
             elif asset == "prod.silver.products":
                 return [
-                    {"pipeline_name": "products_pipe", "source_table": "prod.silver.products", "target_table": "ext.sch.products"}
+                    {
+                        "pipeline_name": "products_pipe",
+                        "source_table": "prod.silver.products",
+                        "target_table": "ext.sch.products",
+                    }
                 ]
             return []
 
@@ -419,7 +425,9 @@ class TestSyncShareToDbRetry:
         with (
             patch("dbrx_api.routes.routes_share.get_shares") as mock_get,
             patch("dbrx_api.routes.routes_share._sync_share_to_db.__module__", "dbrx_api.routes.routes_share"),
-            patch("dbrx_api.dltshr.share.get_share_objects", return_value={"tables": ["t1"], "views": [], "schemas": []}),
+            patch(
+                "dbrx_api.dltshr.share.get_share_objects", return_value={"tables": ["t1"], "views": [], "schemas": []}
+            ),
             patch("dbrx_api.dltshr.share.get_share_recipients", return_value=["r1"]),
             patch("dbrx_api.workflow.db.repository_share.ShareRepository") as mock_repo_cls,
         ):
@@ -477,9 +485,9 @@ class TestUpdateStrategyValidationCalls:
         source = inspect.getsource(provisioning_update.provision_sharepack_update)
         auto_resolve_pos = source.find("auto_resolve_pipelines_for_assets")
         validate_config_pos = source.find("validate_sharepack_config")
-        assert auto_resolve_pos < validate_config_pos, (
-            "auto_resolve_pipelines_for_assets must be called before validate_sharepack_config"
-        )
+        assert (
+            auto_resolve_pos < validate_config_pos
+        ), "auto_resolve_pipelines_for_assets must be called before validate_sharepack_config"
 
     def test_validate_source_access_called_after_uniqueness_check(self):
         """Verify validate_source_asset_access is called after validate_pipeline_source_uniqueness."""
@@ -490,9 +498,9 @@ class TestUpdateStrategyValidationCalls:
         source = inspect.getsource(provisioning_update.provision_sharepack_update)
         uniqueness_pos = source.find("validate_pipeline_source_uniqueness")
         source_access_pos = source.find("validate_source_asset_access")
-        assert uniqueness_pos < source_access_pos, (
-            "validate_source_asset_access must be called after validate_pipeline_source_uniqueness"
-        )
+        assert (
+            uniqueness_pos < source_access_pos
+        ), "validate_source_asset_access must be called after validate_pipeline_source_uniqueness"
 
 
 # ---------------------------------------------------------------------------
@@ -539,10 +547,20 @@ class TestVerifyPipelineAgainstDatabricks:
 
         pipeline_repo = AsyncMock()
         pipeline_repo.list_by_databricks_pipeline_id.return_value = [
-            {"pipeline_id": "pid-1", "share_id": "sid-1", "share_pack_id": "spid-1",
-             "pipeline_name": "p1", "source_table": "src", "target_table": "ext.sch.tbl",
-             "scd_type": "2", "key_columns": "", "schedule_type": "CRON",
-             "cron_expression": "", "timezone": "UTC", "serverless": False},
+            {
+                "pipeline_id": "pid-1",
+                "share_id": "sid-1",
+                "share_pack_id": "spid-1",
+                "pipeline_name": "p1",
+                "source_table": "src",
+                "target_table": "ext.sch.tbl",
+                "scd_type": "2",
+                "key_columns": "",
+                "schedule_type": "CRON",
+                "cron_expression": "",
+                "timezone": "UTC",
+                "serverless": False,
+            },
         ]
 
         mock_spec = MagicMock()

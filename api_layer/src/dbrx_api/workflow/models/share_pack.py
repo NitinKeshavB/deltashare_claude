@@ -24,25 +24,25 @@ from pydantic import model_validator
 class SharePackMetadata(BaseModel):
     """Share pack metadata (tenant, project, request context)."""
 
+    # ── Required fields (must be in every share pack YAML) ──────────────
+    requestor: str  # Email of person submitting
+    business_line: str = Field(alias="tenant")  # Must match onboarded tenant_name; accepts 'tenant' or 'business_line'
+    delta_share_region: str  # AM or EMEA (must match onboarded region)
+    workspace_url: str  # Must match registered tenant_region workspace_url
+    servicenow_ticket: str = Field(alias="servicenow")  # ServiceNow ticket
+    approver_status: str = "approved"  # approved | declined | request_more_info | pending
+    strategy: str = "NEW"  # NEW | UPDATE | DELETE
+
+    # ── Optional fields (auto-populated from tenant/project DB if omitted) ─
+    project_name: Optional[str] = None  # Resolves to project under tenant
+    description: Optional[str] = None  # Share pack description
+    client: Optional[str] = None  # Client name
+    configurator: Optional[str] = None  # AD group or emails (from project if omitted)
+    approver: Optional[str] = None  # AD group or emails (from project if omitted)
+    executive_team: Optional[str] = None  # AD group or emails (from tenant if omitted)
+    contact_email: Optional[str] = None  # Defaults to requestor if omitted
     version: str = "1.0"
     last_updated: Optional[str] = None
-    owner: Optional[str] = None
-    contact_email: str  # Contact email (required)
-    business_line: str  # Tenant name
-    delta_share_region: str  # AM or EMEA
-    configurator: str  # AD group or comma-separated emails
-    approver: str  # AD group or comma-separated emails
-    executive_team: str  # AD group or comma-separated emails
-    approver_status: str = "approved"  # approved | declined | request_more_info | pending
-    requestor: str  # Email of person submitting
-    strategy: str = (
-        "NEW"  # Optional. NEW (default) or UPDATE = provision; DELETE = teardown. Omit for normal provisioning.
-    )
-    workspace_url: str  # Databricks workspace URL for provisioning (required)
-    servicenow_ticket: str = Field(alias="servicenow")  # ServiceNow ticket number or link (required)
-    project_name: Optional[str] = None  # Project name (used for tenant/project resolution and stable name)
-    description: Optional[str] = None  # Share pack description
-    client: Optional[str] = None  # Client name (e.g. customer identifier)
 
     class Config:
         populate_by_name = True  # Allow both 'servicenow_ticket' and 'servicenow'

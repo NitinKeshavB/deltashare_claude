@@ -12,37 +12,25 @@ Covers:
 """
 
 from types import SimpleNamespace
-from typing import (
-    Any,
-    Dict,
-    List,
-    Optional,
-)
-from unittest.mock import (
-    AsyncMock,
-    MagicMock,
-    call,
-    patch,
-)
-from uuid import (
-    UUID,
-    uuid4,
-)
+from typing import Any
+from typing import Dict
+from typing import List
+from typing import Optional
+from unittest.mock import AsyncMock
+from unittest.mock import MagicMock
+from unittest.mock import patch
+from uuid import UUID
+from uuid import uuid4
 
 import pytest
-
-from dbrx_api.workflow.orchestrator.provisioning_delete import (
-    _candidates_from_db,
-    _candidates_from_databricks,
-    _delete_explicit_pipeline,
-    _delete_implicit_pipelines,
-    _load_db_records,
-    _persist_soft_deletes,
-    _process_share,
-    _share_specs_from_config,
-    provision_sharepack_delete,
-)
-
+from dbrx_api.workflow.orchestrator.provisioning_delete import _candidates_from_db
+from dbrx_api.workflow.orchestrator.provisioning_delete import _delete_explicit_pipeline
+from dbrx_api.workflow.orchestrator.provisioning_delete import _delete_implicit_pipelines
+from dbrx_api.workflow.orchestrator.provisioning_delete import _load_db_records
+from dbrx_api.workflow.orchestrator.provisioning_delete import _persist_soft_deletes
+from dbrx_api.workflow.orchestrator.provisioning_delete import _process_share
+from dbrx_api.workflow.orchestrator.provisioning_delete import _share_specs_from_config
+from dbrx_api.workflow.orchestrator.provisioning_delete import provision_sharepack_delete
 
 WORKSPACE_URL = "https://adb-test.azuredatabricks.net"
 SHARE_PACK_ID = str(uuid4())
@@ -224,9 +212,7 @@ class TestLoadDbRecords:
         share_rec = _share_record("share_a", SHARE_ID_A)
         share_repo = _make_share_repo(shares={"share_a": [share_rec]})
 
-        name_to_share, pips_list, sid_to_pips = await _load_db_records(
-            [("share_a", [])], share_repo, pipeline_repo
-        )
+        name_to_share, pips_list, sid_to_pips = await _load_db_records([("share_a", [])], share_repo, pipeline_repo)
 
         assert "share_a" in name_to_share
         assert len(pips_list) == 1
@@ -244,9 +230,7 @@ class TestLoadDbRecords:
         share_rec = _share_record("share_a", SHARE_ID_A)
         share_repo = _make_share_repo(shares={"share_a": [share_rec]})
 
-        _, pips_list, sid_to_pips = await _load_db_records(
-            [("share_a", [])], share_repo, pipeline_repo
-        )
+        _, pips_list, sid_to_pips = await _load_db_records([("share_a", [])], share_repo, pipeline_repo)
 
         assert len(pips_list) == 1
         pipeline_repo.list_by_share_id.assert_awaited_once_with(SHARE_ID_A)
@@ -263,9 +247,7 @@ class TestLoadDbRecords:
         share_rec = _share_record("share_a", SHARE_ID_A)
         share_repo = _make_share_repo(shares={"share_a": [share_rec]})
 
-        _, pips_list, _ = await _load_db_records(
-            [("share_a", [])], share_repo, pipeline_repo
-        )
+        _, pips_list, _ = await _load_db_records([("share_a", [])], share_repo, pipeline_repo)
 
         assert len(pips_list) == 1
         pipeline_repo.list_by_share_pack.assert_awaited()
@@ -276,9 +258,7 @@ class TestLoadDbRecords:
         pipeline_repo = _make_pipeline_repo()
         share_repo = _make_share_repo(shares={})
 
-        name_to_share, pips_list, _ = await _load_db_records(
-            [("unknown_share", [])], share_repo, pipeline_repo
-        )
+        name_to_share, pips_list, _ = await _load_db_records([("unknown_share", [])], share_repo, pipeline_repo)
 
         assert "unknown_share" not in name_to_share
         assert pips_list == []
@@ -363,9 +343,7 @@ class TestDeleteExplicitPipeline:
         """When another share references the same databricks_pipeline_id, Databricks is untouched."""
         mock_search.return_value = [_dbrx_pipeline("pipe_a", DBRX_PID_1)]
         other_share_record = _pipe_record("pipe_a", uuid4(), SHARE_ID_B, DBRX_PID_1)
-        pipeline_repo = _make_pipeline_repo(
-            pipelines_by_dbrx_id={DBRX_PID_1: [other_share_record]}
-        )
+        pipeline_repo = _make_pipeline_repo(pipelines_by_dbrx_id={DBRX_PID_1: [other_share_record]})
         pending: list = []
 
         await _delete_explicit_pipeline(
@@ -396,9 +374,7 @@ class TestDeleteExplicitPipeline:
         mock_search.return_value = [_dbrx_pipeline("pipe_a", DBRX_PID_1)]
         rec_a = _pipe_record("pipe_a", PIPELINE_ID_1, SHARE_ID_A, DBRX_PID_1)
         rec_b = _pipe_record("pipe_a", PIPELINE_ID_2, SHARE_ID_B, DBRX_PID_1)
-        pipeline_repo = _make_pipeline_repo(
-            pipelines_by_dbrx_id={DBRX_PID_1: [rec_a, rec_b]}
-        )
+        pipeline_repo = _make_pipeline_repo(pipelines_by_dbrx_id={DBRX_PID_1: [rec_a, rec_b]})
         pending: list = []
 
         await _delete_explicit_pipeline(
@@ -427,9 +403,7 @@ class TestDeleteExplicitPipeline:
         """Pipeline not found in Databricks → DB record is still soft-deleted."""
         mock_search.return_value = []
         pipe_rec = _pipe_record("pipe_gone", PIPELINE_ID_1, SHARE_ID_A, DBRX_PID_1)
-        pipeline_repo = _make_pipeline_repo(
-            pipelines_by_name={"pipe_gone": [pipe_rec]}
-        )
+        pipeline_repo = _make_pipeline_repo(pipelines_by_name={"pipe_gone": [pipe_rec]})
         pending: list = []
 
         await _delete_explicit_pipeline(

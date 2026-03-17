@@ -128,6 +128,10 @@ class Settings(BaseSettings):
     notification_from_email: str = "deltashare-noreply@jll.com"
     """From email address for notifications."""
 
+    # SendGrid Settings
+    sendgrid_api_key: Optional[str] = None
+    """SendGrid API key for email notifications."""
+
     # Azure Cost Management
     azure_subscription_id: Optional[str] = None
     """Azure subscription ID for cost collection."""

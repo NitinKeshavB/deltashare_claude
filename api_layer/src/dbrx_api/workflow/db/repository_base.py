@@ -301,21 +301,8 @@ class BaseRepository:
             old_values: Previous values (for updates/deletes)
             new_values: New values (for creates/updates)
         """
-        import json
-
-        await conn.execute(
-            """
-            INSERT INTO deltashare.audit_trail
-                (entity_type, entity_id, action, performed_by, old_values, new_values)
-            VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb)
-            """,
-            self.table,
-            entity_id,
-            action,
-            performed_by,
-            json.dumps(old_values, default=str) if old_values else None,
-            json.dumps(new_values, default=str) if new_values else None,
-        )
+        # PARKED: audit_trail table deferred to a future phase.
+        # SCD Type 2 versioning provides full history in the meantime.
 
     async def exists(self, entity_id: UUID, include_deleted: bool = False) -> bool:
         """

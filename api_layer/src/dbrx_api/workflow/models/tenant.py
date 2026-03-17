@@ -14,16 +14,17 @@ from pydantic import Field
 
 
 class Tenant(BaseModel):
-    """Tenant (Business Line) database model."""
+    """Tenant database model."""
 
     record_id: UUID
     tenant_id: UUID
-    business_line_name: str
+    tenant_name: str
     short_name: Optional[str] = None
     executive_team: List[str] = Field(default_factory=list)  # From JSONB
-    configurator_ad_group: List[str] = Field(default_factory=list)  # From JSONB
-    owner: Optional[str] = None
-    contact_email: Optional[str] = None
+    configurator_team: List[str] = Field(default_factory=list)  # From JSONB
+    requestor_email: Optional[str] = None
+    source_workspace_urls: List[str] = Field(default_factory=list)  # From JSONB
+    source_workspace_ids: List[str] = Field(default_factory=list)  # Auto-extracted from URLs
 
     # SCD2 columns
     is_deleted: bool = False

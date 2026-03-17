@@ -1,0 +1,88 @@
+# ============================================================================
+# TENANT ONBOARDING — UPDATE (Modify existing tenant)
+# ============================================================================
+#
+# Upload via POST /api/workflow/sharepack/upload_and_validate
+# Auto-detected by the presence of the 'tenant' key.
+# System detects tenant already exists and applies update rules.
+#
+# UPDATE RULES:
+# ┌──────────────────────┬─────────────────────────────────────────────────┐
+# │ Field                │ Rule                                            │
+# ├──────────────────────┼─────────────────────────────────────────────────┤
+# │ TENANT                                                                │
+# ├──────────────────────┼─────────────────────────────────────────────────┤
+# │ tenant_name          │ Immutable (identifier, cannot change)           │
+# │ short_name           │ Overwrite (latest value wins)                   │
+# │ requestor_email      │ Overwrite (new SCD2 version created)            │
+# │ executive_team       │ Append only (use _to_remove to remove)          │
+# │ configurator_team    │ Append only (use _to_remove to remove)          │
+# │ source_workspace_ids │ Append only (use _to_remove to remove)          │
+# ├──────────────────────┼─────────────────────────────────────────────────┤
+# │ REGION                                                                │
+# ├──────────────────────┼─────────────────────────────────────────────────┤
+# │ workspace_url        │ Immutable (use CRUD API to update)              │
+# │ New region           │ Created if not present                          │
+# ├──────────────────────┼─────────────────────────────────────────────────┤
+# │ PROJECT                                                               │
+# ├──────────────────────┼─────────────────────────────────────────────────┤
+# │ client               │ Immutable (cannot change after creation)        │
+# │ description          │ Overwrite (latest value wins)                   │
+# │ requestor_email      │ Overwrite (new SCD2 version created)            │
+# │ approver             │ Append only (use approver_to_remove to remove)  │
+# │ configurator         │ Append only (use configurator_to_remove)        │
+# └──────────────────────┴─────────────────────────────────────────────────┘
+#
+# ============================================================================
+
+tenant:
+  # Must match existing tenant (lookup key)
+  tenant_name: "Global Data Platform"
+
+  # Overwrite: new value replaces old
+  short_name: "GDP-v2"
+  requestor_email: new-admin@jll.com
+
+  # Append: these are ADDED to existing lists (not replaced)
+  executive_team: new-exec@jll.com
+  configurator_team: new-configurator@jll.com
+
+  # Remove: these are REMOVED from existing lists
+  executive_team_to_remove:
+    - old-exec@jll.com
+  configurator_team_to_remove:
+    - former-configurator@jll.com
+
+  # Append: new workspace IDs added to existing list
+  source_workspace_ids:
+    - "adb-new-workspace-id"
+
+  # Remove: old workspace IDs removed from list
+  source_workspace_ids_to_remove:
+    - "adb-decommissioned-workspace"
+
+# Regions: new regions created, existing validated (workspace_url immutable)
+regions:
+  - region: AM
+    workspace_url: "https://adb-1234567890123456.12.azuredatabricks.net"
+
+projects:
+  # Existing project — applies update rules
+  - name: "JLL Enterprise Data Share"
+    description: "Updated description for Q2 2026"      # Overwrite
+    # client: "JLL Corporate"                            # Immutable — omit or keep same
+    approver: new-approver@jll.com                       # Appended to existing list
+    configurator: new-eng@jll.com                        # Appended to existing list
+    requestor_email: new-requestor@jll.com               # Overwrite (SCD2 version)
+    approver_to_remove:
+      - old-approver@jll.com
+    configurator_to_remove:
+      - old-configurator@jll.com
+
+  # New project — created fresh with all fields
+  - name: "New Analytics Project"
+    description: "New project added during tenant update"
+    client: "JLL Analytics"
+    approver: analytics-governance@jll.com
+    configurator: analytics-engineering@jll.com
+    requestor_email: analyst@jll.com
