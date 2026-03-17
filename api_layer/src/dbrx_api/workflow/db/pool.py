@@ -45,7 +45,7 @@ class DomainDBPool:
         "job_metrics",
         "project_costs",
         "sync_jobs",
-        "notifications"
+        "notifications",
     }
 
     def __init__(self, connection_string: str):
