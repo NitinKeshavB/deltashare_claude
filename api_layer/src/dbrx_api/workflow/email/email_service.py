@@ -194,7 +194,7 @@ def _build_status_badge(status_label: str, is_failed: bool, has_warnings: bool) 
         f'<div style="background: {bg}; border: 1px solid {border}; border-radius: 8px; '
         f'padding: 14px 20px; margin: 20px 0; display: inline-block;">'
         f'<span style="font-size: 16px; font-weight: 600; color: {color};">'
-        f'{icon}&nbsp;&nbsp;{status_label}</span></div>'
+        f"{icon}&nbsp;&nbsp;{status_label}</span></div>"
     )
 
 
@@ -271,10 +271,21 @@ def build_tenant_onboarding_email(
 
     rows_data = [
         ("Tenant", f"<strong>{tenant_name}</strong>"),
-        ("Tenant ID", f'<code style="font-size: 12px; background: #f1f5f9; padding: 2px 6px; border-radius: 3px;">{_tenant_id}</code>'),
-        ("Tenant Pack ID", f'<code style="font-size: 12px; background: #f1f5f9; padding: 2px 6px; border-radius: 3px;">{_tenant_pack_id}</code>'),
+        (
+            "Tenant ID",
+            f'<code style="font-size: 12px; background: #f1f5f9; padding: 2px 6px; border-radius: 3px;">{_tenant_id}</code>',
+        ),
+        (
+            "Tenant Pack ID",
+            f'<code style="font-size: 12px; background: #f1f5f9; padding: 2px 6px; border-radius: 3px;">{_tenant_pack_id}</code>',
+        ),
         ("Requestor", result_data.get("requestor", "—")),
-        ("Projects", ", ".join(f"<strong>{p}</strong>" for p in result_data.get("projects", [])) if result_data.get("projects") else "—"),
+        (
+            "Projects",
+            ", ".join(f"<strong>{p}</strong>" for p in result_data.get("projects", []))
+            if result_data.get("projects")
+            else "—",
+        ),
         ("Clients", ", ".join(result_data.get("clients", [])) if result_data.get("clients") else "—"),
         ("Regions Created", result_data.get("RegionsCreated") or result_data.get("regions_created", 0)),
         ("Regions Deleted", result_data.get("RegionsDeleted") or result_data.get("regions_deleted", 0)),
@@ -295,7 +306,7 @@ def build_tenant_onboarding_email(
     table_html = (
         f'<table style="width: 100%; border-collapse: collapse; border-radius: 8px; '
         f'overflow: hidden; border: 1px solid #eef0f2; margin: 16px 0;">'
-        f'{table_rows}</table>'
+        f"{table_rows}</table>"
     )
 
     # Warnings
@@ -309,7 +320,7 @@ def build_tenant_onboarding_email(
         warnings_html = (
             f'<div style="margin-top: 24px;">'
             f'<h3 style="margin: 0 0 10px; font-size: 15px; font-weight: 600; color: #92400e;">'
-            f'&#9888;&#65039; Warnings ({len(warnings)})</h3>{items}</div>'
+            f"&#9888;&#65039; Warnings ({len(warnings)})</h3>{items}</div>"
         )
 
     # Error
@@ -326,7 +337,7 @@ def build_tenant_onboarding_email(
 
     attachment_note = (
         '<p style="margin: 24px 0 0; font-size: 13px; color: #6b7280;">'
-        '&#128206; The uploaded YAML configuration file is attached for your reference.</p>'
+        "&#128206; The uploaded YAML configuration file is attached for your reference.</p>"
     )
 
     body = f"{badge}{table_html}{warnings_html}{error_html}{attachment_note}"
@@ -364,7 +375,10 @@ def build_sharepack_email(
 
     rows_data = [
         ("Share Pack", f"<strong>{share_pack_name}</strong>"),
-        ("Strategy", f'<span style="background: #e0e7ff; color: #3730a3; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 600;">{strategy}</span>'),
+        (
+            "Strategy",
+            f'<span style="background: #e0e7ff; color: #3730a3; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 600;">{strategy}</span>',
+        ),
         ("Requestor", result_data.get("requestor", "—")),
         ("Recipients", result_data.get("recipients_count", 0)),
         ("Shares", result_data.get("shares_count", 0)),
@@ -372,14 +386,12 @@ def build_sharepack_email(
         ("Timestamp", timestamp),
     ]
     table_rows = "".join(
-        _build_row(label, value, i % 2 == 1)
-        for i, (label, value) in enumerate(rows_data)
-        if value and value != 0
+        _build_row(label, value, i % 2 == 1) for i, (label, value) in enumerate(rows_data) if value and value != 0
     )
     table_html = (
         f'<table style="width: 100%; border-collapse: collapse; border-radius: 8px; '
         f'overflow: hidden; border: 1px solid #eef0f2; margin: 16px 0;">'
-        f'{table_rows}</table>'
+        f"{table_rows}</table>"
     )
 
     warnings_html = ""
@@ -392,7 +404,7 @@ def build_sharepack_email(
         warnings_html = (
             f'<div style="margin-top: 24px;">'
             f'<h3 style="margin: 0 0 10px; font-size: 15px; font-weight: 600; color: #92400e;">'
-            f'&#9888;&#65039; Warnings ({len(warnings)})</h3>{items}</div>'
+            f"&#9888;&#65039; Warnings ({len(warnings)})</h3>{items}</div>"
         )
 
     error_html = ""
@@ -408,7 +420,7 @@ def build_sharepack_email(
 
     attachment_note = (
         '<p style="margin: 24px 0 0; font-size: 13px; color: #6b7280;">'
-        '&#128206; The uploaded configuration file is attached for your reference.</p>'
+        "&#128206; The uploaded configuration file is attached for your reference.</p>"
     )
 
     body = f"{badge}{table_html}{warnings_html}{error_html}{attachment_note}"
@@ -451,8 +463,14 @@ def build_d2o_activation_email(
 
     rows_data = [
         ("Recipient", f"<strong>{recipient_name}</strong>"),
-        ("Type", '<span style="background: #dbeafe; color: #1e40af; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 600;">D2O (Databricks-to-Open)</span>'),
-        ("Event", f'<span style="background: {event_bg}; color: {event_color}; padding: 2px 10px; border-radius: 4px; font-size: 12px; font-weight: 700; border: 1px solid {event_border};">{event_badge_text}</span>'),
+        (
+            "Type",
+            '<span style="background: #dbeafe; color: #1e40af; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 600;">D2O (Databricks-to-Open)</span>',
+        ),
+        (
+            "Event",
+            f'<span style="background: {event_bg}; color: {event_color}; padding: 2px 10px; border-radius: 4px; font-size: 12px; font-weight: 700; border: 1px solid {event_border};">{event_badge_text}</span>',
+        ),
         ("Token Expiry", expiry_display),
         ("Requested By", requestor),
         ("Generated At", timestamp),
@@ -461,7 +479,7 @@ def build_d2o_activation_email(
     table_html = (
         f'<table style="width: 100%; border-collapse: collapse; border-radius: 8px; '
         f'overflow: hidden; border: 1px solid #eef0f2; margin: 16px 0;">'
-        f'{table_rows}</table>'
+        f"{table_rows}</table>"
     )
 
     # Activation URL — prominent display
@@ -479,9 +497,9 @@ def build_d2o_activation_email(
         '<div style="background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; '
         'padding: 14px 18px; margin: 20px 0;">'
         '<p style="margin: 0; font-size: 13px; color: #92400e; line-height: 1.5;">'
-        '<strong>&#128274; Security Notice:</strong> This activation URL provides access to shared data. '
-        'Share it only with the intended recipient through a secure channel. '
-        'Do not forward this email to unauthorized parties.</p></div>'
+        "<strong>&#128274; Security Notice:</strong> This activation URL provides access to shared data. "
+        "Share it only with the intended recipient through a secure channel. "
+        "Do not forward this email to unauthorized parties.</p></div>"
     )
 
     # Shares list
@@ -495,7 +513,7 @@ def build_d2o_activation_email(
         shares_html = (
             f'<div style="margin-top: 24px;">'
             f'<h3 style="margin: 0 0 10px; font-size: 15px; font-weight: 600; color: #1a1a1a;">'
-            f'&#128194; Shares Attached</h3>{items}</div>'
+            f"&#128194; Shares Attached</h3>{items}</div>"
         )
 
     # Assets list
@@ -503,7 +521,7 @@ def build_d2o_activation_email(
     if share_assets:
         items = "".join(
             f'<div style="background: #f8f9fa; padding: 6px 12px; margin: 3px 0; border-radius: 4px; '
-            f'font-size: 12px; color: #374151; font-family: \'Courier New\', monospace;">{a}</div>'
+            f"font-size: 12px; color: #374151; font-family: 'Courier New', monospace;\">{a}</div>"
             for a in share_assets[:20]
         )
         extra = ""
@@ -512,7 +530,7 @@ def build_d2o_activation_email(
         assets_html = (
             f'<div style="margin-top: 24px;">'
             f'<h3 style="margin: 0 0 10px; font-size: 15px; font-weight: 600; color: #1a1a1a;">'
-            f'&#128451; Accessible Share Assets</h3>{items}{extra}</div>'
+            f"&#128451; Accessible Share Assets</h3>{items}{extra}</div>"
         )
 
     body = f"{_build_status_badge(event_desc.upper(), False, False)}{table_html}{url_box}{security_notice}{shares_html}{assets_html}"

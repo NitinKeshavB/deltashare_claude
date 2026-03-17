@@ -5,11 +5,6 @@ Sends activation URL emails to configurators when D2O tokens are created/rotated
 Logs email_sent + emailed_at to recipient_activation_tokens table.
 """
 
-import json
-from datetime import datetime
-from datetime import timezone
-from typing import Any
-from typing import Dict
 from typing import List
 from typing import Optional
 from uuid import UUID
@@ -75,6 +70,7 @@ async def notify_d2o_activation(
             if not sendgrid_api_key:
                 try:
                     from dbrx_api.settings import Settings
+
                     sendgrid_api_key = Settings().sendgrid_api_key
                 except Exception:
                     pass

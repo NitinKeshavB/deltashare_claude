@@ -9,7 +9,6 @@ import json
 import re
 from typing import Any
 from typing import Dict
-from typing import List
 from typing import Optional
 from uuid import UUID
 from uuid import uuid4
@@ -80,7 +79,10 @@ async def process_tenant_onboarding(
             _validate_email(v, field_name)
 
     _validate_email_list(tenant_config.get("executive_team"), "tenant.executive_team")
-    _validate_email_list(tenant_config.get("configurator_team") or tenant_config.get("configurator_ad_group"), "tenant.configurator_team")
+    _validate_email_list(
+        tenant_config.get("configurator_team") or tenant_config.get("configurator_ad_group"),
+        "tenant.configurator_team",
+    )
     _validate_email(tenant_config.get("requestor_email") or "", "tenant.requestor_email")
 
     for i, proj in enumerate(projects_config):
@@ -98,7 +100,9 @@ async def process_tenant_onboarding(
         sw_url_clean = str(sw_url).strip()
         if sw_url_clean.startswith("https://"):
             if not is_valid_databricks_url(sw_url_clean.rstrip("/") + "/"):
-                validation_errors.append(f"Invalid source_workspace_url: '{sw_url_clean}' — must be a valid Databricks URL")
+                validation_errors.append(
+                    f"Invalid source_workspace_url: '{sw_url_clean}' — must be a valid Databricks URL"
+                )
             else:
                 # Reachability check for source workspace URL
                 try:
@@ -108,12 +112,16 @@ async def process_tenant_onboarding(
                     else:
                         logger.info(f"Source workspace URL '{sw_url_clean}' is reachable")
                 except Exception as reach_err:
-                    validation_errors.append(f"source_workspace_url reachability check failed: '{sw_url_clean}' — {reach_err}")
+                    validation_errors.append(
+                        f"source_workspace_url reachability check failed: '{sw_url_clean}' — {reach_err}"
+                    )
         elif re.match(r"^(adb-?)?\d+$", sw_url_clean):
             # Legacy: numeric workspace ID — accept but warn
             pass
         else:
-            validation_errors.append(f"Invalid source_workspace_url: '{sw_url_clean}' — must be a Databricks workspace URL (https://adb-xxx.azuredatabricks.net)")
+            validation_errors.append(
+                f"Invalid source_workspace_url: '{sw_url_clean}' — must be a Databricks workspace URL (https://adb-xxx.azuredatabricks.net)"
+            )
 
     for i, region_entry in enumerate(regions_config):
         ws_url = (region_entry.get("workspace_url") or "").strip()
@@ -134,7 +142,9 @@ async def process_tenant_onboarding(
                     else:
                         logger.info(f"Workspace URL '{ws_url}' is reachable")
                 except Exception as reach_err:
-                    validation_errors.append(f"regions[{i}].workspace_url reachability check failed: '{ws_url}' — {reach_err}")
+                    validation_errors.append(
+                        f"regions[{i}].workspace_url reachability check failed: '{ws_url}' — {reach_err}"
+                    )
 
     if validation_errors:
         raise ValueError("Validation failed:\n" + "\n".join(f"  - {e}" for e in validation_errors))
@@ -148,10 +158,16 @@ async def process_tenant_onboarding(
     if isinstance(configurator_team, str):
         configurator_team = [c.strip() for c in configurator_team.split(",") if c.strip()]
 
-    source_workspace_urls = tenant_config.get("source_workspace_urls") or tenant_config.get("source_workspace_ids") or []
+    source_workspace_urls = (
+        tenant_config.get("source_workspace_urls") or tenant_config.get("source_workspace_ids") or []
+    )
     if isinstance(source_workspace_urls, str):
         source_workspace_urls = [s.strip() for s in source_workspace_urls.split(",") if s.strip()]
-    source_workspace_urls_to_remove = tenant_config.get("source_workspace_urls_to_remove") or tenant_config.get("source_workspace_ids_to_remove") or []
+    source_workspace_urls_to_remove = (
+        tenant_config.get("source_workspace_urls_to_remove")
+        or tenant_config.get("source_workspace_ids_to_remove")
+        or []
+    )
 
     executive_team_to_remove = tenant_config.get("executive_team_to_remove") or []
     if isinstance(executive_team_to_remove, str):
@@ -238,13 +254,28 @@ async def process_tenant_onboarding(
     try:
         return await _execute_tenant_onboarding(
             pool,
-            tenant_repo, tenant_region_repo, project_repo, tenant_pack_repo,
-            tenant_id, tenant_name, _was_new_tenant,
-            regions_config, projects_config, regions_to_delete, projects_to_delete,
-            requestor_email, configurator_team,
-            tenant_pack_id, config, projects_config, warnings,
-            _created_region_ids, _deleted_region_ids,
-            _created_project_ids, _updated_project_ids, _deleted_project_ids,
+            tenant_repo,
+            tenant_region_repo,
+            project_repo,
+            tenant_pack_repo,
+            tenant_id,
+            tenant_name,
+            _was_new_tenant,
+            regions_config,
+            projects_config,
+            regions_to_delete,
+            projects_to_delete,
+            requestor_email,
+            configurator_team,
+            tenant_pack_id,
+            config,
+            projects_config,
+            warnings,
+            _created_region_ids,
+            _deleted_region_ids,
+            _created_project_ids,
+            _updated_project_ids,
+            _deleted_project_ids,
         )
     except Exception as e:
         # ── ROLLBACK: undo all DB changes made during this run ───────────
@@ -253,7 +284,9 @@ async def process_tenant_onboarding(
         # Rollback created regions (soft-delete them)
         for rid in _created_region_ids:
             try:
-                await tenant_region_repo.soft_delete(rid, deleted_by="rollback", deletion_reason=f"Rollback: tenant onboarding failed — {e}")
+                await tenant_region_repo.soft_delete(
+                    rid, deleted_by="rollback", deletion_reason=f"Rollback: tenant onboarding failed — {e}"
+                )
                 logger.info(f"Rollback: soft-deleted region {rid}")
             except Exception as rb_err:
                 logger.warning(f"Rollback: failed to soft-delete region {rid}: {rb_err}")
@@ -261,7 +294,9 @@ async def process_tenant_onboarding(
         # Rollback created projects (soft-delete them)
         for pid in _created_project_ids:
             try:
-                await project_repo.soft_delete(pid, deleted_by="rollback", deletion_reason=f"Rollback: tenant onboarding failed — {e}")
+                await project_repo.soft_delete(
+                    pid, deleted_by="rollback", deletion_reason=f"Rollback: tenant onboarding failed — {e}"
+                )
                 logger.info(f"Rollback: soft-deleted project {pid}")
             except Exception as rb_err:
                 logger.warning(f"Rollback: failed to soft-delete project {pid}: {rb_err}")
@@ -269,7 +304,9 @@ async def process_tenant_onboarding(
         # Rollback new tenant (soft-delete if it was created in this run)
         if _was_new_tenant:
             try:
-                await tenant_repo.soft_delete(tenant_id, deleted_by="rollback", deletion_reason=f"Rollback: tenant onboarding failed — {e}")
+                await tenant_repo.soft_delete(
+                    tenant_id, deleted_by="rollback", deletion_reason=f"Rollback: tenant onboarding failed — {e}"
+                )
                 logger.info(f"Rollback: soft-deleted tenant {tenant_id}")
             except Exception as rb_err:
                 logger.warning(f"Rollback: failed to soft-delete tenant {tenant_id}: {rb_err}")
@@ -281,8 +318,10 @@ async def process_tenant_onboarding(
         if tenant_pack_id:
             try:
                 await tenant_pack_repo.update_status(
-                    tenant_pack_id, status="FAILED",
-                    error_message=str(e), updated_by="rollback",
+                    tenant_pack_id,
+                    status="FAILED",
+                    error_message=str(e),
+                    updated_by="rollback",
                 )
             except Exception:
                 pass
@@ -292,13 +331,28 @@ async def process_tenant_onboarding(
 
 async def _execute_tenant_onboarding(
     pool,
-    tenant_repo, tenant_region_repo, project_repo, tenant_pack_repo,
-    tenant_id, tenant_name, _was_new_tenant,
-    regions_config, projects_config_raw, regions_to_delete, projects_to_delete,
-    requestor_email, configurator_team,
-    tenant_pack_id, config, projects_config, warnings,
-    _created_region_ids, _deleted_region_ids,
-    _created_project_ids, _updated_project_ids, _deleted_project_ids,
+    tenant_repo,
+    tenant_region_repo,
+    project_repo,
+    tenant_pack_repo,
+    tenant_id,
+    tenant_name,
+    _was_new_tenant,
+    regions_config,
+    projects_config_raw,
+    regions_to_delete,
+    projects_to_delete,
+    requestor_email,
+    configurator_team,
+    tenant_pack_id,
+    config,
+    projects_config,
+    warnings,
+    _created_region_ids,
+    _deleted_region_ids,
+    _created_project_ids,
+    _updated_project_ids,
+    _deleted_project_ids,
 ):
     """Execute tenant onboarding DB operations with change tracking for rollback."""
 
@@ -330,7 +384,8 @@ async def _execute_tenant_onboarding(
                         SELECT * FROM deltashare.tenant_regions
                         WHERE tenant_id = $1 AND region = $2 AND is_current = true AND is_deleted = true
                         """,
-                        tenant_id, region,
+                        tenant_id,
+                        region,
                     )
                     if _del_row:
                         _reuse_region_id = UUID(str(_del_row["tenant_region_id"]))
@@ -339,8 +394,10 @@ async def _execute_tenant_onboarding(
 
             _new_region_id = _reuse_region_id or uuid4()
             await tenant_region_repo.create_tenant_region(
-                tenant_region_id=_new_region_id, tenant_id=tenant_id,
-                region=region, workspace_url=workspace_url,
+                tenant_region_id=_new_region_id,
+                tenant_id=tenant_id,
+                region=region,
+                workspace_url=workspace_url,
                 created_by=requestor_email or "tenant_onboarding",
             )
             _created_region_ids.append(_new_region_id)
@@ -349,13 +406,21 @@ async def _execute_tenant_onboarding(
     # ── Soft-delete regions ──────────────────────────────────────────────
     regions_deleted = 0
     for region_entry in regions_to_delete:
-        region = (region_entry.get("region") or "").strip().upper() if isinstance(region_entry, dict) else str(region_entry).strip().upper()
+        region = (
+            (region_entry.get("region") or "").strip().upper()
+            if isinstance(region_entry, dict)
+            else str(region_entry).strip().upper()
+        )
         if not region:
             continue
         existing_region = await tenant_region_repo.get_by_tenant_and_region(tenant_id, region)
         if existing_region:
             region_id = UUID(str(existing_region["tenant_region_id"]))
-            await tenant_region_repo.soft_delete(region_id, deleted_by=requestor_email or "tenant_onboarding", deletion_reason=f"Region '{region}' deleted via tenant onboarding")
+            await tenant_region_repo.soft_delete(
+                region_id,
+                deleted_by=requestor_email or "tenant_onboarding",
+                deletion_reason=f"Region '{region}' deleted via tenant onboarding",
+            )
             regions_deleted += 1
         else:
             warnings.append(f"Region '{region}' not found — skipping delete")
@@ -390,7 +455,9 @@ async def _execute_tenant_onboarding(
             yaml_client = proj_entry.get("client")
             db_client = existing_project.get("client")
             if yaml_client and db_client and yaml_client != db_client:
-                warnings.append(f"Project '{proj_name}': client cannot be changed (current='{db_client}', requested='{yaml_client}')")
+                warnings.append(
+                    f"Project '{proj_name}': client cannot be changed (current='{db_client}', requested='{yaml_client}')"
+                )
 
             db_approver = existing_project.get("approver", "[]")
             if isinstance(db_approver, str):
@@ -407,8 +474,10 @@ async def _execute_tenant_onboarding(
                 merged_configurator = [c for c in merged_configurator if c not in set(configurator_remove)]
 
             await project_repo.update_project(
-                project_id, updated_by=proj_requestor or "tenant_onboarding",
-                approver=merged_approver, configurator=merged_configurator,
+                project_id,
+                updated_by=proj_requestor or "tenant_onboarding",
+                approver=merged_approver,
+                configurator=merged_configurator,
                 description=proj_entry.get("description") or existing_project.get("description", ""),
                 requestor_email=proj_requestor,
                 change_reason="Updated via tenant onboarding",
@@ -417,10 +486,13 @@ async def _execute_tenant_onboarding(
             projects_updated += 1
         else:
             new_project = await project_repo.get_or_create_by_tenant_and_name(
-                tenant_id, proj_name,
+                tenant_id,
+                proj_name,
                 created_by=proj_requestor or "tenant_onboarding",
-                approver=approver_add, configurator=configurator_add,
-                description=proj_entry.get("description"), client=proj_entry.get("client"),
+                approver=approver_add,
+                configurator=configurator_add,
+                description=proj_entry.get("description"),
+                client=proj_entry.get("client"),
                 requestor_email=proj_requestor,
             )
             _created_project_ids.append(UUID(str(new_project["project_id"])))
@@ -435,7 +507,11 @@ async def _execute_tenant_onboarding(
         existing_project = await project_repo.get_by_tenant_and_name(tenant_id, proj_name)
         if existing_project:
             project_id_del = UUID(str(existing_project["project_id"]))
-            await project_repo.soft_delete(project_id_del, deleted_by=requestor_email or "tenant_onboarding", deletion_reason=f"Project '{proj_name}' deleted via tenant onboarding")
+            await project_repo.soft_delete(
+                project_id_del,
+                deleted_by=requestor_email or "tenant_onboarding",
+                deletion_reason=f"Project '{proj_name}' deleted via tenant onboarding",
+            )
             projects_deleted += 1
         else:
             warnings.append(f"Project '{proj_name}' not found — skipping delete")
@@ -443,13 +519,18 @@ async def _execute_tenant_onboarding(
     # ── Update tenant_pack status ────────────────────────────────────────
     if tenant_pack_id:
         await tenant_pack_repo.update_status(
-            tenant_pack_id, status="COMPLETED", tenant_id=tenant_id,
-            regions_created=regions_created, projects_created=projects_created,
-            projects_updated=projects_updated, updated_by=requestor_email or "tenant_onboarding",
+            tenant_pack_id,
+            status="COMPLETED",
+            tenant_id=tenant_id,
+            regions_created=regions_created,
+            projects_created=projects_created,
+            projects_updated=projects_updated,
+            updated_by=requestor_email or "tenant_onboarding",
         )
         try:
             await tenant_repo.update_tenant(
-                tenant_id, updated_by=requestor_email or "tenant_onboarding",
+                tenant_id,
+                updated_by=requestor_email or "tenant_onboarding",
                 tenant_pack_id=tenant_pack_id,
                 change_reason=f"Linked to tenant_pack {tenant_pack_id}",
             )
@@ -490,7 +571,11 @@ async def _execute_tenant_onboarding(
 
         # Build YAML attachment from config
         _yaml_bytes = json.dumps(config, indent=2, default=str).encode("utf-8")
-        _attachment = {"filename": "tenant_onboarding.yaml", "content_bytes": _yaml_bytes, "content_type": "application/x-yaml"}
+        _attachment = {
+            "filename": "tenant_onboarding.yaml",
+            "content_bytes": _yaml_bytes,
+            "content_type": "application/x-yaml",
+        }
 
         import os
 
@@ -505,7 +590,9 @@ async def _execute_tenant_onboarding(
 
         if _to_emails:
             await send_email(
-                _to_emails, subj, html,
+                _to_emails,
+                subj,
+                html,
                 attachments=[_attachment],
                 notification_type=_notif_type,
                 related_entity_type="tenant_pack",
