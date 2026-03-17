@@ -48,12 +48,14 @@ CREATE TABLE IF NOT EXISTS deltashare.tenants (
     tenant_id               UUID NOT NULL,
 
     -- Business data
-    business_line_name      VARCHAR(255) NOT NULL,
+    tenant_name             VARCHAR(255) NOT NULL,
     short_name              VARCHAR(50),
     executive_team          JSONB DEFAULT '[]'::jsonb,       -- ["group@jll.com", "user@jll.com"]
-    configurator_ad_group   JSONB DEFAULT '[]'::jsonb,       -- ["config-group@jll.com"]
-    owner                   VARCHAR(255),
-    contact_email           VARCHAR(255),
+    configurator_team       JSONB DEFAULT '[]'::jsonb,       -- ["config-group@jll.com"]
+    requestor_email         VARCHAR(255),
+    source_workspace_urls   JSONB DEFAULT '[]'::jsonb,       -- ["https://adb-123.azuredatabricks.net"]
+    source_workspace_ids    JSONB DEFAULT '[]'::jsonb,       -- ["3328600036097005"] (auto-extracted from URLs)
+    tenant_pack_id          UUID,                             -- Latest tenant pack that modified this tenant
 
     -- Soft delete flag
     is_deleted              BOOLEAN NOT NULL DEFAULT false,
@@ -72,7 +74,7 @@ CREATE INDEX IF NOT EXISTS idx_tenants_current
 CREATE INDEX IF NOT EXISTS idx_tenants_active
     ON deltashare.tenants(tenant_id) WHERE is_current = true AND is_deleted = false;
 CREATE INDEX IF NOT EXISTS idx_tenants_name
-    ON deltashare.tenants(business_line_name) WHERE is_current = true AND is_deleted = false;
+    ON deltashare.tenants(tenant_name) WHERE is_current = true AND is_deleted = false;
 
 -- ────────────────────────────────────────────────────────────────────────────
 -- 2. TENANT REGIONS (Maps tenant + region -> workspace URL)
@@ -97,6 +99,37 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_tenant_regions_current
     ON deltashare.tenant_regions(tenant_id, region) WHERE is_current = true AND is_deleted = false;
 
 -- ────────────────────────────────────────────────────────────────────────────
+-- 2b. TENANT PACKS (Tracks tenant onboarding uploads — mirrors share_packs)
+-- ────────────────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS deltashare.tenant_packs (
+    record_id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_pack_id          UUID NOT NULL,
+    tenant_id               UUID,                             -- Linked after tenant creation
+    requested_by            VARCHAR(255) NOT NULL,
+    tenant_pack_status      VARCHAR(30) NOT NULL DEFAULT 'IN_PROGRESS',  -- IN_PROGRESS, COMPLETED, FAILED
+    error_message           TEXT DEFAULT '',
+    config                  JSONB NOT NULL,                   -- Full YAML content as JSON
+    file_format             VARCHAR(10) DEFAULT 'yaml',
+    original_filename       VARCHAR(500),
+    regions_created         INT DEFAULT 0,
+    projects_created        INT DEFAULT 0,
+    projects_updated        INT DEFAULT 0,
+
+    is_deleted              BOOLEAN NOT NULL DEFAULT false,
+    effective_from          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    effective_to            TIMESTAMPTZ NOT NULL DEFAULT 'infinity',
+    is_current              BOOLEAN NOT NULL DEFAULT true,
+    version                 INT NOT NULL DEFAULT 1,
+    created_by              VARCHAR(255) NOT NULL,
+    change_reason           VARCHAR(500) DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_tenant_packs_current
+    ON deltashare.tenant_packs(tenant_pack_id) WHERE is_current = true;
+CREATE INDEX IF NOT EXISTS idx_tenant_packs_tenant
+    ON deltashare.tenant_packs(tenant_id) WHERE is_current = true;
+
+-- ────────────────────────────────────────────────────────────────────────────
 -- 3. PROJECTS
 -- ────────────────────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS deltashare.projects (
@@ -106,6 +139,9 @@ CREATE TABLE IF NOT EXISTS deltashare.projects (
     tenant_id               UUID NOT NULL,
     approver                JSONB DEFAULT '[]'::jsonb,        -- ["approver@jll.com", "ad-group"]
     configurator            JSONB DEFAULT '[]'::jsonb,        -- ["config@jll.com"]
+    description             TEXT DEFAULT '',
+    client                  VARCHAR(255),
+    requestor_email         VARCHAR(255),
 
     is_deleted              BOOLEAN NOT NULL DEFAULT false,
     effective_from          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -332,6 +368,10 @@ CREATE TABLE IF NOT EXISTS deltashare.recipient_activation_tokens (
     -- Provenance
     request_source              VARCHAR(50) DEFAULT NULL,           -- share_pack, api, sync
 
+    -- Email tracking
+    email_sent                  BOOLEAN DEFAULT false,              -- Activation URL emailed to configurators
+    emailed_at                  TIMESTAMPTZ,                        -- When email was sent
+
     -- SCD2 columns
     is_deleted                  BOOLEAN NOT NULL DEFAULT false,
     effective_from              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -524,21 +564,84 @@ CREATE TABLE IF NOT EXISTS deltashare.notifications (
 CREATE INDEX IF NOT EXISTS idx_notif_status ON deltashare.notifications(status);
 
 -- ────────────────────────────────────────────────────────────────────────────
--- 16. AUDIT TRAIL (Every action on every entity)
+-- 16. AUDIT TRAIL — PARKED FOR FUTURE PHASE
 -- ────────────────────────────────────────────────────────────────────────────
-CREATE TABLE IF NOT EXISTS deltashare.audit_trail (
-    audit_id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    entity_type             VARCHAR(50) NOT NULL,             -- tenant, project, share_pack, share, recipient, pipeline
-    entity_id               UUID NOT NULL,
-    action                  VARCHAR(50) NOT NULL,             -- CREATED, UPDATED, DELETED, STATUS_CHANGED, PROVISIONED, RECREATED
-    performed_by            VARCHAR(255) NOT NULL,
-    old_values              JSONB,
-    new_values              JSONB,
-    timestamp               TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
+-- CREATE TABLE deltashare.audit_trail will be added in a future release.
+-- SCD Type 2 versioning on all tables provides full history in the meantime.
 
-CREATE INDEX IF NOT EXISTS idx_audit_entity ON deltashare.audit_trail(entity_type, entity_id);
-CREATE INDEX IF NOT EXISTS idx_audit_time ON deltashare.audit_trail(timestamp DESC);
+-- ════════════════════════════════════════════════════════════════════════════
+-- PERFORMANCE INDEXES (Read/Write Optimization)
+-- ════════════════════════════════════════════════════════════════════════════
+--
+-- SCD2 WRITE optimization: expire_and_insert pattern always queries
+--   WHERE {entity}_id = $1 AND is_current = true
+-- All entity_id indexes above use partial indexes on is_current = true
+-- which covers this pattern.
+--
+-- Additional indexes for frequent query patterns not covered above:
+-- ════════════════════════════════════════════════════════════════════════════
+
+-- TENANT REGIONS: lookup by tenant_id (list regions for a tenant)
+CREATE INDEX IF NOT EXISTS idx_tenant_regions_tenant
+    ON deltashare.tenant_regions(tenant_id) WHERE is_current = true AND is_deleted = false;
+
+-- TENANT PACKS: status-based queries (find IN_PROGRESS/FAILED packs)
+CREATE INDEX IF NOT EXISTS idx_tenant_packs_status
+    ON deltashare.tenant_packs(tenant_pack_status) WHERE is_current = true;
+
+-- PROJECTS: lookup by tenant_id (list projects for a tenant)
+CREATE INDEX IF NOT EXISTS idx_projects_tenant
+    ON deltashare.projects(tenant_id) WHERE is_current = true AND is_deleted = false;
+
+-- REQUESTS: lookup by share_pack_id (get request for a share pack)
+CREATE INDEX IF NOT EXISTS idx_requests_share_pack
+    ON deltashare.requests(share_pack_id) WHERE is_current = true AND is_deleted = false;
+
+-- SHARES: lookup by share_name (most frequent query pattern)
+CREATE INDEX IF NOT EXISTS idx_shares_name
+    ON deltashare.shares(share_name) WHERE is_current = true AND is_deleted = false;
+-- SHARES: lookup by share_pack_id (list shares for a share pack)
+CREATE INDEX IF NOT EXISTS idx_shares_share_pack
+    ON deltashare.shares(share_pack_id) WHERE is_current = true AND share_pack_id IS NOT NULL;
+
+-- PIPELINES: lookup by pipeline_name (frequent in ensure_pipelines)
+CREATE INDEX IF NOT EXISTS idx_pipelines_name
+    ON deltashare.pipelines(pipeline_name) WHERE is_current = true AND is_deleted = false;
+-- PIPELINES: lookup by source_table (auto_resolve_pipelines_for_assets)
+CREATE INDEX IF NOT EXISTS idx_pipelines_source_table
+    ON deltashare.pipelines(source_table) WHERE is_current = true AND is_deleted = false;
+-- PIPELINES: lookup by share_pack_id
+CREATE INDEX IF NOT EXISTS idx_pipelines_share_pack
+    ON deltashare.pipelines(share_pack_id) WHERE is_current = true AND share_pack_id IS NOT NULL;
+-- PIPELINES: composite for cross-share sync (databricks_pipeline_id + is_current)
+CREATE INDEX IF NOT EXISTS idx_pipelines_dbrx_pid_current
+    ON deltashare.pipelines(databricks_pipeline_id) WHERE is_current = true;
+
+-- RECIPIENTS: lookup by recipient_type (D2D vs D2O filtering)
+CREATE INDEX IF NOT EXISTS idx_recipients_type
+    ON deltashare.recipients(recipient_type) WHERE is_current = true AND is_deleted = false;
+
+-- ACTIVATION TOKENS: lookup by recipient_name + status (token lifecycle queries)
+CREATE INDEX IF NOT EXISTS idx_activation_tokens_name_status
+    ON deltashare.recipient_activation_tokens(recipient_name, token_status) WHERE is_current = true;
+
+-- NOTIFICATIONS: lookup by related_entity (find emails for a share_pack/tenant_pack)
+CREATE INDEX IF NOT EXISTS idx_notif_entity
+    ON deltashare.notifications(related_entity_type, related_entity_id);
+-- NOTIFICATIONS: pending emails (for retry/monitoring)
+CREATE INDEX IF NOT EXISTS idx_notif_pending
+    ON deltashare.notifications(status) WHERE status = 'PENDING';
+
+-- JOB METRICS: lookup by pipeline_name (dashboard queries)
+CREATE INDEX IF NOT EXISTS idx_metrics_name
+    ON deltashare.job_metrics(pipeline_name);
+-- JOB METRICS: status filtering (find failures)
+CREATE INDEX IF NOT EXISTS idx_metrics_status
+    ON deltashare.job_metrics(status) WHERE status IN ('FAILED', 'ERROR');
+
+-- PROJECT COSTS: lookup by tenant_id (cost aggregation)
+CREATE INDEX IF NOT EXISTS idx_costs_tenant
+    ON deltashare.project_costs(tenant_id);
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- END OF SCHEMA

@@ -210,6 +210,78 @@ async def _sync_activation_token_to_db(
         )
 
 
+async def _send_d2o_activation_email(
+    request: Request,
+    recipient_info,
+    recipient_name: str,
+    event_type: str = "NEW",
+) -> None:
+    """Best-effort: send D2O activation URL email to configurators."""
+    try:
+        if not (hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None):
+            return
+
+        # Extract activation URL from recipient info
+        activation_url = None
+        token_expiry = None
+        tokens = getattr(recipient_info, "tokens", None)
+        if tokens:
+            token = tokens[-1]
+            activation_url = getattr(token, "activation_url", None)
+            expiry_ms = getattr(token, "expiration_time", None)
+            if expiry_ms:
+                token_expiry = datetime.fromtimestamp(expiry_ms / 1000, tz=timezone.utc).strftime(
+                    "%B %d, %Y at %H:%M UTC"
+                )
+            else:
+                token_expiry = "Never expires"
+
+        if not activation_url:
+            return
+
+        # Resolve configurator emails from tenant/project
+        from dbrx_api.workflow.email.d2o_notifier import notify_d2o_activation
+
+        configurator_emails: list = []
+        try:
+            from dbrx_api.workflow.db.repository_tenant import TenantRepository
+
+            pool = request.app.state.domain_db_pool.pool
+            tenant_repo = TenantRepository(pool)
+            # Try to get configurator_team from all tenants (best-effort)
+            tenants = await tenant_repo.list_all()
+            for t in tenants:
+                import json as _j
+
+                ct = t.get("configurator_team", "[]")
+                if isinstance(ct, str):
+                    ct = _j.loads(ct)
+                if ct:
+                    configurator_emails.extend(ct)
+                    break  # Use first tenant's configurators
+        except Exception:
+            pass
+
+        if not configurator_emails:
+            return
+
+        sg_key = getattr(request.app.state, "settings", None)
+        sg_key = getattr(sg_key, "sendgrid_api_key", None) if sg_key else None
+
+        await notify_d2o_activation(
+            pool=request.app.state.domain_db_pool,
+            recipient_name=recipient_name,
+            activation_url=activation_url,
+            token_expiry=token_expiry,
+            event_type=event_type,
+            requestor="api",
+            configurator_emails=configurator_emails,
+            sendgrid_api_key=sg_key,
+        )
+    except Exception as e:
+        logger.debug(f"D2O activation email skipped for '{recipient_name}': {e}")
+
+
 async def _sync_activation_token_expiry_extension_to_db(
     request: Request,
     recipient_info: RecipientInfo,
@@ -703,6 +775,8 @@ async def create_recipient_databricks_to_opensharing(
         await _sync_activation_token_to_db(
             request, recipient, recipient_name, change_reason="Token generated on D2O recipient creation"
         )
+        # Send D2O activation URL email to configurators
+        await _send_d2o_activation_email(request, recipient, recipient_name, "NEW")
     return recipient
 
 
@@ -819,6 +893,8 @@ async def rotate_recipient_tokens(
             is_rotation=True,
             old_token_expire_in_seconds=expire_in_seconds,
         )
+        # Send D2O activation URL email to configurators
+        await _send_d2o_activation_email(request, recipient, recipient_name, "ROTATED")
         return recipient
 
 

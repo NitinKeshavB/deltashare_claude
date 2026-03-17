@@ -192,6 +192,16 @@ async def _run_incremental_migrations_impl(conn: asyncpg.Connection) -> None:
     except Exception as otea_err:
         logger.warning(f"Column old_token_expires_at on recipient_activation_tokens (may already exist): {otea_err}")
 
+    # Add email tracking columns to recipient_activation_tokens
+    for col_sql in (
+        "ADD COLUMN IF NOT EXISTS email_sent BOOLEAN DEFAULT false",
+        "ADD COLUMN IF NOT EXISTS emailed_at TIMESTAMPTZ",
+    ):
+        try:
+            await conn.execute(f"ALTER TABLE deltashare.recipient_activation_tokens {col_sql}")
+        except Exception:
+            pass
+
     # NOTE: Legacy old_token columns (old_token_grace_seconds,
     # token_old_expiry_seconds, token_old_expiry_date) are no longer written by the
     # application.  Previous migrations may have added them to existing databases;
@@ -219,6 +229,173 @@ async def _run_incremental_migrations_impl(conn: asyncpg.Connection) -> None:
             )
         except Exception as drop_err:
             logger.warning(f"Drop pipelines.{obsolete_col} (may already be gone): {drop_err}")
+
+    # Rename business_line_name → tenant_name in tenants table
+    try:
+        # Check if old column exists before renaming (idempotent)
+        col_exists = await conn.fetchval(
+            """
+            SELECT EXISTS(
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'deltashare' AND table_name = 'tenants'
+                AND column_name = 'business_line_name'
+            )
+            """
+        )
+        if col_exists:
+            await conn.execute("ALTER TABLE deltashare.tenants RENAME COLUMN business_line_name TO tenant_name")
+            logger.info("Renamed tenants.business_line_name → tenant_name")
+    except Exception as rename_err:
+        logger.warning(f"Rename business_line_name → tenant_name (may already be done): {rename_err}")
+
+    # Rename configurator_ad_group → configurator_team in tenants
+    try:
+        col_exists = await conn.fetchval(
+            """
+            SELECT EXISTS(
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'deltashare' AND table_name = 'tenants'
+                AND column_name = 'configurator_ad_group'
+            )
+            """
+        )
+        if col_exists:
+            await conn.execute(
+                "ALTER TABLE deltashare.tenants RENAME COLUMN configurator_ad_group TO configurator_team"
+            )
+            logger.info("Renamed tenants.configurator_ad_group → configurator_team")
+    except Exception as cag_err:
+        logger.warning(f"Rename configurator_ad_group → configurator_team (may already be done): {cag_err}")
+
+    # Rename contact_email → requestor_email in tenants (and drop owner)
+    try:
+        col_exists = await conn.fetchval(
+            """
+            SELECT EXISTS(
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'deltashare' AND table_name = 'tenants'
+                AND column_name = 'contact_email'
+            )
+            """
+        )
+        if col_exists:
+            await conn.execute("ALTER TABLE deltashare.tenants RENAME COLUMN contact_email TO requestor_email")
+            logger.info("Renamed tenants.contact_email → requestor_email")
+    except Exception as ce_err:
+        logger.warning(f"Rename contact_email → requestor_email (may already be done): {ce_err}")
+
+    try:
+        await conn.execute("ALTER TABLE deltashare.tenants DROP COLUMN IF EXISTS owner")
+    except Exception as own_err:
+        logger.warning(f"Drop tenants.owner (may already be gone): {own_err}")
+
+    # Add tenant_pack_id to tenants table
+    try:
+        await conn.execute(
+            """
+            ALTER TABLE deltashare.tenants
+            ADD COLUMN IF NOT EXISTS tenant_pack_id UUID
+            """
+        )
+    except Exception as tpid_err:
+        logger.warning(f"Column tenant_pack_id on tenants (may already exist): {tpid_err}")
+
+    # Create tenant_packs table if not exists
+    try:
+        await conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS deltashare.tenant_packs (
+                record_id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                tenant_pack_id          UUID NOT NULL,
+                tenant_id               UUID,
+                requested_by            VARCHAR(255) NOT NULL,
+                tenant_pack_status      VARCHAR(30) NOT NULL DEFAULT 'IN_PROGRESS',
+                error_message           TEXT DEFAULT '',
+                config                  JSONB NOT NULL,
+                file_format             VARCHAR(10) DEFAULT 'yaml',
+                original_filename       VARCHAR(500),
+                regions_created         INT DEFAULT 0,
+                projects_created        INT DEFAULT 0,
+                projects_updated        INT DEFAULT 0,
+                is_deleted              BOOLEAN NOT NULL DEFAULT false,
+                effective_from          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                effective_to            TIMESTAMPTZ NOT NULL DEFAULT 'infinity',
+                is_current              BOOLEAN NOT NULL DEFAULT true,
+                version                 INT NOT NULL DEFAULT 1,
+                created_by              VARCHAR(255) NOT NULL,
+                change_reason           VARCHAR(500) DEFAULT ''
+            )
+            """
+        )
+        await conn.execute(
+            """CREATE INDEX IF NOT EXISTS idx_tenant_packs_current
+               ON deltashare.tenant_packs(tenant_pack_id) WHERE is_current = true"""
+        )
+        await conn.execute(
+            """CREATE INDEX IF NOT EXISTS idx_tenant_packs_tenant
+               ON deltashare.tenant_packs(tenant_id) WHERE is_current = true"""
+        )
+    except Exception as tp_err:
+        logger.warning(f"tenant_packs table (may already exist): {tp_err}")
+
+    # Add source_workspace_urls to tenants table
+    try:
+        await conn.execute(
+            """
+            ALTER TABLE deltashare.tenants
+            ADD COLUMN IF NOT EXISTS source_workspace_urls JSONB DEFAULT '[]'::jsonb
+            """
+        )
+    except Exception as swu_err:
+        logger.warning(f"Column source_workspace_urls on tenants (may already exist): {swu_err}")
+
+    # Add source_workspace_ids to tenants table
+    try:
+        await conn.execute(
+            """
+            ALTER TABLE deltashare.tenants
+            ADD COLUMN IF NOT EXISTS source_workspace_ids JSONB DEFAULT '[]'::jsonb
+            """
+        )
+    except Exception as swid_err:
+        logger.warning(f"Column source_workspace_ids on tenants (may already exist): {swid_err}")
+
+    # Add new columns to projects table
+    for proj_col_sql in (
+        "ADD COLUMN IF NOT EXISTS description TEXT DEFAULT ''",
+        "ADD COLUMN IF NOT EXISTS client VARCHAR(255)",
+        "ADD COLUMN IF NOT EXISTS requestor_email VARCHAR(255)",
+    ):
+        try:
+            await conn.execute(f"ALTER TABLE deltashare.projects {proj_col_sql}")
+        except Exception as proj_err:
+            logger.warning(f"projects {proj_col_sql} (may already exist): {proj_err}")
+
+    # Performance indexes for frequent query patterns (existing DBs)
+    _perf_indexes = [
+        "CREATE INDEX IF NOT EXISTS idx_tenant_regions_tenant ON deltashare.tenant_regions(tenant_id) WHERE is_current = true AND is_deleted = false",
+        "CREATE INDEX IF NOT EXISTS idx_tenant_packs_status ON deltashare.tenant_packs(tenant_pack_status) WHERE is_current = true",
+        "CREATE INDEX IF NOT EXISTS idx_projects_tenant ON deltashare.projects(tenant_id) WHERE is_current = true AND is_deleted = false",
+        "CREATE INDEX IF NOT EXISTS idx_requests_share_pack ON deltashare.requests(share_pack_id) WHERE is_current = true AND is_deleted = false",
+        "CREATE INDEX IF NOT EXISTS idx_shares_name ON deltashare.shares(share_name) WHERE is_current = true AND is_deleted = false",
+        "CREATE INDEX IF NOT EXISTS idx_shares_share_pack ON deltashare.shares(share_pack_id) WHERE is_current = true AND share_pack_id IS NOT NULL",
+        "CREATE INDEX IF NOT EXISTS idx_pipelines_name ON deltashare.pipelines(pipeline_name) WHERE is_current = true AND is_deleted = false",
+        "CREATE INDEX IF NOT EXISTS idx_pipelines_source_table ON deltashare.pipelines(source_table) WHERE is_current = true AND is_deleted = false",
+        "CREATE INDEX IF NOT EXISTS idx_pipelines_share_pack ON deltashare.pipelines(share_pack_id) WHERE is_current = true AND share_pack_id IS NOT NULL",
+        "CREATE INDEX IF NOT EXISTS idx_pipelines_dbrx_pid_current ON deltashare.pipelines(databricks_pipeline_id) WHERE is_current = true",
+        "CREATE INDEX IF NOT EXISTS idx_recipients_type ON deltashare.recipients(recipient_type) WHERE is_current = true AND is_deleted = false",
+        "CREATE INDEX IF NOT EXISTS idx_activation_tokens_name_status ON deltashare.recipient_activation_tokens(recipient_name, token_status) WHERE is_current = true",
+        "CREATE INDEX IF NOT EXISTS idx_notif_entity ON deltashare.notifications(related_entity_type, related_entity_id)",
+        "CREATE INDEX IF NOT EXISTS idx_notif_pending ON deltashare.notifications(status) WHERE status = 'PENDING'",
+        "CREATE INDEX IF NOT EXISTS idx_metrics_name ON deltashare.job_metrics(pipeline_name)",
+        "CREATE INDEX IF NOT EXISTS idx_metrics_status ON deltashare.job_metrics(status) WHERE status IN ('FAILED', 'ERROR')",
+        "CREATE INDEX IF NOT EXISTS idx_costs_tenant ON deltashare.project_costs(tenant_id)",
+    ]
+    for idx_sql in _perf_indexes:
+        try:
+            await conn.execute(idx_sql)
+        except Exception:
+            pass  # Index may already exist
 
     # Allow NULL share_pack_id / share_id for API-created rows
     for table, col in (
@@ -256,6 +433,7 @@ async def verify_schema(pool: asyncpg.Pool) -> dict:
         # SCD2 tables
         "tenants",
         "tenant_regions",
+        "tenant_packs",
         "projects",
         "users",
         "ad_groups",
@@ -271,7 +449,7 @@ async def verify_schema(pool: asyncpg.Pool) -> dict:
         "project_costs",
         "sync_jobs",
         "notifications",
-        "audit_trail",
+        # "audit_trail",  # Parked for future phase
     ]
 
     async with pool.acquire() as conn:

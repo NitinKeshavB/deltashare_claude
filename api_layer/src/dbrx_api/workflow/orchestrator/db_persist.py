@@ -325,6 +325,37 @@ async def persist_activation_tokens_to_db(
 
             logger.info(f"Persisted activation token for '{recipient_name}' ({change_reason})")
 
+            # Send D2O activation URL email if token has an activation_url
+            _act_url = token_entry.get("activation_url")
+            if _act_url and recipient_type == "D2O":
+                try:
+                    from dbrx_api.workflow.email.d2o_notifier import notify_d2o_activation
+
+                    _event = "ROTATED" if change_reason and "rotat" in change_reason.lower() else "NEW"
+                    if change_reason and "extend" in change_reason.lower():
+                        _event = "EXTENDED"
+
+                    # Resolve configurator emails from recipient_db_entries metadata
+                    _config_emails: list = []
+                    for _re in recipient_db_entries:
+                        if _re.get("configurator_emails"):
+                            _config_emails = _re["configurator_emails"]
+                            break
+
+                    if _config_emails:
+                        await notify_d2o_activation(
+                            pool=activation_token_repo.pool,
+                            recipient_name=recipient_name,
+                            activation_url=_act_url,
+                            token_expiry=str(token_entry.get("token_expiry_in_databricks") or "Never expires"),
+                            event_type=_event,
+                            requestor=configurator,
+                            configurator_emails=_config_emails,
+                            activation_token_id=activation_token_id,
+                        )
+                except Exception as email_err:
+                    logger.debug(f"D2O email skipped for '{recipient_name}': {email_err}")
+
         except Exception as db_err:
             logger.opt(exception=True).warning(f"Failed to persist activation token for '{recipient_name}': {db_err}")
 

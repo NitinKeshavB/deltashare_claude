@@ -31,6 +31,7 @@ class DomainDBPool:
     EXPECTED_TABLES = {
         "tenants",
         "tenant_regions",
+        "tenant_packs",
         "projects",
         "requests",
         "share_packs",
@@ -45,7 +46,7 @@ class DomainDBPool:
         "project_costs",
         "sync_jobs",
         "notifications",
-        "audit_trail",
+        # "audit_trail",  # Parked for future phase
     }
 
     def __init__(self, connection_string: str):

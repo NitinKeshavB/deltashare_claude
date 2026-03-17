@@ -872,8 +872,8 @@ def validate_metadata(metadata: Dict[str, Any]) -> None:
     # 1. Validate emails (already validated by Pydantic, but double-check for runtime safety)
     email_fields = ["requestor", "contact_email", "configurator", "approver", "executive_team"]
     for field in email_fields:
-        if field in metadata:
-            value = metadata[field]
+        value = metadata.get(field)
+        if value and isinstance(value, str) and value.strip():
             emails = [email.strip() for email in value.split(",")]
             for email in emails:
                 if not email:
@@ -1607,6 +1607,21 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
             else:
                 await tracker.complete(completion_message)
 
+        # Send email notification (success or warnings)
+        try:
+            from dbrx_api.workflow.email.sharepack_notifier import notify_sharepack_result
+
+            await notify_sharepack_result(
+                pool,
+                share_pack,
+                "COMPLETED",
+                "NEW",
+                all_warnings,
+                created_resources=created_resources,
+            )
+        except Exception as email_err:
+            logger.warning(f"Failed to send share pack email: {email_err}")
+
     except Exception as e:
         if past_refresh_point:
             # ── POST-REFRESH FAILURE: Do NOT rollback ──────────────────────────
@@ -1666,10 +1681,37 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                 f"{retry_msg}"
             )
             await tracker.fail(error_detail, current_step or "Post-refresh failure")
+            try:
+                from dbrx_api.workflow.email.sharepack_notifier import notify_sharepack_result
+
+                await notify_sharepack_result(
+                    pool,
+                    share_pack,
+                    "FAILED",
+                    "NEW",
+                    all_warnings,
+                    error_message=str(e),
+                    created_resources=created_resources,
+                )
+            except Exception:
+                pass
             raise
 
         # ── PRE-REFRESH FAILURE: Full rollback (existing behavior) ─────────
         await tracker.fail(str(e), current_step or "Provisioning failed")
+        try:
+            from dbrx_api.workflow.email.sharepack_notifier import notify_sharepack_result
+
+            await notify_sharepack_result(
+                pool,
+                share_pack,
+                "FAILED",
+                "NEW",
+                [],
+                error_message=str(e),
+            )
+        except Exception:
+            pass
         logger.error(f"Provisioning failed for {share_pack_id}: {e}", exc_info=True)
         logger.warning(f"Resources created before failure: {created_resources}")
 

@@ -20,6 +20,7 @@ from dbrx_api.routes.routes_pipelines import ROUTER_DBRX_PIPELINES
 from dbrx_api.routes.routes_recipient import ROUTER_RECIPIENT
 from dbrx_api.routes.routes_schedule import ROUTER_DBRX_SCHEDULE
 from dbrx_api.routes.routes_share import ROUTER_SHARE
+from dbrx_api.routes.routes_tenant import ROUTER_TENANT
 from dbrx_api.settings import Settings
 from fastapi import FastAPI
 from fastapi.openapi.utils import get_openapi
@@ -231,6 +232,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(ROUTER_DBRX_JOBS, prefix="/api")
     app.include_router(ROUTER_DBRX_SCHEDULE, prefix="/api")
     app.include_router(ROUTER_DBRX_METRICS, prefix="/api")
+    app.include_router(ROUTER_TENANT, prefix="/api")
 
     # Workflow system integration (feature-flagged)
     if settings.enable_workflow and settings.domain_db_connection_string:

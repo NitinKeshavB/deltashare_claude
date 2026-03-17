@@ -1,0 +1,46 @@
+# ============================================================================
+# TENANT ONBOARDING — NEW (First-time setup)
+# ============================================================================
+#
+# Upload via POST /api/workflow/sharepack/upload_and_validate
+# Auto-detected by the presence of the 'tenant' key.
+#
+# This creates:
+#   1. Tenant record in deltashare.tenants
+#   2. Region mappings in deltashare.tenant_regions
+#   3. Projects in deltashare.projects (optional)
+#
+# Must be uploaded BEFORE any share pack for this tenant.
+#
+# ============================================================================
+
+tenant:
+  tenant_name: "Global Data Platform"
+  short_name: "GDP"
+  requestor_email: data-platform-support@jll.com
+  executive_team: cdo-office@jll.com
+  configurator_team: data-platform-engineering@jll.com
+  source_workspace_ids:
+    - "adb-1234567890123456"
+    - "adb-9876543210987654"
+
+regions:
+  - region: AM
+    workspace_url: "https://adb-1234567890123456.12.azuredatabricks.net"
+  - region: EMEA
+    workspace_url: "https://adb-9876543210987654.34.azuredatabricks.net"
+
+projects:
+  - name: "JLL Enterprise Data Share"
+    description: "Delta sharing for enterprise data consumers"
+    client: "JLL Corporate"
+    approver: data-governance@jll.com
+    configurator: data-engineering@jll.com
+    requestor_email: jane.smith@jll.com
+
+  - name: "Partner Data Exchange"
+    description: "External partner data sharing via D2O recipients"
+    client: "JLL Partners"
+    approver: partner-governance@jll.com
+    configurator: partner-engineering@jll.com
+    requestor_email: john.doe@jll.com

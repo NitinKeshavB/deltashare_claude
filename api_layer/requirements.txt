@@ -119,6 +119,7 @@ rfc3986==2.0.0
 rich==14.2.0
 rsa==4.9.1
 SecretStorage==3.5.0
+sendgrid==6.12.5
 six==1.17.0
 snowballstemmer==3.0.1
 stack-data==0.6.3

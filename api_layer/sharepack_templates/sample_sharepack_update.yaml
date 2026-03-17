@@ -63,21 +63,21 @@
 # ============================================================================
 
 metadata:
-  version: "1.0"
-  requestor: test.user@jll.com
-  project_name: "SharePack Demo — UPDATE Strategy"
-  business_line: "Data Platform Engineering"
-  strategy: "UPDATE"
-  description: "Comprehensive share pack with all UPDATE strategy combinations"
-  delta_share_region: "AM"
-  configurator: data-platform-team@jll.com
-  approver: analytics-leadership@jll.com
-  executive_team: data-governance-team@jll.com
-  approver_status: approved
-  workspace_url: "https://adb-1234567890123456.12.azuredatabricks.net"
-  servicenow: "INC0054321"
-  contact_email: test.user@jll.com
-  client: "Acme Corp"
+  requestor: test.user@jll.com                     # Required: who is submitting
+  tenant: "Data Platform Engineering"              # Required: must match onboarded tenant
+  project_name: "SharePack Demo — UPDATE Strategy" # Required: resolves to project
+  strategy: "UPDATE"                               # Required: UPDATE for modifications
+  delta_share_region: "AM"                         # Required: must match onboarded region
+  workspace_url: "https://adb-1234567890123456.12.azuredatabricks.net"  # Required: must match region
+  approver_status: approved                        # Required: must be "approved"
+  servicenow: "INC0054321"                         # Required: ServiceNow ticket
+  # ── Optional (auto-populated from tenant/project if omitted) ──
+  # configurator: data-platform-team@jll.com
+  # approver: analytics-leadership@jll.com
+  # executive_team: data-governance-team@jll.com
+  # contact_email: test.user@jll.com
+  # client: "Acme Corp"
+  # description: "Comprehensive share pack with all UPDATE strategy combinations"
 
 # ============================================================================
 # Recipients — All Update Types

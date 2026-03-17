@@ -22,56 +22,109 @@ class TenantRepository(BaseRepository):
     def __init__(self, pool: asyncpg.Pool):
         super().__init__(pool, "tenants", "tenant_id")
 
+    @staticmethod
+    def _extract_workspace_ids_from_urls(urls: List[str]) -> List[str]:
+        """Extract numeric workspace IDs from Databricks workspace URLs.
+
+        E.g., 'https://adb-3328600036097005.5.azuredatabricks.net' → '3328600036097005'
+        """
+        import re
+
+        ids = []
+        for url in urls:
+            match = re.search(r"adb-(\d+)", url)
+            if match:
+                ids.append(match.group(1))
+        return ids
+
     async def create_tenant(
         self,
         tenant_id: UUID,
-        business_line_name: str,
+        tenant_name: str,
         short_name: Optional[str] = None,
         executive_team: Optional[List[str]] = None,
-        configurator_ad_group: Optional[List[str]] = None,
-        owner: Optional[str] = None,
-        contact_email: Optional[str] = None,
+        configurator_team: Optional[List[str]] = None,
+        requestor_email: Optional[str] = None,
+        source_workspace_urls: Optional[List[str]] = None,
+        source_workspace_ids: Optional[List[str]] = None,
         created_by: str = "workflow_system",
     ) -> UUID:
-        """
-        Create a new tenant.
-
-        Args:
-            tenant_id: Unique tenant identifier
-            business_line_name: Business line name
-            short_name: Short name/abbreviation
-            executive_team: List of executive emails/groups
-            configurator_ad_group: List of configurator emails/groups
-            owner: Owner email
-            contact_email: Contact email
-            created_by: Who is creating this tenant
-
-        Returns:
-            record_id (UUID) of created version
-        """
+        """Create a new tenant. Auto-extracts workspace IDs from URLs."""
         import json
 
+        _urls = source_workspace_urls or []
+        _ids = source_workspace_ids or self._extract_workspace_ids_from_urls(_urls)
+
         fields = {
-            "business_line_name": business_line_name,
+            "tenant_name": tenant_name,
             "short_name": short_name,
             "executive_team": json.dumps(executive_team or []),
-            "configurator_ad_group": json.dumps(configurator_ad_group or []),
-            "owner": owner,
-            "contact_email": contact_email,
+            "configurator_team": json.dumps(configurator_team or []),
+            "requestor_email": requestor_email,
+            "source_workspace_urls": json.dumps(_urls),
+            "source_workspace_ids": json.dumps(_ids),
             "is_deleted": False,
         }
 
         return await self.create_or_update(tenant_id, fields, created_by, "Initial creation")
 
+    async def update_tenant(
+        self,
+        tenant_id: UUID,
+        updated_by: str = "workflow_system",
+        **kwargs,
+    ) -> UUID:
+        """Update an existing tenant's mutable fields.
+
+        Only provided (non-None) kwargs are updated; others are carried forward.
+
+        Returns:
+            record_id (UUID) of new version
+        """
+        import json
+
+        current = await self.get_current(tenant_id)
+        if not current:
+            raise ValueError(f"Tenant {tenant_id} not found")
+
+        fields = {
+            "tenant_name": kwargs.get("tenant_name") or current.get("tenant_name", ""),
+            "short_name": kwargs.get("short_name") or current.get("short_name"),
+            "executive_team": json.dumps(kwargs["executive_team"])
+            if "executive_team" in kwargs
+            else current.get("executive_team", "[]"),
+            "configurator_team": json.dumps(kwargs["configurator_team"])
+            if "configurator_team" in kwargs
+            else current.get("configurator_team", "[]"),
+            "requestor_email": kwargs.get("requestor_email") or current.get("requestor_email"),
+            "source_workspace_urls": json.dumps(kwargs["source_workspace_urls"])
+            if "source_workspace_urls" in kwargs
+            else current.get("source_workspace_urls", "[]"),
+            "source_workspace_ids": json.dumps(
+                kwargs.get("source_workspace_ids")
+                or self._extract_workspace_ids_from_urls(kwargs["source_workspace_urls"])
+            )
+            if "source_workspace_urls" in kwargs
+            else (
+                json.dumps(kwargs["source_workspace_ids"])
+                if "source_workspace_ids" in kwargs
+                else current.get("source_workspace_ids", "[]")
+            ),
+            "tenant_pack_id": kwargs.get("tenant_pack_id") or current.get("tenant_pack_id"),
+            "is_deleted": False,
+        }
+
+        return await self.create_or_update(tenant_id, fields, updated_by, kwargs.get("change_reason", "Updated"))
+
     async def get_by_name(
         self,
-        business_line_name: str,
+        tenant_name: str,
     ) -> Optional[Dict[str, Any]]:
         """
-        Get tenant by business line name.
+        Get tenant by name.
 
         Args:
-            business_line_name: Business line name
+            tenant_name: Tenant name
 
         Returns:
             Tenant dict or None if not found
@@ -80,15 +133,36 @@ class TenantRepository(BaseRepository):
             row = await conn.fetchrow(
                 f"""
                 SELECT * FROM deltashare.{self.table}
-                WHERE business_line_name = $1 AND is_current = true AND is_deleted = false
+                WHERE tenant_name = $1 AND is_current = true AND is_deleted = false
                 """,
-                business_line_name,
+                tenant_name,
             )
             return _normalize_row(dict(row)) if row else None
 
+    async def get_by_name_locked(
+        self,
+        conn,
+        tenant_name: str,
+    ) -> Optional[Dict[str, Any]]:
+        """Get tenant by name with FOR UPDATE row lock.
+
+        Must be called within an active transaction. The lock is held
+        until the transaction commits/rolls back, preventing concurrent
+        read-modify-write races on the same tenant.
+        """
+        row = await conn.fetchrow(
+            f"""
+            SELECT * FROM deltashare.{self.table}
+            WHERE tenant_name = $1 AND is_current = true AND is_deleted = false
+            FOR UPDATE
+            """,
+            tenant_name,
+        )
+        return _normalize_row(dict(row)) if row else None
+
     async def get_or_create_by_name(
         self,
-        business_line_name: str,
+        tenant_name: str,
         created_by: str = "workflow_system",
         **kwargs,
     ) -> Dict[str, Any]:
@@ -96,28 +170,55 @@ class TenantRepository(BaseRepository):
         Get tenant by name, or create if doesn't exist.
 
         Args:
-            business_line_name: Business line name
+            tenant_name: Tenant name
             created_by: Who is creating (if needed)
             **kwargs: Additional fields for creation (short_name, executive_team, etc.)
 
         Returns:
             Tenant dict
         """
-        tenant = await self.get_by_name(business_line_name)
+        tenant = await self.get_by_name(tenant_name)
         if tenant:
             return tenant
 
-        # Create new tenant
-        tenant_id = uuid4()
+        # Check for soft-deleted tenant with same name — reuse tenant_id
+        async with self.pool.acquire() as conn:
+            deleted_row = await conn.fetchrow(
+                f"""
+                SELECT * FROM deltashare.{self.table}
+                WHERE tenant_name = $1 AND is_current = true AND is_deleted = true
+                """,
+                tenant_name,
+            )
+
+        if deleted_row:
+            # Reuse the existing tenant_id — un-delete by creating new active version
+            tenant_id = UUID(str(deleted_row["tenant_id"]))
+            logger.info(f"Reusing soft-deleted tenant_id {tenant_id} for '{tenant_name}'")
+        else:
+            tenant_id = uuid4()
+
         await self.create_tenant(
             tenant_id,
-            business_line_name,
+            tenant_name,
             created_by=created_by,
             **kwargs,
         )
 
         # Return newly created tenant
         return await self.get_current(tenant_id)
+
+    async def list_all(self) -> List[Dict[str, Any]]:
+        """List all active (non-deleted) tenants."""
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                f"""
+                SELECT * FROM deltashare.{self.table}
+                WHERE is_current = true AND is_deleted = false
+                ORDER BY tenant_name
+                """
+            )
+            return [_normalize_row(dict(row)) for row in rows]
 
 
 class TenantRegionRepository(BaseRepository):
