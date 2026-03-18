@@ -1,466 +1,100 @@
 # ============================================================================
-# Share Pack Template — UPDATE Strategy (Complete Reference)
+# Share Pack — UPDATE Strategy
 # ============================================================================
 #
 # Modifies existing shares, recipients, and pipelines selectively.
 # Only specified sections are changed; omitted sections are untouched.
 #
 # TOKEN BEHAVIOR (UPDATE):
-#   - rotation=true  + expiry > 0 : rotate_token(expire_in_seconds=N)
-#     → old token gets N-second grace period, new token never expires
-#   - rotation=true  + expiry = 0 : rotate_token(expire_in_seconds=0)
-#     → immediate rotation, new token never expires
-#   - rotation=false + expiry > 0 : update_expiration_time(N)
-#     → extend/shorten current token lifetime
+#   - rotation=true  + expiry > 0 : rotate with N-second grace period
+#   - rotation=true  + expiry = 0 : immediate rotation, new token never expires
+#   - rotation=false + expiry > 0 : extend/shorten current token lifetime
 #   - rotation=false + expiry = 0 : implicit rotation
-#     → old expires immediately, new never expires
 #   - No token tags: carry forward existing values
 #
 # NOTIFICATION BEHAVIOR (APPEND-ONLY):
 #   - notification:           merges with existing (never replaces)
 #   - notification_to_add:    appends to existing
-#   - notification_type:      which alert types [start, failure, success]
 #   - notification_to_remove: dict keyed by on_failure, on_start, on_success
-#   - With schedule:    notifications live at schedule/job level
-#   - Without schedule: notifications live at pipeline level
-#   - On schedule delete: notifications migrate to pipeline level
+#   - notification_type:      which alert types [start, failure, success]
 #
 # SCHEDULE TRANSITIONS:
 #   - scheduled → continuous:  set continuous: true (serverless required)
 #   - continuous → scheduled:  provide cron/timezone
 #   - schedule: {action: remove}: unschedule job, keep pipeline
 #
-# FULL REFRESH (UPDATE only):
-#   - full_refresh: true → triggers a full pipeline refresh after the update
-#   - Auto-triggered when key_columns or target_asset change (no flag needed)
-#   - If omitted or false → pipeline relies on its normal schedule
-#
-# NEW PIPELINES IN UPDATE STRATEGY:
-#   - A pipeline that doesn't exist in Databricks is created from scratch
-#   - A full refresh is triggered to create the target table
-#   - The target asset is attached to the share after successful refresh
-#   - If continuous: true, deferred continuous strategy applies (see below)
-#
-# DEFERRED CONTINUOUS:
-#   Pipelines with continuous=true are created as serverless first, refreshed
-#   once to verify health, then flipped to continuous. If refresh fails the
-#   pipeline stays serverless and the user is informed.
+# FULL REFRESH:
+#   - full_refresh: true → triggers full pipeline refresh after update
+#   - Auto-triggered when key_columns or target_asset change
 #
 # CROSS-SHARE SYNC:
-#   When a pipeline is shared across multiple shares (via reuse: true) and
-#   the parent pipeline is updated, all sibling DB entries are automatically
-#   synced with the updated field values (tags, schedule, notifications, etc.)
-#   — even if the SCD2 comparison shows no change.
+#   Pipeline updates propagate to all sibling DB entries automatically.
 #
-# SHARE ASSET REMOVAL:
-#   Assets are revoked from the Databricks share immediately. Two approaches:
-#   - share_assets_to_remove: SOURCE names — expanded to target names via
-#     pipeline config. Raises error if source maps to multiple targets.
-#   - target_assets_to_remove: 3-tier TARGET names — surgical removal when
-#     a source feeds multiple pipelines with different targets.
-#   Cross-share protection: if another share still references the same target
-#   pipeline, only the DB record is soft-deleted; Databricks pipeline survives.
 # ============================================================================
 
 metadata:
-  requestor: test.user@jll.com                     # Required: who is submitting
-  tenant: "Data Platform Engineering"              # Required: must match onboarded tenant
-  project_name: "SharePack Demo — UPDATE Strategy" # Required: resolves to project
-  strategy: "UPDATE"                               # Required: UPDATE for modifications
-  delta_share_region: "AM"                         # Required: must match onboarded region
-  workspace_url: "https://adb-1234567890123456.12.azuredatabricks.net"  # Required: must match region
-  approver_status: approved                        # Required: must be "approved"
-  servicenow: "INC0054321"                         # Required: ServiceNow ticket
-  # ── Optional (auto-populated from tenant/project if omitted) ──
-  # configurator: data-platform-team@jll.com
-  # approver: analytics-leadership@jll.com
-  # executive_team: data-governance-team@jll.com
-  # contact_email: test.user@jll.com
-  # client: "Acme Corp"
-  # description: "Comprehensive share pack with all UPDATE strategy combinations"
+  requestor: jane.smith@jll.com
+  tenant: "Global Data Platform"
+  project_name: "JLL Enterprise Data Share"
+  strategy: "UPDATE"
+  delta_share_region: "AM"
+  workspace_url: "https://adb-1234567890123456.12.azuredatabricks.net"
+  approver_status: approved
+  servicenow: "INC0054321"
 
-# ============================================================================
-# Recipients — All Update Types
-# ============================================================================
 recipient:
-
-  # ── 1. D2D — Update description only (no token/IP changes) ────────────────
-  - name: internal_analytics_d2d
-    type: D2D
-    recipient: analytics-team@jll.com
-    description: "Internal analytics team — updated description"
-    recipient_databricks_org: "aws:us-west-2:a1b2c3d4-e5f6-7890-abcd-ef1234567890"
-
-  # ── 2. D2O — Explicit IP add/remove, rotate with 30-day grace ─────────────
-  - name: partner_d2o_30day_rotate
+  # Update D2O — rotate token with 30-day grace, add/remove IPs
+  - name: partner_acme_d2o
     type: D2O
-    recipient: partner@external-company.com
-    description: "External partner — rotating token with 30d grace"
+    description: "External partner — updated"
     recipient_ips_to_add:
       - 24.239.148.111
-      - 24.239.152.36
     recipient_ips_to_remove:
-      - 198.51.100.50
+      - 203.0.113.0/24
     token_expiry: 30
     token_expiry_unit: days
     token_rotation: true
 
-  # ── 3. D2O — Declarative IP replacement, extend to 90 days ────────────────
-  - name: vendor_d2o_90day_no_rotate
-    type: D2O
-    recipient: vendor@partner-corp.com
-    description: "Vendor partner — extend token to 90 days"
-    recipient_ips:
-      - 192.168.1.0/24
-      - 10.0.0.50
-      - 24.239.148.111
-      - 1.2.3.4
-    token_expiry: 90
-    token_expiry_unit: days
-    token_rotation: false
-
-  # ── 4. D2O — Immediate rotation, new token never expires ──────────────────
-  - name: client_d2o_immediate_rotate
-    type: D2O
-    recipient: client@acme-corp.com
-    description: "Client — immediate rotation, new token never expires"
-    token_expiry: 0
-    token_rotation: true
-
-  # ── 5. D2O — Implicit rotation (token_expiry=0, rotation=false) ───────────
-  - name: auditor_d2o_implicit_rotate
-    type: D2O
-    recipient: auditor@compliance-firm.com
-    description: "Auditor — implicit rotation via token_expiry=0"
-    recipient_ips_to_add:
-      - 10.10.10.0/24
-    token_expiry: 0
-    token_rotation: false
-
-  # ── 6. D2O — No token tags (carry forward existing values) ────────────────
-  - name: analyst_d2o_no_token_change
-    type: D2O
-    recipient: analyst@research-firm.com
-    description: "Analyst — updated description only, no token changes"
-    recipient_ips_to_add:
-      - 172.20.0.0/16
-
-  # ── 7. D2O — Sub-day rotation (6-hour grace period) ───────────────────────
-  - name: contractor_d2o_6hour_rotate
-    type: D2O
-    recipient: contractor@temp-agency.com
-    description: "Contractor — 6-hour grace period rotation"
-    token_expiry: 6
-    token_expiry_unit: hours
-    token_rotation: true
-
-  # ── 8. D2O — Token expiry in minutes ──────────────────────────────────────
-  - name: temp_access_d2o_30min
-    type: D2O
-    recipient: temp-user@external.com
-    description: "Temporary access — 30-minute token"
-    token_expiry: 30
-    token_expiry_unit: minutes
-    token_rotation: false
-
-# ============================================================================
-# Shares — All Update Approaches
-# ============================================================================
 share:
-
-  # ── Share 1: Declarative assets + recipients + pipeline updates ────────────
-  #
-  # Demonstrates:
-  #   a) notification_to_add — append recipients to existing notifications
-  #   b) New pipeline added via UPDATE — triggers full refresh + attach
-  #   c) full_refresh: true — on-demand re-processing
-  #   d) key_columns change — auto-triggers full refresh (no flag needed)
-  #   e) Pipeline-level ext_catalog/ext_schema override
   - name: sales_analytics_share
-    description: "Q1 sales analytics data — updated description"
-    share_assets:
-      - main_catalog.sales_schema.daily_sales
-      - main_catalog.sales_schema.customer_orders
-      - main_catalog.sales_schema.revenue_summary
-      - main_catalog.sales_schema.quarterly_summary
-    recipients:
-      - partner_d2o_30day_rotate
-      - internal_analytics_d2d
-      - vendor_d2o_90day_no_rotate
+    description: "Sales analytics — updated"
+    share_assets_to_add:
+      - main_catalog.sales.revenue_summary
+    share_assets_to_remove:
+      - main_catalog.sales.customer_orders
+    recipients_to_add:
+      - new_partner_d2o
     delta_share:
       ext_catalog_name: analytics_prod
       ext_schema_name: shared_sales
       tags:
         - production
-        - sales_analytics
-        - q1_update
+        - updated
     pipelines:
-      # (a) Append notification recipients + selective notification_type
-      - name_prefix: sales_daily_sync
-        source_asset: main_catalog.sales_schema.daily_sales
-        target_asset: daily_sales
+      # Update existing pipeline — change schedule, add notifications
+      - name_prefix: sales_txn_sync
+        source_asset: main_catalog.sales.daily_transactions
+        target_asset: daily_transactions
         scd_type: "2"
-        key_columns: "sale_id,sale_date"
+        key_columns: "txn_id,txn_date"
         schedule:
           cron: "0 0 1 * * ?"
           timezone: "America/New_York"
         notification_to_add:
           - data-quality@jll.com
-          - new-analyst@jll.com
-        notification_type:
-          - failure
-          - success
-        tags:
-          environment: production
-          dataset: daily_sales
-          owner: sales_team
-          updated: "true"
-        serverless: true
-
-      # (b) New pipeline for added asset — cluster compute
-      #     Target table doesn't exist yet → full refresh triggered → attach to share
-      - name_prefix: quarterly_summary_sync
-        source_asset: main_catalog.sales_schema.quarterly_summary
-        target_asset: quarterly_summary
-        scd_type: "1"
-        schedule:
-          cron: "0 0 4 1 * ?"
-          timezone: "UTC"
-        notification:
-          - finance-team@jll.com
-        notification_type:
-          - start
-          - failure
-          - success
-        tags:
-          environment: production
-          dataset: quarterly
-        serverless: false
-        cluster_config:
-          label: dltshr
-          node_type_id: Standard_D4s_v3
-          autoscale:
-            min_workers: 1
-            max_workers: 3
-            mode: ENHANCED
-
-      # (c) full_refresh: true — on-demand re-processing
-      - name_prefix: customer_orders_sync
-        source_asset: main_catalog.sales_schema.customer_orders
-        target_asset: customer_orders
-        scd_type: "2"
-        key_columns: "order_id"
-        full_refresh: true
-        schedule:
-          cron: "0 0 3 * * ?"
-          timezone: "America/New_York"
-        serverless: true
-
-      # (d) key_columns change — auto-triggers full refresh
-      - name_prefix: sales_daily_sync_v2
-        source_asset: main_catalog.sales_schema.revenue_summary
-        target_asset: revenue_by_region
-        scd_type: "2"
-        key_columns: "sale_id,region_id"
-        schedule:
-          cron: "0 0 2 * * ?"
-          timezone: "America/New_York"
-        serverless: true
-
-      # (e) Pipeline-level ext_catalog/ext_schema override
-      - name_prefix: revenue_override_sync
-        source_asset: main_catalog.sales_schema.revenue_summary
-        target_asset: revenue_summary
-        scd_type: "1"
-        ext_catalog_name: finance_catalog
-        ext_schema_name: revenue_reports
-        schedule:
-          cron: "0 0 * * * ?"
-          timezone: "America/New_York"
-        notification:
-          - finance-team@jll.com
-        notification_type:
-          - failure
-        tags:
-          environment: production
-          dataset: revenue
-          owner: finance_team
-        serverless: true
-
-  # ── Share 2: Explicit asset add/remove + notification_to_remove ────────────
-  #
-  # Demonstrates:
-  #   - share_assets_to_add / share_assets_to_remove (source names)
-  #   - recipients_to_add / recipients_to_remove
-  #   - notification_to_add + notification_to_remove in one pipeline
-  #   - Removed assets are revoked from the Databricks share immediately
-  - name: operations_realtime_share
-    description: "Real-time operational metrics — updated"
-    share_assets_to_add:
-      - operations_catalog.metrics_schema.cpu_utilization
-    share_assets_to_remove:
-      - operations_catalog.metrics_schema.error_logs
-    recipients_to_add:
-      - auditor_d2o_implicit_rotate
-    recipients_to_remove:
-      - vendor_d2o_90day_no_rotate
-    delta_share:
-      ext_catalog_name: ops_analytics
-      ext_schema_name: realtime_metrics
-      tags:
-        - production
-        - operations
-    pipelines:
-      - name_prefix: ops_health_sync
-        source_asset: operations_catalog.metrics_schema.system_health
-        target_asset: system_health
-        scd_type: "1"
-        schedule:
-          cron: "0 */5 * * * ?"
-          timezone: "UTC"
-        notification_to_add:
-          - sre-team@jll.com
-          - oncall-pager@jll.com
-        notification_type:
-          - failure
-          - success
         notification_to_remove:
           on_failure:
             - old-ops-lead@jll.com
-          on_success:
-            - former-sre@jll.com
-        tags:
-          environment: production
-          table: system_health
         serverless: true
 
-  # ── Share 3: target_assets_to_remove (surgical target-based removal) ───────
-  #
-  # When a source feeds multiple pipelines with different targets, use
-  # target_assets_to_remove with the 3-tier TARGET name to remove only
-  # the specific pipeline/target without affecting siblings.
-  #
-  # share_assets_to_remove uses SOURCE names and removes ALL pipelines
-  # for that source. target_assets_to_remove is for surgical precision.
-  #
-  # Cross-share protection: if another share references the same target
-  # via reuse: true, the Databricks pipeline is preserved and only the
-  # current share's DB record is soft-deleted.
-  - name: multi_target_share
-    description: "Share with one source, multiple targets"
-    share_assets_to_add:
-      - warehouse_catalog.inventory_schema.stock_levels
-    share_assets_to_remove:
-      - warehouse_catalog.inventory_schema.deprecated_snapshot
-    target_assets_to_remove:
-      - analytics_prod.inventory.stock_summary
-    recipients:
-      - partner_d2o_30day_rotate
-    delta_share:
-      ext_catalog_name: warehouse_ext
-      ext_schema_name: inventory
-      tags:
-        - production
-    pipelines:
-      - name_prefix: stock_daily_sync
-        source_asset: warehouse_catalog.inventory_schema.stock_levels
-        target_asset: stock_daily
+      # New pipeline added via UPDATE — triggers full refresh + attach
+      - name_prefix: revenue_sync
+        source_asset: main_catalog.sales.revenue_summary
+        target_asset: revenue_summary
         scd_type: "1"
         schedule:
-          cron: "0 0 2 * * ?"
+          cron: "0 0 4 * * ?"
           timezone: "UTC"
-        notification:
-          - warehouse-team@jll.com
-        serverless: true
-
-  # ── Share 4: Metadata/recipients only (no pipeline changes) ────────────────
-  - name: reference_data_share
-    description: "Reference data — adding new dataset"
-    share_assets_to_add:
-      - reference_catalog.common_schema.timezone_list
-    recipients_to_add:
-      - contractor_d2o_6hour_rotate
-
-  # ── Share 5: Schedule transitions ──────────────────────────────────────────
-  #
-  # Demonstrates all schedule transition types:
-  #   a) scheduled → continuous (deferred continuous strategy applies)
-  #   b) schedule: {action: remove} — unschedule, keep pipeline
-  #   c) continuous → scheduled (new cron/timezone)
-  - name: schedule_transitions_share
-    description: "Demonstrates schedule transitions"
-    share_assets:
-      - streaming_catalog.events_schema.event_stream
-      - batch_catalog.reports_schema.daily_report
-      - batch_catalog.reports_schema.weekly_report
-    recipients:
-      - internal_analytics_d2d
-    delta_share:
-      ext_catalog_name: analytics_prod
-      ext_schema_name: shared_schedules
-      tags:
-        - production
-    pipelines:
-      # (a) scheduled → continuous
-      - name_prefix: event_stream_continuous
-        source_asset: streaming_catalog.events_schema.event_stream
-        target_asset: event_stream
-        scd_type: "1"
-        schedule: continuous
-        notification:
-          - streaming-team@jll.com
-        serverless: true
-        continuous: true
-
-      # (b) Unschedule — remove the job, keep the pipeline
-      - name_prefix: daily_report_unscheduled
-        source_asset: batch_catalog.reports_schema.daily_report
-        target_asset: daily_report
-        scd_type: "1"
-        schedule:
-          action: remove
-        notification:
-          - ops-team@jll.com
-        serverless: true
-
-      # (c) continuous → scheduled
-      - name_prefix: weekly_report_scheduled
-        source_asset: batch_catalog.reports_schema.weekly_report
-        target_asset: weekly_report
-        scd_type: "1"
-        schedule:
-          cron: "0 0 0 ? * SUN"
-          timezone: "America/New_York"
         notification:
           - finance-team@jll.com
         serverless: true
-
-  # ── Share 6: reuse: true (attach existing pipeline to this share) ──────────
-  #
-  # Auto-populates all pipeline fields from Databricks spec:
-  #   scd_type, key_columns, schedule, tags, cluster_config,
-  #   ext_catalog_name, ext_schema_name, notification emails.
-  # Only name_prefix, source_asset, and reuse: true are required.
-  #
-  # To modify the pipeline (schedule, notifications, tags, etc.),
-  # submit a separate UPDATE YAML after the reuse is provisioned.
-  #
-  # Field updates on the parent pipeline (in another share) are
-  # automatically synced to this reuse entry via cross-share sync.
-  - name: reuse_pipeline_share
-    description: "Share with reused existing pipeline"
-    share_assets:
-      - legacy_catalog.legacy_schema.legacy_table
-    recipients:
-      - partner_d2o_30day_rotate
-    delta_share:
-      ext_catalog_name: legacy_ext
-      ext_schema_name: migrated
-      tags:
-        - production
-        - legacy
-    pipelines:
-      - name_prefix: legacy_attach
-        source_asset: legacy_catalog.legacy_schema.legacy_table
-        target_asset: legacy_table
-        reuse: true

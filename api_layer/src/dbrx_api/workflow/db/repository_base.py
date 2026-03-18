@@ -19,7 +19,6 @@ from dbrx_api.workflow.db.scd2 import get_history
 from dbrx_api.workflow.db.scd2 import get_point_in_time_version
 from dbrx_api.workflow.db.scd2 import restore_deleted_entity
 from dbrx_api.workflow.db.scd2 import soft_delete_scd2
-from loguru import logger
 
 
 class BaseRepository:
@@ -140,7 +139,7 @@ class BaseRepository:
             async with conn.transaction():
                 # Check if data changed before creating version
                 current_row = await get_current_version(conn, self.table, self.entity_id_col, entity_id, False)
-                is_new = current_row is None
+                current_row is None
 
                 record_id = await expire_and_insert_scd2(
                     conn,
@@ -152,30 +151,6 @@ class BaseRepository:
                     change_reason,
                     skip_if_unchanged=skip_if_unchanged,
                 )
-
-                # Check if a new version was actually created
-                new_row = await get_current_version(conn, self.table, self.entity_id_col, entity_id, False)
-                version_created = is_new or (
-                    new_row and new_row.get("record_id") != current_row.get("record_id") if current_row else True
-                )
-
-                # Write to audit trail only if a new version was created
-                # Skip audit if data was unchanged (no version created)
-                if version_created:
-                    try:
-                        async with conn.transaction():
-                            await self._write_audit(
-                                conn,
-                                entity_id,
-                                "CREATED" if is_new else "UPDATED",
-                                created_by,
-                                current_row if not is_new else None,
-                                fields,
-                            )
-                    except Exception as e:
-                        logger.opt(exception=True).warning(f"Audit trail write failed (SCD2 operation preserved): {e}")
-                else:
-                    logger.debug(f"Skipping audit trail for {self.table}.{entity_id}: no changes detected")
 
                 return record_id
 
@@ -201,7 +176,7 @@ class BaseRepository:
         async with self.pool.acquire() as conn:
             async with conn.transaction():
                 # Get current version before deletion
-                current = await get_current_version(conn, self.table, self.entity_id_col, entity_id)
+                await get_current_version(conn, self.table, self.entity_id_col, entity_id)
 
                 record_id = await soft_delete_scd2(
                     conn,
@@ -212,22 +187,6 @@ class BaseRepository:
                     deletion_reason,
                     request_source=request_source,
                 )
-
-                if record_id:
-                    try:
-                        async with conn.transaction():
-                            await self._write_audit(
-                                conn,
-                                entity_id,
-                                "DELETED",
-                                deleted_by,
-                                current,
-                                {"is_deleted": True},
-                            )
-                    except Exception as e:
-                        logger.opt(exception=True).warning(
-                            f"Audit trail write failed for soft_delete (operation preserved): {e}"
-                        )
 
                 return record_id
 
@@ -259,50 +218,7 @@ class BaseRepository:
                     restoration_reason,
                 )
 
-                if record_id:
-                    try:
-                        async with conn.transaction():
-                            await self._write_audit(
-                                conn,
-                                entity_id,
-                                "RECREATED",
-                                restored_by,
-                                {"is_deleted": True},
-                                {"is_deleted": False},
-                            )
-                    except Exception as e:
-                        logger.opt(exception=True).warning(
-                            f"Audit trail write failed for restore (operation preserved): {e}"
-                        )
-
                 return record_id
-
-    async def _write_audit(
-        self,
-        conn: asyncpg.Connection,
-        entity_id: UUID,
-        action: str,
-        performed_by: str,
-        old_values: Optional[Dict[str, Any]],
-        new_values: Optional[Dict[str, Any]],
-    ) -> None:
-        """
-        Write an audit trail entry.
-
-        Callers MUST wrap this in a savepoint (nested conn.transaction()) so that
-        a failure here does not abort the outer transaction and roll back the
-        SCD2 operation.
-
-        Args:
-            conn: Database connection (must be inside a savepoint)
-            entity_id: Business key of entity being modified
-            action: Action type (CREATED, UPDATED, DELETED, etc.)
-            performed_by: Who/what performed the action
-            old_values: Previous values (for updates/deletes)
-            new_values: New values (for creates/updates)
-        """
-        # PARKED: audit_trail table deferred to a future phase.
-        # SCD Type 2 versioning provides full history in the meantime.
 
     async def exists(self, entity_id: UUID, include_deleted: bool = False) -> bool:
         """

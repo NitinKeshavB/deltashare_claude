@@ -8,7 +8,6 @@ from uuid import UUID
 from uuid import uuid4
 
 from dbrx_api.dependencies import get_settings
-from dbrx_api.dependencies import get_workspace_url
 from dbrx_api.schemas.schemas_workflow import SharePackStatusResponse
 from dbrx_api.schemas.schemas_workflow import SharePackUploadResponse
 from dbrx_api.schemas.schemas_workflow import WorkflowHealthResponse
@@ -39,7 +38,6 @@ ROUTER_WORKFLOW = APIRouter(tags=["Workflow"], prefix="/workflow")
 async def upload_and_validate_sharepack(
     request: Request,
     file: UploadFile = File(..., description="YAML or Excel share pack configuration file"),
-    workspace_url: str = Depends(get_workspace_url),
     settings: Settings = Depends(get_settings),
 ):
     """
@@ -79,7 +77,69 @@ async def upload_and_validate_sharepack(
             detail=f"Invalid file format: {str(e)}",
         )
 
-    # 2. Smart strategy detection (skip for DELETE; auto-detect for NEW/UPDATE)
+    # 2. Validate workspace_url from YAML against onboarded tenant
+    #    The YAML workspace_url is the single source of truth — no header needed.
+    requestor = config.metadata.requestor
+    business_line = config.metadata.business_line.strip()
+    project_name = (config.metadata.project_name or "default").strip() or "default"
+    workspace_url = config.metadata.workspace_url.strip().rstrip("/")
+
+    if not workspace_url:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="metadata.workspace_url is required in the share pack YAML.",
+        )
+
+    db_pool = request.app.state.domain_db_pool
+
+    if hasattr(request.app.state, "domain_db_pool") and db_pool is not None:
+        from dbrx_api.workflow.db.repository_tenant import TenantRegionRepository
+        from dbrx_api.workflow.db.repository_tenant import TenantRepository
+
+        tenant_repo = TenantRepository(db_pool.pool)
+        tenant_region_repo = TenantRegionRepository(db_pool.pool)
+
+        tenant = await tenant_repo.get_by_name(business_line)
+        if not tenant:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"Tenant '{business_line}' not found. Please onboard the tenant first "
+                    f"by uploading a tenant onboarding YAML via the same upload endpoint."
+                ),
+            )
+
+        tenant_id = UUID(str(tenant["tenant_id"]))
+        delta_share_region = config.metadata.delta_share_region.strip().upper()
+
+        region_record = await tenant_region_repo.get_by_tenant_and_region(tenant_id, delta_share_region)
+        if not region_record:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"No region '{delta_share_region}' registered for tenant '{business_line}'. "
+                    f"Please update tenant onboarding YAML with this region and re-upload."
+                ),
+            )
+
+        registered_url = region_record["workspace_url"].strip().rstrip("/")
+        if registered_url != workspace_url:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"Workspace URL mismatch for tenant '{business_line}' in region '{delta_share_region}'. "
+                    f"You provided: {workspace_url} — but the whitelisted workspace URL for this tenant "
+                    f"is: {registered_url}. "
+                    f"Please use the whitelisted workspace URL registered during tenant onboarding. "
+                    f"If the workspace URL has changed, update the tenant onboarding YAML first."
+                ),
+            )
+
+        logger.info(
+            f"Workspace URL validated against tenant '{business_line}' region '{delta_share_region}': {workspace_url}"
+        )
+
+    # 3. Smart strategy detection (skip for DELETE; auto-detect for NEW/UPDATE)
     from dbrx_api.workflow.validators.strategy_detector import detect_optimal_strategy
 
     user_strategy = config.metadata.strategy
@@ -119,17 +179,10 @@ async def upload_and_validate_sharepack(
             logger.error(f"Strategy detection failed: {e}", exc_info=True)
             validation_warnings = [f"Could not auto-detect strategy: {str(e)}. Using '{user_strategy}' as specified."]
 
-    # 3. Store in database (with deduplication)
+    # 4. Store in database (with deduplication)
     from dbrx_api.workflow.db.repository_share_pack import SharePackRepository
 
-    db_pool = request.app.state.domain_db_pool
     repo = SharePackRepository(db_pool.pool)
-
-    # Generate unique identifier for deduplication
-    # Based on: requestor + business_line + project_name (if available)
-    requestor = config.metadata.requestor
-    business_line = config.metadata.business_line.strip()
-    project_name = (config.metadata.project_name or "default").strip() or "default"
 
     # Create a stable share pack name for deduplication
     stable_name = f"SharePack_{requestor}_{business_line}_{project_name}".replace(" ", "_")
@@ -179,52 +232,11 @@ async def upload_and_validate_sharepack(
 
         logger.info(f"Share pack created: {share_pack_id}")
 
-    # 3b. Resolve tenant and project from metadata — ENFORCED.
-    # Tenant must exist (onboarded via tenant onboarding YAML).
-    # Workspace URL must match registered tenant_region. Fails on mismatch.
-    if hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None:
+    # 4b. Resolve project from metadata and auto-populate optional fields
+    if hasattr(request.app.state, "domain_db_pool") and db_pool is not None:
         from dbrx_api.workflow.db.repository_project import ProjectRepository
-        from dbrx_api.workflow.db.repository_tenant import TenantRegionRepository
-        from dbrx_api.workflow.db.repository_tenant import TenantRepository
 
-        tenant_repo = TenantRepository(db_pool.pool)
-        tenant_region_repo = TenantRegionRepository(db_pool.pool)
         project_repo = ProjectRepository(db_pool.pool)
-
-        tenant = await tenant_repo.get_by_name(business_line)
-        if not tenant:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=(
-                    f"Tenant '{business_line}' not found. Please onboard the tenant first "
-                    f"by uploading a tenant onboarding YAML via the same upload endpoint."
-                ),
-            )
-
-        tenant_id = UUID(str(tenant["tenant_id"]))
-        delta_share_region = config.metadata.delta_share_region.strip().upper()
-        yaml_workspace_url = config.metadata.workspace_url.strip().rstrip("/")
-
-        region_record = await tenant_region_repo.get_by_tenant_and_region(tenant_id, delta_share_region)
-        if not region_record:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=(
-                    f"No region '{delta_share_region}' registered for tenant '{business_line}'. "
-                    f"Please update tenant onboarding YAML with this region and re-upload."
-                ),
-            )
-
-        registered_url = region_record["workspace_url"].strip().rstrip("/")
-        if registered_url != yaml_workspace_url:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=(
-                    f"Workspace URL mismatch for tenant '{business_line}' region '{delta_share_region}'. "
-                    f"Registered: {registered_url}, YAML: {yaml_workspace_url}. "
-                    f"Update tenant onboarding or fix YAML workspace_url."
-                ),
-            )
 
         # Project auto-creation — auto-populate optional fields from tenant/project DB
         import json as _json
@@ -292,7 +304,7 @@ async def upload_and_validate_sharepack(
             project_id=str(project_id),
         )
 
-        # 3c. Create request record for approval tracking
+        # 4c. Create request record for approval tracking
         try:
             from dbrx_api.workflow.db.repository_request import RequestRepository
 

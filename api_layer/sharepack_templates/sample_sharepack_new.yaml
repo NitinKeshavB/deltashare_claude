@@ -1,5 +1,5 @@
 # ============================================================================
-# Share Pack Template — NEW Strategy
+# Share Pack — NEW Strategy
 # ============================================================================
 #
 # Creates shares, recipients, and pipelines from scratch.
@@ -28,60 +28,36 @@
 #
 # ============================================================================
 
-# ── Metadata ────────────────────────────────────────────────────────────────
-# Only 8 fields required. business_line must match an onboarded tenant.
-# workspace_url must match the registered tenant_region.
-# Optional fields (configurator, approver, executive_team, contact_email,
-# client, description) are auto-populated from tenant/project DB records.
 metadata:
-  requestor: jane.smith@jll.com                   # Required: who is submitting
-  tenant: "Global Data Platform"                    # Required: must match onboarded tenant
-  project_name: "JLL Enterprise Data Share"        # Required: auto-created if missing
-  strategy: "NEW"                                  # Required: NEW | UPDATE | DELETE
-  delta_share_region: "AM"                         # Required: must match onboarded region
-  workspace_url: "https://adb-1234567890123456.12.azuredatabricks.net"  # Required: must match region
-  approver_status: approved                        # Required: must be "approved"
-  servicenow: "INC0012345"                         # Required: ServiceNow ticket
-  # ── Optional (auto-populated from tenant/project if omitted) ──
-  # configurator: data-platform-engineering@jll.com
-  # approver: data-governance@jll.com
-  # executive_team: cdo-office@jll.com
-  # contact_email: jane.smith@jll.com
-  # client: "JLL Corporate"
-  # description: "Share pack for sales and operations data sharing"
+  requestor: jane.smith@jll.com
+  tenant: "Global Data Platform"
+  project_name: "JLL Enterprise Data Share"
+  strategy: "NEW"
+  delta_share_region: "AM"
+  workspace_url: "https://adb-1234567890123456.12.azuredatabricks.net"
+  approver_status: approved
+  servicenow: "INC0012345"
 
-# ── Recipients ──────────────────────────────────────────────────────────────
 recipient:
-
-  # D2D — internal Databricks workspace sharing
+  # D2D — internal Databricks workspace
   - name: internal_analytics_d2d
     type: D2D
-    description: "Internal JLL analytics workspace"
+    description: "Internal analytics workspace"
     recipient_databricks_org: "aws:us-west-2:a1b2c3d4-e5f6-7890-abcd-ef1234567890"
 
-  # D2O — external partner with token, IPs, and rotation
+  # D2O — external partner with token rotation
   - name: partner_acme_d2o
     type: D2O
-    description: "External partner — 30-day token with rotation"
+    description: "External partner — 30-day token"
     recipient_ips:
       - 203.0.113.0/24
-      - 198.51.100.50
     token_expiry: 30
     token_expiry_unit: days
     token_rotation: true
 
-  # D2O — minimal (no IPs, default token — never expires)
-  - name: analyst_external_d2o
-    type: D2O
-    description: "External analyst — default token"
-
-# ── Shares ──────────────────────────────────────────────────────────────────
 share:
-
-  # ── Share 1: Standard share with SCD2 pipelines ──────────────────────────
-  # Declarative assets + recipients + pipelines with schedule
   - name: sales_analytics_share
-    description: "Sales analytics data for internal and partner consumption"
+    description: "Sales analytics data"
     share_assets:
       - main_catalog.sales.daily_transactions
       - main_catalog.sales.customer_orders
@@ -93,9 +69,7 @@ share:
       ext_schema_name: shared_sales
       tags:
         - production
-        - sales
     pipelines:
-      # SCD2 — cluster compute, daily schedule
       - name_prefix: sales_txn_sync
         source_asset: main_catalog.sales.daily_transactions
         target_asset: daily_transactions
@@ -106,20 +80,8 @@ share:
           timezone: "America/New_York"
         notification:
           - analytics-team@jll.com
-          - sales-ops@jll.com
-        tags:
-          environment: production
-          dataset: daily_transactions
-        serverless: false
-        cluster_config:
-          label: dltshr
-          node_type_id: Standard_D4s_v3
-          autoscale:
-            min_workers: 1
-            max_workers: 5
-            mode: ENHANCED
+        serverless: true
 
-      # SCD1 — serverless, every 6 hours
       - name_prefix: sales_orders_sync
         source_asset: main_catalog.sales.customer_orders
         target_asset: customer_orders
@@ -127,58 +89,4 @@ share:
         schedule:
           cron: "0 0 */6 * * ?"
           timezone: "UTC"
-        notification:
-          - analytics-team@jll.com
         serverless: true
-
-  # ── Share 2: Continuous streaming pipeline ───────────────────────────────
-  # Pipeline created as serverless first, refreshed, then flipped to continuous.
-  # Schedule is deleted after flip. If refresh fails, remains serverless.
-  - name: operations_realtime_share
-    description: "Real-time operational metrics"
-    share_assets_to_add:
-      - ops_catalog.metrics.system_health
-    recipients_to_add:
-      - internal_analytics_d2d
-    delta_share:
-      ext_catalog_name: ops_analytics
-      ext_schema_name: realtime
-    pipelines:
-      - name_prefix: ops_health_stream
-        source_asset: ops_catalog.metrics.system_health
-        target_asset: system_health
-        scd_type: "1"
-        schedule: continuous
-        continuous: true
-        notification:
-          - ops-team@jll.com
-        serverless: true
-
-  # ── Share 3: Share without pipelines ─────────────────────────────────────
-  # Pre-existing tables shared directly — no DLT pipeline needed.
-  - name: reference_data_share
-    description: "Reference data shared without pipelines"
-    share_assets:
-      - reference_catalog.common.country_codes
-      - reference_catalog.common.currency_rates
-    recipients_to_add:
-      - analyst_external_d2o
-
-  # ── Share 4: Reuse existing pipeline from another share ──────────────────
-  # Attaches an already-provisioned Databricks pipeline to this share.
-  # Only name_prefix, source_asset, and reuse: true are required.
-  # Cross-share protection: Databricks pipeline is never modified or deleted
-  # as long as another share references it.
-  - name: partner_data_share
-    description: "Share attaching an existing pipeline"
-    share_assets:
-      - main_catalog.sales.daily_transactions
-    recipients:
-      - partner_acme_d2o
-    delta_share:
-      ext_catalog_name: partner_ext
-      ext_schema_name: shared
-    pipelines:
-      - name_prefix: sales_txn_sync
-        source_asset: main_catalog.sales.daily_transactions
-        reuse: true
