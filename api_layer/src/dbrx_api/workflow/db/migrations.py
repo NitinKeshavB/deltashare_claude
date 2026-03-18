@@ -430,7 +430,6 @@ async def verify_schema(pool: asyncpg.Pool) -> dict:
         }
     """
     required_tables = [
-        # SCD2 tables
         "tenants",
         "tenant_regions",
         "tenant_packs",
@@ -444,12 +443,10 @@ async def verify_schema(pool: asyncpg.Pool) -> dict:
         "recipient_activation_tokens",
         "shares",
         "pipelines",
-        # Append-only tables
         "job_metrics",
         "project_costs",
         "sync_jobs",
         "notifications",
-        # "audit_trail",  # Parked for future phase
     ]
 
     async with pool.acquire() as conn:

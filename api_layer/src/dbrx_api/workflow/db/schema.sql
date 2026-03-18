@@ -563,12 +563,6 @@ CREATE TABLE IF NOT EXISTS deltashare.notifications (
 
 CREATE INDEX IF NOT EXISTS idx_notif_status ON deltashare.notifications(status);
 
--- ────────────────────────────────────────────────────────────────────────────
--- 16. AUDIT TRAIL — PARKED FOR FUTURE PHASE
--- ────────────────────────────────────────────────────────────────────────────
--- CREATE TABLE deltashare.audit_trail will be added in a future release.
--- SCD Type 2 versioning on all tables provides full history in the meantime.
-
 -- ════════════════════════════════════════════════════════════════════════════
 -- PERFORMANCE INDEXES (Read/Write Optimization)
 -- ════════════════════════════════════════════════════════════════════════════
