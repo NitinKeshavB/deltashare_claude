@@ -85,7 +85,7 @@ make run-dev
 
 ## API Endpoints
 
-**Required Header:** `X-Workspace-URL: https://<workspace>.azuredatabricks.net`
+**Required Header (for non-workflow routes):** `X-Workspace-URL: https://<workspace>.azuredatabricks.net`
 
 ### Health
 | Method | Endpoint | Description |
@@ -176,15 +176,35 @@ make run-dev
 | GET | `/pipelines/{name}/job-runs/metrics` | Get job run metrics |
 
 ### Workflow (Feature-Flagged)
+
+> **Note:** The workflow upload endpoint does **not** require `X-Workspace-URL` header.
+> The workspace URL is read from the YAML `metadata.workspace_url` field and validated
+> against the whitelisted URL registered during tenant onboarding.
+
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| POST | `/workflow/sharepack/upload_and_validate` | Upload YAML/Excel share pack |
+| POST | `/workflow/sharepack/upload_and_validate` | Upload YAML/Excel share pack or tenant onboarding |
 | GET | `/workflow/sharepack/{id}` | Get share pack status |
 | GET | `/workflow/health` | Workflow system health check |
 
-## Share Pack Provisioning Strategies
+## Share Pack Provisioning
 
-The workflow system supports three provisioning strategies:
+### Prerequisites
+
+1. **Tenant onboarding** — Upload a tenant onboarding YAML first to register tenants, regions, and projects
+2. **Workspace URL whitelisting** — The `workspace_url` in share pack YAML must match the URL registered during tenant onboarding for the given region
+3. **ServiceNow approval** — `approver_status: approved` required
+
+### Validation Flow
+
+When a share pack is uploaded:
+1. Tenant must exist in DB (fails if not onboarded)
+2. Region must be registered for the tenant
+3. YAML `workspace_url` must match the whitelisted URL for that tenant+region
+4. If mismatch, user is warned to use the whitelisted URL or update tenant onboarding first
+5. Strategy detection runs (NEW/UPDATE auto-detected; DELETE skips detection)
+
+### Strategies
 
 | Strategy | Purpose | Config Format |
 |----------|---------|---------------|

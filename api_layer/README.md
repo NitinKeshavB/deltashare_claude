@@ -75,7 +75,7 @@ api_layer/
 │   └── workflow/                # Workflow provisioning system
 │       ├── enums.py             # Status/type enums
 │       ├── models/              # Pydantic models (share pack, tenant, etc.)
-│       ├── db/                  # PostgreSQL SCD2 repositories (16 tables)
+│       ├── db/                  # PostgreSQL SCD2 repositories (16 tables, 17 repositories)
 │       ├── orchestrator/        # Provisioning (NEW + UPDATE strategies)
 │       ├── parsers/             # YAML + Excel share pack parsers
 │       ├── queue/               # Azure Storage Queue client
@@ -334,15 +334,21 @@ tests/
 | GET | `/pipelines/{name}/job-runs/metrics` | Get job run metrics by name |
 
 ### Workflow (Feature-Flagged: `enable_workflow=true`)
+
+> **Note:** The workflow upload endpoint does **not** require `X-Workspace-URL` header.
+> The workspace URL is read from the YAML `metadata.workspace_url` and validated against
+> the whitelisted URL registered during tenant onboarding. Mismatches are rejected with
+> a descriptive error advising the user to use the correct whitelisted URL.
+
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| POST | `/workflow/sharepack/upload_and_validate` | Upload and validate YAML/Excel share pack |
+| POST | `/workflow/sharepack/upload_and_validate` | Upload and validate YAML/Excel share pack or tenant onboarding |
 | GET | `/workflow/sharepack/{id}` | Get share pack status and details |
 | GET | `/workflow/health` | Workflow system health check |
 
 ### Required Headers
 
-All API requests (except health) must include:
+All API requests (except health and workflow upload) must include:
 ```
 X-Workspace-URL: https://<workspace>.azuredatabricks.net
 Ocp-Apim-Subscription-Key: <your-subscription-key>
@@ -425,7 +431,20 @@ pre-commit run --all-files
 | Config not loading | Check `.env` file exists in `api_layer/` directory |
 | Pre-commit isort fails | Ensure `.pre-commit-config.yaml` points to `./pyproject.toml` (not `./api_layer/pyproject.toml`) |
 
-## Share Pack Provisioning Strategies
+## Share Pack Provisioning
+
+### Prerequisites
+1. **Tenant onboarding** — Upload tenant onboarding YAML first to register tenants, regions, projects
+2. **Workspace URL whitelisting** — YAML `metadata.workspace_url` must match URL registered during tenant onboarding for the given region
+3. **ServiceNow approval** — `approver_status: approved` required
+
+### Validation Flow
+1. Tenant must exist in DB (fails if not onboarded)
+2. Region must be registered for the tenant
+3. YAML `workspace_url` validated against whitelisted tenant+region URL (rejects with clear error on mismatch)
+4. Validation happens before strategy detection (fail-fast)
+
+### Strategies
 
 | Strategy | Purpose | Config |
 |----------|---------|--------|
