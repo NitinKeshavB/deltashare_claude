@@ -17,6 +17,7 @@ from uuid import uuid4
 
 from dbrx_api.dltshr.share import add_data_object_to_share
 from dbrx_api.dltshr.share import revoke_data_object_from_share
+from dbrx_api.jobs.dbrx_pipelines import _build_pipeline_alerts
 from dbrx_api.jobs.dbrx_pipelines import create_dlt_pipeline_cluster
 from dbrx_api.jobs.dbrx_pipelines import create_dlt_pipeline_serverless
 from dbrx_api.jobs.dbrx_pipelines import delete_pipeline
@@ -143,17 +144,20 @@ def _collect_schedule_notification_structured(schedules: List[Dict[str, Any]]) -
     }
 
 
-def _build_pipeline_notification_structured(email_recipients: List[str]) -> Dict[str, List[str]]:
+def _build_pipeline_notification_structured(
+    email_recipients: List[str],
+    notification_types: List[str] | None = None,
+) -> Dict[str, List[str]]:
     """Build a structured notification dict for pipeline-level (continuous/no-schedule) notifications.
 
-    Pipeline-level Databricks notifications apply to all alert types uniformly,
-    so every recipient appears under each key.
+    Only populates the event-type keys that match the user's ``notification_types``.
     """
+    types = notification_types or ["start", "failure", "success"]
     deduped = list(dict.fromkeys(email_recipients))
     return {
-        "on_start": list(deduped),
-        "on_success": list(deduped),
-        "on_failure": list(deduped),
+        "on_start": list(deduped) if "start" in types else [],
+        "on_success": list(deduped) if "success" in types else [],
+        "on_failure": list(deduped) if "failure" in types else [],
     }
 
 
@@ -414,6 +418,7 @@ def _create_pipeline_and_schedule(
     pipeline_notifications = [] if cron_expr_preview else merged_notifications
 
     desired_continuous = pipeline_config.get("continuous", False)
+    notification_types = pipeline_config.get("notification_type", ["start", "failure", "success"])
 
     if pipeline_config.get("serverless", True):
         result = create_dlt_pipeline_serverless(
@@ -426,6 +431,7 @@ def _create_pipeline_and_schedule(
             tags=pipeline_config.get("tags", {}),
             serverless=True,
             continuous=False,
+            notification_types=notification_types,
         )
     else:
         result = create_dlt_pipeline_cluster(
@@ -437,6 +443,7 @@ def _create_pipeline_and_schedule(
             notifications_list=pipeline_notifications,
             tags=pipeline_config.get("tags", {}),
             cluster_config=pipeline_config.get("cluster_config"),
+            notification_types=notification_types,
         )
 
     if isinstance(result, str):
@@ -460,7 +467,7 @@ def _create_pipeline_and_schedule(
             if _exists_sched:
                 _exists_notif = _collect_schedule_notification_structured(_exists_sched)
             else:
-                _exists_notif = _build_pipeline_notification_structured(merged_notifications)
+                _exists_notif = _build_pipeline_notification_structured(merged_notifications, notification_types)
             db_entry = {
                 "action": "already_exists",
                 "share_name": share_name,
@@ -487,7 +494,6 @@ def _create_pipeline_and_schedule(
     created_resources["pipelines"].append(pipeline_name)
 
     cron_expr, timezone = _extract_cron_timezone(pipeline_config, pipeline_name)
-    notification_types = pipeline_config.get("notification_type", ["failure", "success"])
     if cron_expr:
         job_name = f"{pipeline_name}_schedule"
         schedule_result = create_schedule_for_pipeline(
@@ -500,6 +506,7 @@ def _create_pipeline_and_schedule(
             email_notifications=merged_notifications,
             tags=pipeline_config.get("tags", {}),
             description=pipeline_config.get("description"),
+            notification_types=notification_types,
         )
         if isinstance(schedule_result, str):
             if "already exists" in schedule_result.lower():
@@ -554,9 +561,9 @@ def _create_pipeline_and_schedule(
         if _create_sched_list:
             create_notif_struct = _collect_schedule_notification_structured(_create_sched_list)
         else:
-            create_notif_struct = _build_pipeline_notification_structured(merged_notifications)
+            create_notif_struct = _build_pipeline_notification_structured(merged_notifications, notification_types)
     else:
-        create_notif_struct = _build_pipeline_notification_structured(merged_notifications)
+        create_notif_struct = _build_pipeline_notification_structured(merged_notifications, notification_types)
 
     pipeline_id_db = uuid4()
     if desired_continuous:
@@ -688,7 +695,7 @@ def _update_pipeline_and_schedule(
     #   notification_to_remove → subtracts from the effective list
     notifications_list = pipeline_config.get("notification", [])
     notification_to_add = pipeline_config.get("notification_to_add") or []
-    notification_types = pipeline_config.get("notification_type", ["failure", "success"])
+    notification_types = pipeline_config.get("notification_type", ["start", "failure", "success"])
     notification_to_remove = pipeline_config.get("notification_to_remove")
 
     cron_expr, timezone = _extract_cron_timezone(pipeline_config, pipeline_name)
@@ -759,12 +766,7 @@ def _update_pipeline_and_schedule(
             notifications = [
                 Notifications(
                     email_recipients=effective_recipients,
-                    alerts=[
-                        "on-update-failure",
-                        "on-update-fatal-failure",
-                        "on-update-success",
-                        "on-flow-failure",
-                    ],
+                    alerts=_build_pipeline_alerts(notification_types),
                 )
             ]
         else:
@@ -879,7 +881,9 @@ def _update_pipeline_and_schedule(
         source_asset = _resolve_source_asset(pipeline_config, pipeline_name)
         target_asset = pipeline_config.get("target_asset") or source_asset.split(".")[-1]
 
-        continuous_notif_struct = _build_pipeline_notification_structured(effective_notification_emails)
+        continuous_notif_struct = _build_pipeline_notification_structured(
+            effective_notification_emails, notification_types
+        )
 
         return {
             "action": "updated",
@@ -926,7 +930,9 @@ def _update_pipeline_and_schedule(
         source_asset = _resolve_source_asset(pipeline_config, pipeline_name)
         target_asset = pipeline_config.get("target_asset") or source_asset.split(".")[-1]
 
-        sched_remove_notif_struct = _build_pipeline_notification_structured(effective_notification_emails)
+        sched_remove_notif_struct = _build_pipeline_notification_structured(
+            effective_notification_emails, notification_types
+        )
 
         return {
             "action": "updated",
@@ -987,6 +993,7 @@ def _update_pipeline_and_schedule(
                 email_notifications=_sched_create_emails,
                 tags=effective_tags or {},
                 description=sched_description,
+                notification_types=notification_types,
             )
             if isinstance(create_result, str) and "already exists" in create_result.lower():
                 logger.info(
@@ -1104,11 +1111,15 @@ def _update_pipeline_and_schedule(
         if post_schedules:
             actual_notif_struct = _collect_schedule_notification_structured(post_schedules)
         else:
-            actual_notif_struct = _build_pipeline_notification_structured(effective_notification_emails)
+            actual_notif_struct = _build_pipeline_notification_structured(
+                effective_notification_emails, notification_types
+            )
     elif schedules:
         actual_notif_struct = _collect_schedule_notification_structured(schedules)
     else:
-        actual_notif_struct = _build_pipeline_notification_structured(effective_notification_emails)
+        actual_notif_struct = _build_pipeline_notification_structured(
+            effective_notification_emails, notification_types
+        )
 
     source_asset = _resolve_source_asset(pipeline_config, pipeline_name)
     target_asset = pipeline_config.get("target_asset") or source_asset.split(".")[-1]
@@ -1281,7 +1292,7 @@ async def ensure_pipelines(
                         "notification": [],
                         "notification_to_add": None,
                         "notification_to_remove": None,
-                        "notification_type": ["failure", "success"],
+                        "notification_type": ["start", "failure", "success"],
                         "tags": {},
                         "cluster_config": None,
                         "serverless": True,

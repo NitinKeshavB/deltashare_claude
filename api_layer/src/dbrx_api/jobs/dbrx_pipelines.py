@@ -700,6 +700,22 @@ def validate_sequence_by_column(
         }
 
 
+def _build_pipeline_alerts(notification_types: list[str] | None = None) -> list[str]:
+    """Map user notification_type values to DLT pipeline alert strings.
+
+    DLT pipelines do not support ``on-update-start``; the ``start`` type
+    only applies to schedule-level (job) notifications and is ignored here.
+    """
+    if not notification_types:
+        notification_types = ["start", "failure", "success"]
+    alerts: list[str] = []
+    if "failure" in notification_types:
+        alerts.extend(["on-update-failure", "on-update-fatal-failure", "on-flow-failure"])
+    if "success" in notification_types:
+        alerts.append("on-update-success")
+    return alerts or ["on-update-failure", "on-update-fatal-failure", "on-flow-failure"]
+
+
 def create_dlt_pipeline_serverless(
     dltshr_workspace_url: str,
     pipeline_name: str,
@@ -710,6 +726,7 @@ def create_dlt_pipeline_serverless(
     tags: dict,
     serverless: bool = False,
     continuous: bool = False,
+    notification_types: list[str] | None = None,
 ) -> CreatePipelineResponse | str:
     """
     Create a DLT pipeline with comprehensive validations.
@@ -860,12 +877,7 @@ def create_dlt_pipeline_serverless(
             [
                 Notifications(
                     email_recipients=notifications_list,
-                    alerts=[
-                        "on-update-failure",
-                        "on-update-fatal-failure",
-                        "on-update-success",
-                        "on-flow-failure",
-                    ],
+                    alerts=_build_pipeline_alerts(notification_types),
                 )
             ]
             if notifications_list
@@ -904,6 +916,7 @@ def create_dlt_pipeline_cluster(
     notifications_list: list,
     tags: dict,
     cluster_config: dict | None = None,
+    notification_types: list[str] | None = None,
 ) -> CreatePipelineResponse | str:
     """
     Create a DLT pipeline with a dedicated cluster and comprehensive validations.
@@ -1087,12 +1100,7 @@ def create_dlt_pipeline_cluster(
             [
                 Notifications(
                     email_recipients=notifications_list,
-                    alerts=[
-                        "on-update-failure",
-                        "on-update-fatal-failure",
-                        "on-update-success",
-                        "on-flow-failure",
-                    ],
+                    alerts=_build_pipeline_alerts(notification_types),
                 )
             ]
             if notifications_list

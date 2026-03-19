@@ -193,13 +193,43 @@ def _find_conflicting_recipient_name(
     return None
 
 
+def _set_recipient_ip_list_atomic(
+    recipient_name: str,
+    desired_ips: List[str],
+    workspace_url: str,
+) -> None:
+    """Atomically set a recipient's IP list to exactly ``desired_ips``.
+
+    Uses a single ``recipients.update`` call so the operation is all-or-nothing.
+    This is safer than computing add/revoke diffs which can silently fail.
+    """
+    from databricks.sdk import WorkspaceClient
+    from databricks.sdk.service.sharing import IpAccessList
+    from dbrx_api.dbrx_auth.token_gen import get_auth_token
+
+    session_token = get_auth_token(datetime.now(timezone.utc))[0]
+    w_client = WorkspaceClient(host=workspace_url, token=session_token)
+
+    ip_access = (
+        IpAccessList(allowed_ip_addresses=desired_ips) if desired_ips else IpAccessList(allowed_ip_addresses=[])
+    )
+    w_client.recipients.update(name=recipient_name, ip_access_list=ip_access)
+    logger.info(f"Rollback: atomically set IP list for '{recipient_name}' to {len(desired_ips)} IP(s)")
+
+
 def _restore_recipient_state(
     recipient_name: str,
     recipient_type: str,
     previous_state: Dict[str, Any],
     workspace_url: str,
 ) -> None:
-    """Restore recipient to previous state (for rollback) using add_recipient_ip and revoke_recipient_ip."""
+    """Restore recipient to previous state (for rollback).
+
+    Uses a direct ``w_client.recipients.update(ip_access_list=...)`` call to
+    set the IP list atomically instead of computing add/revoke diffs.  This
+    avoids silent failures from ``revoke_recipient_ip`` returning ``None``
+    when individual edge-cases are hit.
+    """
     try:
         if previous_state.get("comment") is not None:
             update_recipient_description(
@@ -208,25 +238,8 @@ def _restore_recipient_state(
                 dltshr_workspace_url=workspace_url,
             )
         if recipient_type == "D2O" and "ip_list" in previous_state:
-            previous_ips = set(previous_state["ip_list"])
-            current = get_recipients(recipient_name, workspace_url)
-            current_ips = set()
-            if current and getattr(current, "ip_access_list", None):
-                current_ips = set(current.ip_access_list.allowed_ip_addresses or [])
-            to_revoke = current_ips - previous_ips
-            to_add = previous_ips - current_ips
-            if to_revoke:
-                revoke_recipient_ip(
-                    recipient_name=recipient_name,
-                    ip_access_list=list(to_revoke),
-                    dltshr_workspace_url=workspace_url,
-                )
-            if to_add:
-                add_recipient_ip(
-                    recipient_name=recipient_name,
-                    ip_access_list=list(to_add),
-                    dltshr_workspace_url=workspace_url,
-                )
+            previous_ips = previous_state["ip_list"]
+            _set_recipient_ip_list_atomic(recipient_name, previous_ips, workspace_url)
         if previous_state.get("expiration_time") is not None:
             logger.warning(f"Rollback: expiration_time for {recipient_name} not restored (API uses days from now)")
     except Exception as e:

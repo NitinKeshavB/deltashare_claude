@@ -305,6 +305,7 @@ def create_schedule_for_pipeline(
     email_notifications: Optional[List[str]] = None,
     tags: Optional[Dict[str, str]] = None,
     description: Optional[str] = None,
+    notification_types: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
     Create a scheduled job for a Databricks pipeline.
@@ -338,12 +339,14 @@ def create_schedule_for_pipeline(
         if existing_jobs:
             return f"Job already exists: {job_name}"
 
-        # Build email notifications if provided
+        # Build email notifications if provided, respecting notification_types
         job_email_notifications = None
         if email_notifications:
+            types = notification_types or ["start", "failure", "success"]
             job_email_notifications = JobEmailNotifications(
-                on_failure=email_notifications,
-                on_success=email_notifications,
+                on_start=email_notifications if "start" in types else None,
+                on_success=email_notifications if "success" in types else None,
+                on_failure=email_notifications if "failure" in types else None,
             )
 
         print(f"DEBUG: Creating job/schedule {job_name}")

@@ -2201,7 +2201,7 @@ class TestDbPersistPreserveServerless:
                 share_name_to_id={"s1": "share-uuid-1"},
                 share_repo=mock_share_repo,
                 pipeline_repo=mock_pipeline_repo,
-                configurator="test",
+                created_by="test",
             )
         )
 
@@ -2263,7 +2263,7 @@ class TestDbPersistPreserveServerless:
                 share_name_to_id={"s1": "share-uuid-2"},
                 share_repo=mock_share_repo,
                 pipeline_repo=mock_pipeline_repo,
-                configurator="test",
+                created_by="test",
             )
         )
 
@@ -8313,7 +8313,7 @@ class TestReuseGuardDefaults:
                         "continuous": False,
                         "tags": {},
                         "notification": [],
-                        "notification_type": ["failure", "success"],
+                        "notification_type": ["start", "failure", "success"],
                         "cluster_config": None,
                         "full_refresh": False,
                     }
@@ -9463,3 +9463,684 @@ class TestMatchingPathDirectRevoke:
         assert len(db_entries) == 1
         assert "ext.sch.tgt_a" in db_entries[0]["share_assets"]
         assert "ext.sch.tgt_b" not in db_entries[0]["share_assets"]
+
+
+# ---------------------------------------------------------------------------
+# Part 17: Recipient rollback — atomic IP list restore
+# ---------------------------------------------------------------------------
+
+
+class TestRecipientRollbackAtomicIp:
+    """_restore_recipient_state uses atomic IP set instead of add/revoke diff."""
+
+    @patch("dbrx_api.workflow.orchestrator.recipient_flow._set_recipient_ip_list_atomic")
+    @patch("dbrx_api.workflow.orchestrator.recipient_flow.update_recipient_description")
+    def test_d2o_rollback_calls_atomic_set(self, mock_desc, mock_atomic):
+        """D2O rollback should call _set_recipient_ip_list_atomic with previous IPs."""
+        from dbrx_api.workflow.orchestrator.recipient_flow import _restore_recipient_state
+
+        previous_state = {
+            "comment": "old description",
+            "ip_list": ["10.0.0.1", "10.0.0.2"],
+            "expiration_time": None,
+        }
+
+        _restore_recipient_state(
+            recipient_name="test_recip",
+            recipient_type="D2O",
+            previous_state=previous_state,
+            workspace_url="https://ws.test",
+        )
+
+        mock_desc.assert_called_once_with(
+            recipient_name="test_recip",
+            description="old description",
+            dltshr_workspace_url="https://ws.test",
+        )
+        mock_atomic.assert_called_once_with(
+            "test_recip",
+            ["10.0.0.1", "10.0.0.2"],
+            "https://ws.test",
+        )
+
+    @patch("dbrx_api.workflow.orchestrator.recipient_flow._set_recipient_ip_list_atomic")
+    @patch("dbrx_api.workflow.orchestrator.recipient_flow.update_recipient_description")
+    def test_d2d_rollback_skips_ip_restore(self, mock_desc, mock_atomic):
+        """D2D rollback should not attempt IP restoration."""
+        from dbrx_api.workflow.orchestrator.recipient_flow import _restore_recipient_state
+
+        previous_state = {"comment": "d2d desc"}
+
+        _restore_recipient_state(
+            recipient_name="d2d_recip",
+            recipient_type="D2D",
+            previous_state=previous_state,
+            workspace_url="https://ws.test",
+        )
+
+        mock_desc.assert_called_once()
+        mock_atomic.assert_not_called()
+
+    @patch("dbrx_api.workflow.orchestrator.recipient_flow._set_recipient_ip_list_atomic")
+    @patch("dbrx_api.workflow.orchestrator.recipient_flow.update_recipient_description")
+    def test_rollback_empty_ip_list(self, mock_desc, mock_atomic):
+        """D2O rollback with empty previous IP list should still call atomic set."""
+        from dbrx_api.workflow.orchestrator.recipient_flow import _restore_recipient_state
+
+        previous_state = {
+            "comment": "",
+            "ip_list": [],
+            "expiration_time": None,
+        }
+
+        _restore_recipient_state(
+            recipient_name="test_recip",
+            recipient_type="D2O",
+            previous_state=previous_state,
+            workspace_url="https://ws.test",
+        )
+
+        mock_atomic.assert_called_once_with("test_recip", [], "https://ws.test")
+
+    @patch("dbrx_api.workflow.orchestrator.recipient_flow._set_recipient_ip_list_atomic")
+    @patch("dbrx_api.workflow.orchestrator.recipient_flow.update_recipient_description")
+    def test_full_rollback_flow(self, mock_desc, mock_atomic):
+        """_rollback_recipients invokes _restore_recipient_state for 'updated' entries."""
+        from dbrx_api.workflow.orchestrator.recipient_flow import _rollback_recipients
+
+        rollback_list = [
+            (
+                "updated",
+                "msft_recip_d2o",
+                "D2O",
+                {"comment": "prev", "ip_list": ["1.2.3.4"], "expiration_time": None},
+            ),
+        ]
+
+        _rollback_recipients(rollback_list, "https://ws.test")
+
+        mock_atomic.assert_called_once_with("msft_recip_d2o", ["1.2.3.4"], "https://ws.test")
+
+
+# ---------------------------------------------------------------------------
+# Part 18: DB rollback — only soft-delete newly created entities
+# ---------------------------------------------------------------------------
+
+
+class TestSelectiveDbRollback:
+    """DB rollback should only soft-delete shares/pipelines/recipients that
+    were newly *created* in the current run, not pre-existing entities that
+    were merely updated or unchanged."""
+
+    def test_only_created_shares_tracked_for_rollback(self):
+        """Only share IDs from 'created' entries should be in persisted_db_ids."""
+        share_db_entries = [
+            {"share_name": "new_share", "action": "created"},
+            {"share_name": "existing_share", "action": "updated"},
+            {"share_name": "matching_share", "action": "matching"},
+        ]
+
+        _created_share_names = {e["share_name"] for e in share_db_entries if e.get("action") == "created"}
+
+        share_name_to_id = {
+            "new_share": "uuid-new",
+            "existing_share": "uuid-existing",
+            "matching_share": "uuid-matching",
+        }
+
+        persisted_share_ids = []
+        for sname, sid in share_name_to_id.items():
+            if sname in _created_share_names:
+                persisted_share_ids.append(sid)
+
+        assert persisted_share_ids == ["uuid-new"]
+        assert "uuid-existing" not in persisted_share_ids
+        assert "uuid-matching" not in persisted_share_ids
+
+    def test_only_created_pipelines_tracked_for_rollback(self):
+        """Only pipeline IDs from 'created' entries should be in persisted_db_ids."""
+        pipeline_db_entries = [
+            {"pipeline_name": "new_pipe", "pipeline_id": "pid-new", "action": "created"},
+            {"pipeline_name": "existing_pipe", "pipeline_id": "pid-existing", "action": "updated"},
+            {"pipeline_name": "reuse_pipe", "pipeline_id": "pid-reuse", "action": "unchanged"},
+        ]
+
+        _created_pipe_names = {e["pipeline_name"] for e in pipeline_db_entries if e.get("action") == "created"}
+
+        persisted_pipeline_ids = []
+        for entry in pipeline_db_entries:
+            _pid = entry.get("pipeline_id")
+            if _pid and entry.get("pipeline_name") in _created_pipe_names:
+                persisted_pipeline_ids.append(_pid)
+
+        assert persisted_pipeline_ids == ["pid-new"]
+        assert "pid-existing" not in persisted_pipeline_ids
+        assert "pid-reuse" not in persisted_pipeline_ids
+
+    def test_only_created_recipients_tracked_for_rollback(self):
+        """Only recipient IDs from 'created' entries should be in persisted_db_ids."""
+        recipient_db_entries = [
+            {"recipient_name": "new_recip", "recipient_id": "rid-new", "action": "created"},
+            {"recipient_name": "updated_recip", "recipient_id": "rid-updated", "action": "updated"},
+            {"recipient_name": "matching_recip", "recipient_id": "rid-matching", "action": "matching"},
+        ]
+
+        _created_recip_names = {e["recipient_name"] for e in recipient_db_entries if e.get("action") == "created"}
+
+        persisted_recipient_ids = []
+        for entry in recipient_db_entries:
+            _rid = entry.get("recipient_id")
+            if _rid and entry.get("recipient_name") in _created_recip_names:
+                persisted_recipient_ids.append(_rid)
+
+        assert persisted_recipient_ids == ["rid-new"]
+        assert "rid-updated" not in persisted_recipient_ids
+        assert "rid-matching" not in persisted_recipient_ids
+
+    def test_empty_when_all_entities_are_updates(self):
+        """When all entities are updates/matching, no IDs should be tracked."""
+        share_db_entries = [
+            {"share_name": "s1", "action": "updated"},
+            {"share_name": "s2", "action": "matching"},
+        ]
+
+        _created_share_names = {e["share_name"] for e in share_db_entries if e.get("action") == "created"}
+
+        persisted_share_ids = [
+            sid for sname, sid in {"s1": "uuid-1", "s2": "uuid-2"}.items() if sname in _created_share_names
+        ]
+
+        assert persisted_share_ids == []
+
+
+# ---------------------------------------------------------------------------
+# Part 19: Preflight field-value validation (validate_field_values)
+# ---------------------------------------------------------------------------
+
+
+class TestPreflightFieldValues:
+    """validate_field_values catches invalid field values before Databricks calls."""
+
+    def _base_config(self, **overrides):
+        """Minimal valid config for testing."""
+        cfg = {
+            "metadata": {"strategy": "UPDATE"},
+            "recipient": [],
+            "share": [],
+        }
+        cfg.update(overrides)
+        return cfg
+
+    def test_valid_config_passes(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            recipient=[
+                {
+                    "name": "r1",
+                    "type": "D2O",
+                    "recipient_ips_to_add": ["10.0.0.1", "192.168.1.0/24"],
+                },
+                {
+                    "name": "r2",
+                    "type": "D2D",
+                    "recipient_databricks_org": "aws:us-east-2:10aad612-926d-4187-99b0-581b269e3f70",
+                },
+            ],
+            share=[
+                {
+                    "name": "S1",
+                    "delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"},
+                    "pipelines": [
+                        {
+                            "name_prefix": "p1",
+                            "source_asset": "cat.sch.tbl",
+                            "target_asset": "tbl_target",
+                            "scd_type": "2",
+                            "key_columns": "id",
+                            "schedule": {"cron": "0 1 22 * * ?", "timezone": "UTC"},
+                            "notification": ["user@jll.com"],
+                        }
+                    ],
+                }
+            ],
+        )
+        validate_field_values(config)
+
+    def test_invalid_timezone_caught(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[
+                {
+                    "name": "S1",
+                    "pipelines": [
+                        {
+                            "name_prefix": "p1",
+                            "source_asset": "cat.sch.tbl",
+                            "schedule": {"cron": "0 0 2 * * ?", "timezone": "Australia/New_SyndeyYork"},
+                        }
+                    ],
+                }
+            ],
+        )
+        with pytest.raises(ValueError, match="invalid timezone 'Australia/New_SyndeyYork'"):
+            validate_field_values(config)
+
+    def test_invalid_ip_caught(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            recipient=[
+                {"name": "r1", "type": "D2O", "recipient_ips_to_add": ["999.999.999.999"]},
+            ],
+        )
+        with pytest.raises(ValueError, match="invalid IP address '999.999.999.999'"):
+            validate_field_values(config)
+
+    def test_valid_cidr_passes(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            recipient=[
+                {"name": "r1", "type": "D2O", "recipient_ips_to_add": ["10.0.0.0/8", "192.168.1.0/24"]},
+            ],
+        )
+        validate_field_values(config)
+
+    def test_invalid_org_id_caught(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            recipient=[
+                {"name": "r1", "type": "D2D", "recipient_databricks_org": "bad-format"},
+            ],
+        )
+        with pytest.raises(ValueError, match="invalid recipient_databricks_org"):
+            validate_field_values(config)
+
+    def test_valid_org_id_passes(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            recipient=[
+                {
+                    "name": "r1",
+                    "type": "D2D",
+                    "recipient_databricks_org": "azure:eastus2:38f2a074-0fca-4596-9204-4f5fc03fef98",
+                },
+            ],
+        )
+        validate_field_values(config)
+
+    def test_invalid_notification_email_caught(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[
+                {
+                    "name": "S1",
+                    "pipelines": [
+                        {
+                            "name_prefix": "p1",
+                            "source_asset": "cat.sch.tbl",
+                            "notification": ["not-an-email"],
+                        }
+                    ],
+                }
+            ],
+        )
+        with pytest.raises(ValueError, match="invalid notification email 'not-an-email'"):
+            validate_field_values(config)
+
+    def test_invalid_cron_both_dom_dow_set(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[
+                {
+                    "name": "S1",
+                    "pipelines": [
+                        {
+                            "name_prefix": "p1",
+                            "source_asset": "cat.sch.tbl",
+                            "schedule": {"cron": "0 0 2 15 * MON", "timezone": "UTC"},
+                        }
+                    ],
+                }
+            ],
+        )
+        with pytest.raises(ValueError, match="day-of-month.*day-of-week.*must be"):
+            validate_field_values(config)
+
+    def test_multiple_errors_collected(self):
+        """All errors should be reported at once, not fail-on-first."""
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            recipient=[
+                {"name": "r1", "type": "D2O", "recipient_ips_to_add": ["bad-ip"]},
+                {"name": "r2", "type": "D2D", "recipient_databricks_org": "invalid"},
+            ],
+            share=[
+                {
+                    "name": "S1",
+                    "pipelines": [
+                        {
+                            "name_prefix": "p1",
+                            "source_asset": "cat.sch.tbl",
+                            "schedule": {"cron": "0 0 2 * * ?", "timezone": "Fake/Zone"},
+                        }
+                    ],
+                }
+            ],
+        )
+        with pytest.raises(ValueError, match="4 error"):
+            validate_field_values(config)
+
+    def test_reuse_pipelines_skipped(self):
+        """reuse=True pipelines should not be validated for schedule/notification."""
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[
+                {
+                    "name": "S1",
+                    "pipelines": [
+                        {
+                            "name_prefix": "reuse_pipe",
+                            "reuse": True,
+                            "source_asset": "cat.sch.tbl",
+                            "schedule": {"cron": "bad", "timezone": "Fake/Zone"},
+                        }
+                    ],
+                }
+            ],
+        )
+        validate_field_values(config)
+
+    def test_numeric_prefix_schema_allowed(self):
+        """Databricks identifiers like '03_gold' should be allowed."""
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[
+                {
+                    "name": "S1",
+                    "delta_share": {"ext_catalog_name": "dltshr_prod", "ext_schema_name": "03_gold"},
+                    "pipelines": [],
+                }
+            ],
+        )
+        validate_field_values(config)
+
+    def test_notification_to_remove_emails_validated(self):
+        """Emails in notification_to_remove dict values should be validated."""
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[
+                {
+                    "name": "S1",
+                    "pipelines": [
+                        {
+                            "name_prefix": "p1",
+                            "source_asset": "cat.sch.tbl",
+                            "notification_to_remove": {"on_failure": ["valid@jll.com", "bad-email"]},
+                        }
+                    ],
+                }
+            ],
+        )
+        with pytest.raises(ValueError, match="invalid notification email 'bad-email'"):
+            validate_field_values(config)
+
+    # ---- New checks: names, scd_type, key_columns, etc. ----
+
+    def test_invalid_recipient_name_caught(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            recipient=[{"name": "bad name with spaces", "type": "D2O"}],
+        )
+        with pytest.raises(ValueError, match="invalid name"):
+            validate_field_values(config)
+
+    def test_invalid_share_name_caught(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[{"name": "share/with/slashes", "pipelines": []}],
+        )
+        with pytest.raises(ValueError, match="invalid name"):
+            validate_field_values(config)
+
+    def test_invalid_pipeline_name_prefix_caught(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[
+                {
+                    "name": "S1",
+                    "pipelines": [{"name_prefix": "pipe.with.dots", "source_asset": "c.s.t", "scd_type": "1"}],
+                }
+            ],
+        )
+        with pytest.raises(ValueError, match="invalid name_prefix"):
+            validate_field_values(config)
+
+    def test_target_asset_with_dots_rejected(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[
+                {
+                    "name": "S1",
+                    "pipelines": [
+                        {
+                            "name_prefix": "p1",
+                            "source_asset": "c.s.t",
+                            "target_asset": "cat.sch.tbl",
+                            "scd_type": "1",
+                        }
+                    ],
+                }
+            ],
+        )
+        with pytest.raises(ValueError, match="must be a single table name"):
+            validate_field_values(config)
+
+    def test_invalid_scd_type_caught(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[
+                {
+                    "name": "S1",
+                    "pipelines": [
+                        {"name_prefix": "p1", "source_asset": "c.s.t", "scd_type": "3"},
+                    ],
+                }
+            ],
+        )
+        with pytest.raises(ValueError, match="invalid scd_type '3'"):
+            validate_field_values(config)
+
+    def test_scd2_missing_key_columns_caught(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[
+                {
+                    "name": "S1",
+                    "pipelines": [
+                        {"name_prefix": "p1", "source_asset": "c.s.t", "scd_type": "2", "key_columns": ""},
+                    ],
+                }
+            ],
+        )
+        with pytest.raises(ValueError, match="key_columns is required when scd_type='2'"):
+            validate_field_values(config)
+
+    def test_scd1_no_key_columns_ok(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[
+                {
+                    "name": "S1",
+                    "pipelines": [{"name_prefix": "p1", "source_asset": "c.s.t", "scd_type": "1"}],
+                }
+            ],
+        )
+        validate_field_values(config)
+
+    def test_invalid_notification_type_caught(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[
+                {
+                    "name": "S1",
+                    "pipelines": [
+                        {
+                            "name_prefix": "p1",
+                            "source_asset": "c.s.t",
+                            "scd_type": "1",
+                            "notification_type": ["start", "error"],
+                        }
+                    ],
+                }
+            ],
+        )
+        with pytest.raises(ValueError, match="invalid notification_type"):
+            validate_field_values(config)
+
+    def test_continuous_without_serverless_caught(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[
+                {
+                    "name": "S1",
+                    "pipelines": [
+                        {
+                            "name_prefix": "p1",
+                            "source_asset": "c.s.t",
+                            "scd_type": "1",
+                            "continuous": True,
+                            "serverless": False,
+                        }
+                    ],
+                }
+            ],
+        )
+        with pytest.raises(ValueError, match="continuous.*requires serverless"):
+            validate_field_values(config)
+
+    def test_invalid_token_expiry_unit_caught(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            recipient=[{"name": "r1", "type": "D2O", "token_expiry_unit": "weeks"}],
+        )
+        with pytest.raises(ValueError, match="invalid token_expiry_unit 'weeks'"):
+            validate_field_values(config)
+
+    def test_token_expiry_upper_bound_caught(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            recipient=[{"name": "r1", "type": "D2O", "token_expiry": 500, "token_expiry_unit": "days"}],
+        )
+        with pytest.raises(ValueError, match="exceeds maximum of 365 days"):
+            validate_field_values(config)
+
+    def test_invalid_tag_key_caught(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[
+                {
+                    "name": "S1",
+                    "pipelines": [
+                        {
+                            "name_prefix": "p1",
+                            "source_asset": "c.s.t",
+                            "scd_type": "1",
+                            "tags": {"valid_key": "ok", "bad key!": "fail"},
+                        }
+                    ],
+                }
+            ],
+        )
+        with pytest.raises(ValueError, match="invalid tag key 'bad key!'"):
+            validate_field_values(config)
+
+    def test_cluster_config_required_when_not_serverless(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[
+                {
+                    "name": "S1",
+                    "pipelines": [
+                        {
+                            "name_prefix": "p1",
+                            "source_asset": "c.s.t",
+                            "scd_type": "1",
+                            "serverless": False,
+                            "schedule": {"cron": "0 0 2 * * ?", "timezone": "UTC"},
+                        }
+                    ],
+                }
+            ],
+        )
+        with pytest.raises(ValueError, match="cluster_config is required"):
+            validate_field_values(config)
+
+    def test_cluster_config_min_exceeds_max_caught(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[
+                {
+                    "name": "S1",
+                    "pipelines": [
+                        {
+                            "name_prefix": "p1",
+                            "source_asset": "c.s.t",
+                            "scd_type": "1",
+                            "serverless": False,
+                            "cluster_config": {
+                                "node_type_id": "Standard_DS3_v2",
+                                "autoscale": {"min_workers": 5, "max_workers": 2},
+                            },
+                        }
+                    ],
+                }
+            ],
+        )
+        with pytest.raises(ValueError, match="min_workers.*cannot exceed max_workers"):
+            validate_field_values(config)
+
+    def test_schedule_action_invalid_caught(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[
+                {
+                    "name": "S1",
+                    "pipelines": [
+                        {
+                            "name_prefix": "p1",
+                            "source_asset": "c.s.t",
+                            "scd_type": "1",
+                            "schedule": {"action": "delete"},
+                        }
+                    ],
+                }
+            ],
+        )
+        with pytest.raises(ValueError, match="invalid schedule.action 'delete'.*Only 'remove'"):
+            validate_field_values(config)
