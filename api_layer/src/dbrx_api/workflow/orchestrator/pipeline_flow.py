@@ -24,7 +24,9 @@ from dbrx_api.jobs.dbrx_pipelines import delete_pipeline
 from dbrx_api.jobs.dbrx_pipelines import find_pipelines_by_source_and_target
 from dbrx_api.jobs.dbrx_pipelines import get_pipeline_by_name
 from dbrx_api.jobs.dbrx_pipelines import list_pipelines_with_search_criteria
+from dbrx_api.jobs.dbrx_pipelines import poll_pipeline_state
 from dbrx_api.jobs.dbrx_pipelines import trigger_and_wait_pipeline_refresh
+from dbrx_api.jobs.dbrx_pipelines import trigger_pipeline_refresh_no_wait
 from dbrx_api.jobs.dbrx_pipelines import update_pipeline_continuous
 from dbrx_api.jobs.dbrx_pipelines import update_pipeline_target_configuration
 from dbrx_api.jobs.dbrx_schedule import add_schedule_notifications
@@ -159,6 +161,139 @@ def _build_pipeline_notification_structured(
         "on_success": list(deduped) if "success" in types else [],
         "on_failure": list(deduped) if "failure" in types else [],
     }
+
+
+async def _recover_schedule_from_db(
+    pipeline_name: str,
+    pipeline_repo: Optional["PipelineRepository"],
+) -> Tuple[str, str]:
+    """Look up the most recent CRON schedule from DB history for this pipeline.
+
+    Searches current records first, then falls back to SCD2 version history.
+    Returns (cron_expression, timezone) or ("", "") if nothing found.
+    """
+    if pipeline_repo is None:
+        return "", ""
+
+    try:
+        current_records = await pipeline_repo.list_by_pipeline_name(pipeline_name)
+        for rec in current_records:
+            cron = rec.get("cron_expression", "").strip()
+            tz = rec.get("cron_timezone") or rec.get("timezone") or "UTC"
+            if cron and rec.get("schedule_type") == "CRON":
+                logger.info(
+                    f"Pipeline '{pipeline_name}': found active schedule in DB "
+                    f"(cron='{cron}', tz='{tz}')"
+                )
+                return cron, tz
+
+        if current_records:
+            pipeline_id = current_records[0].get("pipeline_id")
+            if pipeline_id:
+                history = await pipeline_repo.get_history(pipeline_id)
+                for version in reversed(history):
+                    cron = (version.get("cron_expression") or "").strip()
+                    tz = version.get("cron_timezone") or version.get("timezone") or "UTC"
+                    if cron and version.get("schedule_type") == "CRON":
+                        logger.info(
+                            f"Pipeline '{pipeline_name}': found historical schedule in DB "
+                            f"(version={version.get('version')}, cron='{cron}', tz='{tz}')"
+                        )
+                        return cron, tz
+    except Exception as e:
+        logger.warning(f"Pipeline '{pipeline_name}': failed to recover schedule from DB: {e}")
+
+    return "", ""
+
+
+async def _recover_notifications_from_db(
+    pipeline_name: str,
+    pipeline_repo: Optional["PipelineRepository"],
+) -> List[str]:
+    """Recover notification emails from DB (current or history) when Databricks has none.
+
+    Returns a flat deduplicated list of email addresses, or [] if nothing found.
+    """
+    import json as _json
+
+    if pipeline_repo is None:
+        return []
+
+    try:
+        current_records = await pipeline_repo.list_by_pipeline_name(pipeline_name)
+        for rec in current_records:
+            raw = rec.get("notification_list") or rec.get("notification_emails") or "{}"
+            parsed = _json.loads(raw) if isinstance(raw, str) else (raw or {})
+            emails: list[str] = []
+            if isinstance(parsed, dict):
+                for v in parsed.values():
+                    if isinstance(v, list):
+                        emails.extend(v)
+            if emails:
+                return list(dict.fromkeys(emails))
+
+        if current_records:
+            pipeline_id = current_records[0].get("pipeline_id")
+            if pipeline_id:
+                history = await pipeline_repo.get_history(pipeline_id)
+                for version in reversed(history):
+                    raw = version.get("notification_list") or version.get("notification_emails") or "{}"
+                    parsed = _json.loads(raw) if isinstance(raw, str) else (raw or {})
+                    emails = []
+                    if isinstance(parsed, dict):
+                        for v in parsed.values():
+                            if isinstance(v, list):
+                                emails.extend(v)
+                    if emails:
+                        logger.info(
+                            f"Pipeline '{pipeline_name}': recovered {len(emails)} notification "
+                            f"email(s) from DB history (version={version.get('version')})"
+                        )
+                        return list(dict.fromkeys(emails))
+    except Exception as e:
+        logger.warning(f"Pipeline '{pipeline_name}': failed to recover notifications from DB: {e}")
+
+    return []
+
+
+async def _recover_tags_from_db(
+    pipeline_name: str,
+    pipeline_repo: Optional["PipelineRepository"],
+) -> Dict[str, str]:
+    """Recover tags from DB (current or history) when Databricks has none.
+
+    Returns a dict of tags, or {} if nothing found.
+    """
+    import json as _json
+
+    if pipeline_repo is None:
+        return {}
+
+    try:
+        current_records = await pipeline_repo.list_by_pipeline_name(pipeline_name)
+        for rec in current_records:
+            raw = rec.get("tags") or "{}"
+            parsed = _json.loads(raw) if isinstance(raw, str) else (raw or {})
+            if isinstance(parsed, dict) and parsed:
+                return dict(parsed)
+
+        if current_records:
+            pipeline_id = current_records[0].get("pipeline_id")
+            if pipeline_id:
+                history = await pipeline_repo.get_history(pipeline_id)
+                for version in reversed(history):
+                    raw = version.get("tags") or "{}"
+                    parsed = _json.loads(raw) if isinstance(raw, str) else (raw or {})
+                    if isinstance(parsed, dict) and parsed:
+                        logger.info(
+                            f"Pipeline '{pipeline_name}': recovered {len(parsed)} tag(s) "
+                            f"from DB history (version={version.get('version')})"
+                        )
+                        return dict(parsed)
+    except Exception as e:
+        logger.warning(f"Pipeline '{pipeline_name}': failed to recover tags from DB: {e}")
+
+    return {}
 
 
 def _ensure_pipeline_catalog_and_schema(
@@ -595,7 +730,7 @@ def _create_pipeline_and_schedule(
     return pipeline_id, db_entry
 
 
-def _update_pipeline_and_schedule(
+async def _update_pipeline_and_schedule(
     workspace_url: str,
     pipeline_name: str,
     pipeline_id: str,
@@ -603,6 +738,7 @@ def _update_pipeline_and_schedule(
     share_config: Dict[str, Any],
     share_name: str,
     created_resources: Dict[str, List],
+    pipeline_repo: Optional[PipelineRepository] = None,
 ) -> Dict[str, Any]:
     """Update existing pipeline configuration and schedule; return db_entry for deferred DB write."""
     existing = get_pipeline_by_name(
@@ -709,7 +845,33 @@ def _update_pipeline_and_schedule(
     effective_notification_emails: list[str] = []
 
     existing_continuous = getattr(existing.spec, "continuous", False) or False
-    switching_from_continuous_to_scheduled = existing_continuous and not desired_continuous and has_schedule
+    switching_from_continuous = existing_continuous and not desired_continuous
+
+    # When switching from continuous and no schedule in YAML, try to recover
+    # the last known schedule from DB history.
+    db_recovered_schedule = False
+    if switching_from_continuous and not has_schedule:
+        recovered_cron, recovered_tz = await _recover_schedule_from_db(
+            pipeline_name, pipeline_repo
+        )
+        if recovered_cron:
+            cron_expr = recovered_cron
+            timezone = recovered_tz or "UTC"
+            has_schedule = True
+            db_recovered_schedule = True
+            logger.info(
+                f"Pipeline '{pipeline_name}': recovered schedule from DB history "
+                f"(cron='{cron_expr}', timezone='{timezone}') for continuous → scheduled switch"
+            )
+        else:
+            raise ValueError(
+                f"Pipeline '{pipeline_name}' is switching from continuous mode to scheduled, "
+                f"but no schedule was provided in the YAML and no previous schedule was found "
+                f"in the database history. Please include a 'schedule' block with cron and "
+                f"timezone in your next upload for this pipeline."
+            )
+
+    switching_from_continuous_to_scheduled = switching_from_continuous and has_schedule
     pipeline_emails_for_schedule: list[str] = []
 
     if switching_from_continuous_to_scheduled:
@@ -719,6 +881,24 @@ def _update_pipeline_and_schedule(
             for n in existing.spec.notifications:
                 pipeline_emails_for_schedule.extend(getattr(n, "email_recipients", None) or [])
             pipeline_emails_for_schedule = list(dict.fromkeys(pipeline_emails_for_schedule))
+        # Fallback: recover from DB if Databricks pipeline has no notifications
+        if not pipeline_emails_for_schedule:
+            db_emails = await _recover_notifications_from_db(pipeline_name, pipeline_repo)
+            if db_emails:
+                pipeline_emails_for_schedule = db_emails
+                logger.info(
+                    f"Pipeline '{pipeline_name}': recovered {len(db_emails)} notification "
+                    f"email(s) from DB for continuous → scheduled migration"
+                )
+        # YAML notification_to_add always merged on top (never lose user intent)
+        if notification_to_add:
+            pipeline_emails_for_schedule = list(
+                dict.fromkeys(pipeline_emails_for_schedule + notification_to_add)
+            )
+        if notifications_list:
+            pipeline_emails_for_schedule = list(
+                dict.fromkeys(pipeline_emails_for_schedule + notifications_list)
+            )
         logger.info(
             f"Pipeline '{pipeline_name}': migrating {len(pipeline_emails_for_schedule)} "
             f"pipeline-level email(s) to schedule (continuous → scheduled): {pipeline_emails_for_schedule}"
@@ -736,6 +916,16 @@ def _update_pipeline_and_schedule(
         if existing.spec and getattr(existing.spec, "notifications", None):
             for n in existing.spec.notifications:
                 existing_recipients.extend(getattr(n, "email_recipients", None) or [])
+
+        # Fallback: recover from DB if Databricks pipeline has no notifications
+        if not existing_recipients:
+            db_emails = await _recover_notifications_from_db(pipeline_name, pipeline_repo)
+            if db_emails:
+                existing_recipients = db_emails
+                logger.info(
+                    f"Pipeline '{pipeline_name}': recovered {len(db_emails)} notification "
+                    f"email(s) from DB (Databricks pipeline had none)"
+                )
 
         if schedule_being_removed:
             pre_delete_schedules = list_schedules(dltshr_workspace_url=workspace_url, pipeline_id=pipeline_id)
@@ -779,8 +969,19 @@ def _update_pipeline_and_schedule(
 
     # ── Tag migration between schedule and pipeline on mode switches ────
     # Mirrors notification migration: schedule takes priority when present.
+    # Tags must NEVER be lost during mode switches — recover from DB if needed.
     tags_from_yaml = pipeline_config.get("tags")
     existing_pipeline_tags = _extract_tags_from_spec(existing.spec) or {}
+
+    # Fallback: recover tags from DB if Databricks pipeline has none
+    if not existing_pipeline_tags:
+        db_tags = await _recover_tags_from_db(pipeline_name, pipeline_repo)
+        if db_tags:
+            existing_pipeline_tags = db_tags
+            logger.info(
+                f"Pipeline '{pipeline_name}': recovered {len(db_tags)} tag(s) "
+                f"from DB (Databricks pipeline had none)"
+            )
 
     if schedule_being_removed and not switching_from_continuous_to_scheduled:
         # Scheduled/cluster → Continuous OR schedule.action=remove:
@@ -881,6 +1082,32 @@ def _update_pipeline_and_schedule(
         source_asset = _resolve_source_asset(pipeline_config, pipeline_name)
         target_asset = pipeline_config.get("target_asset") or source_asset.split(".")[-1]
 
+        # Re-read the Databricks pipeline after update to capture the actual
+        # live state of tags and notifications.  The update may not have
+        # explicitly included tags/notifications (e.g. serverless=None skips
+        # the tags parameter), so Databricks preserves whatever was already
+        # set.  Use the live Databricks state as the BASE, then overlay the
+        # computed effective_tags on top (schedule-migrated values and YAML
+        # overrides always win).  For notifications, only backfill from
+        # Databricks when nothing was computed (to avoid re-adding emails
+        # that were explicitly removed by notification_to_remove).
+        _post_update = get_pipeline_by_name(
+            dltshr_workspace_url=workspace_url,
+            pipeline_name=pipeline_name,
+        )
+        if _post_update and _post_update.spec:
+            _live_tags = _extract_tags_from_spec(_post_update.spec) or {}
+            if _live_tags or effective_tags:
+                effective_tags = {**_live_tags, **effective_tags}
+
+            if not effective_notification_emails:
+                _live_recipients: list[str] = []
+                if getattr(_post_update.spec, "notifications", None):
+                    for _n in _post_update.spec.notifications:
+                        _live_recipients.extend(getattr(_n, "email_recipients", None) or [])
+                if _live_recipients:
+                    effective_notification_emails = list(dict.fromkeys(_live_recipients))
+
         continuous_notif_struct = _build_pipeline_notification_structured(
             effective_notification_emails, notification_types
         )
@@ -929,6 +1156,26 @@ def _update_pipeline_and_schedule(
 
         source_asset = _resolve_source_asset(pipeline_config, pipeline_name)
         target_asset = pipeline_config.get("target_asset") or source_asset.split(".")[-1]
+
+        # Re-read the Databricks pipeline after update to capture the actual
+        # live state of tags and notifications (same rationale as the
+        # continuous path above).
+        _post_update_sr = get_pipeline_by_name(
+            dltshr_workspace_url=workspace_url,
+            pipeline_name=pipeline_name,
+        )
+        if _post_update_sr and _post_update_sr.spec:
+            _live_tags_sr = _extract_tags_from_spec(_post_update_sr.spec) or {}
+            if _live_tags_sr or effective_tags:
+                effective_tags = {**_live_tags_sr, **effective_tags}
+
+            if not effective_notification_emails:
+                _live_recip_sr: list[str] = []
+                if getattr(_post_update_sr.spec, "notifications", None):
+                    for _n in _post_update_sr.spec.notifications:
+                        _live_recip_sr.extend(getattr(_n, "email_recipients", None) or [])
+                if _live_recip_sr:
+                    effective_notification_emails = list(dict.fromkeys(_live_recip_sr))
 
         sched_remove_notif_struct = _build_pipeline_notification_structured(
             effective_notification_emails, notification_types
@@ -1415,6 +1662,41 @@ async def ensure_pipelines(
             )
         else:
             pipeline_id = existing.pipeline_id
+
+            # ── Share-ownership guard: block updates to pipelines not
+            #    associated with the current share ──────────────────────
+            if pipeline_repo is not None:
+                try:
+                    _this_share_records = await pipeline_repo.list_by_share_name(share_name)
+                    _this_share_dbrx_ids = {
+                        r.get("databricks_pipeline_id") for r in _this_share_records
+                    }
+                    if pipeline_id not in _this_share_dbrx_ids:
+                        _all_records = await pipeline_repo.list_by_databricks_pipeline_id(
+                            pipeline_id, include_deleted=False,
+                        )
+                        if _all_records:
+                            _owner_shares = sorted(
+                                {r.get("share_name", "?") for r in _all_records}
+                            )
+                            raise ValueError(
+                                f"Pipeline '{pipeline_name}' (pipeline_id={pipeline_id}) "
+                                f"belongs to share(s): {', '.join(_owner_shares)}. "
+                                f"It is NOT associated with share '{share_name}'. "
+                                f"Updates are only allowed for pipelines that belong to the "
+                                f"target share.\n\n"
+                                f"If you want to attach this pipeline to '{share_name}', "
+                                f"use 'reuse: true' first, then submit a separate UPDATE "
+                                f"YAML to modify its configuration."
+                            )
+                except ValueError:
+                    raise
+                except Exception as _ownership_err:
+                    logger.debug(
+                        f"Share-ownership guard check failed for '{pipeline_name}': "
+                        f"{_ownership_err}. Proceeding with update."
+                    )
+
             spec = existing.spec
             prev_config = copy.deepcopy(dict(spec.configuration)) if spec and spec.configuration else {}
             prev_catalog = spec.catalog if spec else None
@@ -1456,7 +1738,7 @@ async def ensure_pipelines(
                     prev_continuous,
                 )
             )
-            db_entry = _update_pipeline_and_schedule(
+            db_entry = await _update_pipeline_and_schedule(
                 workspace_url=workspace_url,
                 pipeline_name=pipeline_name,
                 pipeline_id=pipeline_id,
@@ -1464,6 +1746,7 @@ async def ensure_pipelines(
                 share_config=share_config,
                 share_name=share_name,
                 created_resources=created_resources,
+                pipeline_repo=pipeline_repo,
             )
             db_entries.append(db_entry)
 
@@ -2025,6 +2308,50 @@ async def check_and_sync_pipelines_for_added_assets(
 # ---------------------------------------------------------------------------
 
 
+def _do_deferred_continuous_flip(
+    entry: Dict[str, Any],
+    workspace_url: str,
+    failed_pipelines: List[Dict[str, Any]],
+) -> None:
+    """If *entry* was deferred for continuous mode, flip now.
+
+    Called eagerly from the polling loop as soon as a pipeline's refresh
+    is confirmed IDLE.
+    """
+    if not entry.get("deferred_continuous"):
+        return
+
+    p_name = entry["pipeline_name"]
+    logger.info(f"Pipeline '{p_name}': refresh succeeded — flipping to continuous mode.")
+    cont_result = update_pipeline_continuous(
+        dltshr_workspace_url=workspace_url,
+        pipeline_name=p_name,
+        continuous=True,
+    )
+    if isinstance(cont_result, str):
+        logger.warning(
+            f"Pipeline '{p_name}': failed to flip to continuous mode — "
+            f"leaving as serverless. Error: {cont_result}. "
+            "User should fix the issue and resubmit with continuous: true."
+        )
+        entry["deferred_continuous"] = False
+        failed_pipelines.append(
+            {
+                "pipeline_name": p_name,
+                "share_name": entry.get("share_name", ""),
+                "source_table": entry.get("source_table", ""),
+                "target_table": entry.get("target_table", ""),
+                "message": f"Continuous flip failed: {cont_result}",
+                "failure_type": "continuous_flip",
+            }
+        )
+    else:
+        logger.success(f"Pipeline '{p_name}': successfully switched to continuous mode.")
+        entry["continuous"] = True
+        entry["schedule_type"] = "CONTINUOUS"
+        entry["deferred_continuous"] = False
+
+
 async def refresh_and_attach_pipeline_targets(
     workspace_url: str,
     pipeline_db_entries: List[Dict[str, Any]],
@@ -2077,8 +2404,10 @@ async def refresh_and_attach_pipeline_targets(
         if not full_table_name or full_table_name.count(".") < 2:
             return False
         try:
-            from datetime import datetime
-            from datetime import timezone
+            from datetime import (
+                datetime,
+                timezone,
+            )
 
             from databricks.sdk import WorkspaceClient
             from dbrx_api.dbrx_auth.token_gen import get_auth_token
@@ -2090,10 +2419,17 @@ async def refresh_and_attach_pipeline_targets(
         except Exception:
             return False
 
-    for entry in pipeline_db_entries:
+    # Parallel existence checks for all pipeline target tables
+    _existence_tasks = [
+        asyncio.to_thread(_target_table_exists_in_databricks, entry.get("target_table", ""))
+        for entry in pipeline_db_entries
+    ]
+    _existence_results = await asyncio.gather(*_existence_tasks, return_exceptions=True)
+
+    for entry, exists_or_err in zip(pipeline_db_entries, _existence_results):
         action = entry.get("action", "")
         target = entry.get("target_table", "")
-        target_exists = target and _target_table_exists_in_databricks(target)
+        target_exists = bool(exists_or_err) if not isinstance(exists_or_err, Exception) else False
 
         if entry.get("needs_refresh"):
             logger.info(
@@ -2117,34 +2453,34 @@ async def refresh_and_attach_pipeline_targets(
                 )
             skip_refresh.append(entry)
 
-    logger.info(f"Pipeline refresh: {len(to_refresh)} to refresh, " f"{len(skip_refresh)} to skip (already exist)")
+    logger.info(f"Pipeline refresh: {len(to_refresh)} to refresh, {len(skip_refresh)} to skip (already exist)")
 
-    # ── 3. Trigger refreshes in parallel (bounded concurrency) ──────────────
+    # ── 3. Fire-all-then-poll: trigger all refreshes, then poll in a
+    #       single loop and process each pipeline eagerly as it completes ──
     failed_pipelines: List[Dict[str, Any]] = []
-    refresh_success_set: set = set()  # pipeline_names that refreshed OK
+    refresh_success_set: set = set()
 
     if to_refresh:
-        sem = asyncio.Semaphore(5)
-
-        async def _bounded_refresh(entry: Dict[str, Any]) -> Dict[str, Any]:
-            async with sem:
-                return await asyncio.to_thread(
-                    trigger_and_wait_pipeline_refresh,
+        # 3a. Fire all refreshes in parallel (no waiting)
+        trigger_results = await asyncio.gather(
+            *[
+                asyncio.to_thread(
+                    trigger_pipeline_refresh_no_wait,
                     dltshr_workspace_url=workspace_url,
-                    pipeline_id=entry["databricks_pipeline_id"],
-                    pipeline_name=entry["pipeline_name"],
-                    poll_interval_seconds=pipeline_poll_interval,
-                    timeout_seconds=pipeline_refresh_timeout,
+                    pipeline_id=e["databricks_pipeline_id"],
+                    pipeline_name=e["pipeline_name"],
                 )
-
-        results = await asyncio.gather(
-            *[_bounded_refresh(e) for e in to_refresh],
+                for e in to_refresh
+            ],
             return_exceptions=True,
         )
 
-        for entry, result in zip(to_refresh, results):
+        in_flight: Dict[str, Dict[str, Any]] = {}
+        # Track update_id per pipeline_id for update-aware polling
+        _update_ids: Dict[str, str] = {}
+        for entry, result in zip(to_refresh, trigger_results):
             if isinstance(result, Exception):
-                logger.error(f"Pipeline refresh raised exception for '{entry['pipeline_name']}': {result}")
+                logger.error(f"Pipeline trigger failed for '{entry['pipeline_name']}': {result}")
                 failed_pipelines.append(
                     {
                         "pipeline_name": entry["pipeline_name"],
@@ -2155,10 +2491,8 @@ async def refresh_and_attach_pipeline_targets(
                         "failure_type": "refresh",
                     }
                 )
-            elif not result.get("success"):
-                logger.warning(
-                    f"Pipeline refresh failed for '{entry['pipeline_name']}': " f"{result.get('message', 'unknown')}"
-                )
+            elif not result.get("triggered"):
+                logger.warning(f"Pipeline trigger failed for '{entry['pipeline_name']}': {result.get('message')}")
                 failed_pipelines.append(
                     {
                         "pipeline_name": entry["pipeline_name"],
@@ -2170,61 +2504,128 @@ async def refresh_and_attach_pipeline_targets(
                     }
                 )
             else:
-                refresh_success_set.add(entry["pipeline_name"])
+                pid = entry["databricks_pipeline_id"]
+                in_flight[pid] = entry
+                uid = result.get("update_id", "")
+                if uid:
+                    _update_ids[pid] = uid
 
-    # ── 3b. Deferred continuous flip ────────────────────────────────────────
-    # Pipelines created with continuous=True were deferred: created as
-    # serverless so the first refresh validates pipeline health and creates
-    # the target table.  After a successful refresh, flip to continuous.
-    for entry in to_refresh:
-        if entry["pipeline_name"] not in refresh_success_set:
-            if entry.get("deferred_continuous"):
-                entry["deferred_continuous"] = False
-            continue
-
-        if not entry.get("deferred_continuous"):
-            continue
-
-        p_name = entry["pipeline_name"]
-        logger.info(f"Pipeline '{p_name}': refresh succeeded — flipping to continuous mode.")
-        cont_result = update_pipeline_continuous(
-            dltshr_workspace_url=workspace_url,
-            pipeline_name=p_name,
-            continuous=True,
+        logger.info(
+            f"Pipeline refresh: {len(in_flight)} triggered, "
+            f"{len(to_refresh) - len(in_flight)} failed to trigger"
         )
-        if isinstance(cont_result, str):
-            logger.warning(
-                f"Pipeline '{p_name}': failed to flip to continuous mode — "
-                f"leaving as serverless. Error: {cont_result}. "
-                "User should fix the issue and resubmit with continuous: true."
+
+        # 3b. Unified polling loop — poll all in-flight pipelines each cycle
+        elapsed = 0
+        token_refresh_counter = 0
+        _session_token: Optional[str] = None
+        while in_flight and elapsed < pipeline_refresh_timeout:
+            await asyncio.sleep(pipeline_poll_interval)
+            elapsed += pipeline_poll_interval
+            token_refresh_counter += pipeline_poll_interval
+
+            if token_refresh_counter >= 300:
+                token_refresh_counter = 0
+                try:
+                    from dbrx_api.dbrx_auth.token_gen import get_auth_token as _get_token
+
+                    _session_token = _get_token(datetime.now(timezone.utc))[0]
+                except Exception as tok_err:
+                    logger.warning(f"Token refresh failed during poll: {tok_err}")
+
+            poll_tasks = {
+                pid: asyncio.to_thread(
+                    poll_pipeline_state,
+                    dltshr_workspace_url=workspace_url,
+                    pipeline_id=pid,
+                    session_token=_session_token,
+                    update_id=_update_ids.get(pid),
+                )
+                for pid in in_flight
+            }
+            poll_results = dict(
+                zip(poll_tasks.keys(), await asyncio.gather(*poll_tasks.values(), return_exceptions=True))
             )
-            entry["deferred_continuous"] = False
+
+            resolved_pids: list[str] = []
+            for pid, state_or_err in poll_results.items():
+                entry = in_flight[pid]
+                p_name = entry["pipeline_name"]
+                state_str = str(state_or_err) if not isinstance(state_or_err, Exception) else "POLL_ERROR"
+
+                if "IDLE" in state_str:
+                    logger.success(f"Pipeline '{p_name}' refresh completed after {elapsed}s")
+                    refresh_success_set.add(p_name)
+                    _do_deferred_continuous_flip(entry, workspace_url, failed_pipelines)
+                    resolved_pids.append(pid)
+                elif "FAILED" in state_str:
+                    logger.error(f"Pipeline '{p_name}' refresh FAILED after {elapsed}s")
+                    failed_pipelines.append(
+                        {
+                            "pipeline_name": p_name,
+                            "share_name": entry.get("share_name", ""),
+                            "source_table": entry.get("source_table", ""),
+                            "target_table": entry.get("target_table", ""),
+                            "message": f"Pipeline refresh failed after {elapsed}s",
+                            "failure_type": "refresh",
+                        }
+                    )
+                    if entry.get("deferred_continuous"):
+                        entry["deferred_continuous"] = False
+                    resolved_pids.append(pid)
+                else:
+                    logger.debug(
+                        f"Pipeline '{p_name}' state={state_str}, "
+                        f"elapsed={elapsed}s/{pipeline_refresh_timeout}s"
+                    )
+
+            for pid in resolved_pids:
+                del in_flight[pid]
+
+        # 3c. Timeout any remaining in-flight pipelines
+        for pid, entry in in_flight.items():
+            p_name = entry["pipeline_name"]
+            logger.warning(f"Pipeline '{p_name}' refresh timed out after {pipeline_refresh_timeout}s")
             failed_pipelines.append(
                 {
                     "pipeline_name": p_name,
                     "share_name": entry.get("share_name", ""),
                     "source_table": entry.get("source_table", ""),
                     "target_table": entry.get("target_table", ""),
-                    "message": f"Continuous flip failed: {cont_result}",
-                    "failure_type": "continuous_flip",
+                    "message": f"Refresh timed out after {pipeline_refresh_timeout}s",
+                    "failure_type": "refresh",
                 }
             )
-        else:
-            logger.success(f"Pipeline '{p_name}': successfully switched to continuous mode.")
-            entry["continuous"] = True
-            entry["schedule_type"] = "CONTINUOUS"
-            entry["deferred_continuous"] = False
+            if entry.get("deferred_continuous"):
+                entry["deferred_continuous"] = False
 
     # ── 4. Build list of "attachable" entries ───────────────────────────────
-    # Includes: skip_refresh entries + successfully refreshed entries.
-    # Continuous flip failures still attach (refresh succeeded, target exists).
-    attachable: List[Dict[str, Any]] = list(skip_refresh)
-    for entry in to_refresh:
-        if entry["pipeline_name"] in refresh_success_set:
-            attachable.append(entry)
+    # A pipeline's target is only attached to a share if its source asset
+    # appears in that share's share_assets or share_assets_to_add.  Pipelines
+    # defined under a share for orchestration purposes (e.g. to run a CDC
+    # replication) but whose source is NOT listed as a shared asset should
+    # still be refreshed (target table created) but NOT attached to the share.
+    attachable: List[Dict[str, Any]] = []
+    _all_candidates = list(skip_refresh) + [e for e in to_refresh if e["pipeline_name"] in refresh_success_set]
+
+    for entry in _all_candidates:
+        share_name = entry.get("share_name", "")
+        sc = share_config_lookup.get(share_name, {})
+        _declared_assets: set[str] = set(sc.get("share_assets") or [])
+        _declared_assets.update(sc.get("share_assets_to_add") or [])
+
+        source_table = entry.get("source_table", "")
+        if source_table and _declared_assets and source_table not in _declared_assets:
+            logger.info(
+                f"Pipeline '{entry.get('pipeline_name')}': source_asset '{source_table}' "
+                f"is NOT in share_assets/share_assets_to_add for share '{share_name}' — "
+                "skipping share attachment (pipeline was still refreshed)"
+            )
+            continue
+        attachable.append(entry)
 
     # ── 5. Group attachable entries by share_name ───────────────────────────
-    targets_per_share: Dict[str, List[str]] = {}
+    entries_per_share: Dict[str, List[Dict[str, Any]]] = {}
     for entry in attachable:
         share_name = entry.get("share_name", "")
         if not share_name:
@@ -2238,52 +2639,134 @@ async def refresh_and_attach_pipeline_targets(
             )
             continue
 
-        # target_table is already a fully-qualified 3-tier name (catalog.schema.table)
-        targets_per_share.setdefault(share_name, []).append(target_table)
+        entries_per_share.setdefault(share_name, []).append(entry)
 
-    # ── 6. Attach targets to each share ─────────────────────────────────────
-    for share_name, target_tables in targets_per_share.items():
-        if not target_tables:
+    # ── 6. Attach targets to each share (per-pipeline isolation) ─────────
+    # Attach each pipeline's target individually so that one bad target
+    # (e.g. table not yet materialized, wrong catalog/schema) does NOT
+    # block attachment of other pipelines' valid targets.
+    #
+    # Post-refresh verification: before attempting attachment, confirm the
+    # target table actually exists in Databricks.  A pipeline can reach
+    # IDLE without materializing the table (empty source, DLT error that
+    # doesn't surface as FAILED, or stale IDLE state from a prior run).
+    # Retry with a short backoff to account for eventual consistency.
+    _POST_REFRESH_VERIFY_RETRIES = 3
+    _POST_REFRESH_VERIFY_DELAY = 10  # seconds
+
+    successfully_attached: Dict[str, List[str]] = {}
+    for share_name, share_entries in entries_per_share.items():
+        if not share_entries:
             continue
 
-        logger.info(f"Attaching {len(target_tables)} target asset(s) to share '{share_name}': " f"{target_tables}")
-
-        objects_dict = _assets_to_objects_dict(target_tables)
-        add_result = add_data_object_to_share(
-            dltshr_workspace_url=workspace_url,
-            share_name=share_name,
-            objects_to_add=objects_dict,
+        all_targets = [e.get("target_table", "") for e in share_entries]
+        logger.info(
+            f"Attaching {len(share_entries)} target asset(s) to share "
+            f"'{share_name}' (individually): {all_targets}"
         )
-        if isinstance(add_result, str) and "already" not in add_result.lower():
-            # Don't raise — record as failure, continue with other shares.
-            # Post-refresh failures must NOT trigger rollback.
-            logger.error(f"Failed to attach target assets to share '{share_name}': {add_result}")
-            for entry in attachable:
-                if entry.get("share_name") == share_name:
-                    failed_pipelines.append(
-                        {
-                            "pipeline_name": entry["pipeline_name"],
-                            "share_name": share_name,
-                            "source_table": entry.get("source_table", ""),
-                            "target_table": entry.get("target_table", ""),
-                            "message": f"Asset attachment failed: {add_result}",
-                            "failure_type": "attachment",
-                        }
+
+        for entry in share_entries:
+            target_table = entry.get("target_table", "")
+            pipeline_name = entry.get("pipeline_name", "")
+
+            # Post-refresh verification: confirm target table exists before
+            # attempting share attachment.  Retry to handle eventual consistency.
+            _table_verified = False
+            for _verify_attempt in range(_POST_REFRESH_VERIFY_RETRIES):
+                _exists = await asyncio.to_thread(
+                    _target_table_exists_in_databricks, target_table
+                )
+                if _exists:
+                    _table_verified = True
+                    break
+                if _verify_attempt < _POST_REFRESH_VERIFY_RETRIES - 1:
+                    logger.info(
+                        f"Pipeline '{pipeline_name}': target table '{target_table}' "
+                        f"not yet visible (attempt {_verify_attempt + 1}/"
+                        f"{_POST_REFRESH_VERIFY_RETRIES}), "
+                        f"waiting {_POST_REFRESH_VERIFY_DELAY}s..."
                     )
-            continue
+                    await asyncio.sleep(_POST_REFRESH_VERIFY_DELAY)
 
-        # Record rollback info so the orchestrator can revoke these objects on failure
-        share_rollback_list.append(
-            ("updated", share_name, objects_dict, {"tables": [], "views": [], "schemas": []}, [], [])
-        )
+            if not _table_verified:
+                _was_refreshed = entry["pipeline_name"] in refresh_success_set
+                _refresh_note = (
+                    "The pipeline refresh reported success (IDLE) but the target "
+                    "table was not materialized. This can happen when the DLT "
+                    "pipeline completes without producing output (empty source, "
+                    "internal DLT error, or schema mismatch)."
+                    if _was_refreshed
+                    else "The target table does not exist in Databricks."
+                )
+                logger.error(
+                    f"Pipeline '{pipeline_name}': target table '{target_table}' "
+                    f"does not exist after {_POST_REFRESH_VERIFY_RETRIES} checks. "
+                    f"{_refresh_note}"
+                )
+                failed_pipelines.append(
+                    {
+                        "pipeline_name": pipeline_name,
+                        "share_name": share_name,
+                        "source_table": entry.get("source_table", ""),
+                        "target_table": target_table,
+                        "message": (
+                            f"Target table '{target_table}' does not exist in "
+                            f"Databricks after pipeline refresh. {_refresh_note}"
+                        ),
+                        "failure_type": "target_not_materialized",
+                    }
+                )
+                continue
 
-        logger.success(f"Attached {len(target_tables)} target asset(s) to share '{share_name}'")
+            single_obj = _assets_to_objects_dict([target_table])
+            add_result = add_data_object_to_share(
+                dltshr_workspace_url=workspace_url,
+                share_name=share_name,
+                objects_to_add=single_obj,
+            )
+            if isinstance(add_result, str) and "already" not in add_result.lower():
+                logger.error(
+                    f"Pipeline '{pipeline_name}': failed to attach "
+                    f"'{target_table}' to share '{share_name}': {add_result}"
+                )
+                failed_pipelines.append(
+                    {
+                        "pipeline_name": pipeline_name,
+                        "share_name": share_name,
+                        "source_table": entry.get("source_table", ""),
+                        "target_table": target_table,
+                        "message": f"Asset attachment failed: {add_result}",
+                        "failure_type": "attachment",
+                    }
+                )
+                continue
 
-    # ── 7. Update share_db_entries with actual target assets ────────────────
+            successfully_attached.setdefault(share_name, []).append(target_table)
+            share_rollback_list.append(
+                ("updated", share_name, single_obj, {"tables": [], "views": [], "schemas": []}, [], [])
+            )
+            logger.success(
+                f"Pipeline '{pipeline_name}': attached '{target_table}' "
+                f"to share '{share_name}'"
+            )
+
+        attached_count = len(successfully_attached.get(share_name, []))
+        total_count = len(share_entries)
+        if attached_count == total_count:
+            logger.success(
+                f"Share '{share_name}': all {total_count} target asset(s) attached successfully"
+            )
+        elif attached_count > 0:
+            logger.warning(
+                f"Share '{share_name}': {attached_count}/{total_count} target "
+                f"asset(s) attached — {total_count - attached_count} failed"
+            )
+
+    # ── 7. Update share_db_entries with successfully attached targets ─────
     for sde in share_db_entries:
         sn = sde.get("share_name", "")
-        if sn in targets_per_share:
+        if sn in successfully_attached:
             existing_assets = sde.get("share_assets") or []
-            sde["share_assets"] = list(set(existing_assets) | set(targets_per_share[sn]))
+            sde["share_assets"] = list(set(existing_assets) | set(successfully_attached[sn]))
 
     return failed_pipelines

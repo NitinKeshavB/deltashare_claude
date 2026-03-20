@@ -437,6 +437,7 @@ def validate_field_values(config: Dict[str, Any]) -> None:
 
     errors: list[str] = []
     valid_tzs = available_timezones()
+    _tz_lower_map: dict[str, str] = {tz.lower(): tz for tz in valid_tzs}
 
     recipients: list[Dict[str, Any]] = config.get("recipient") or []
     shares: list[Dict[str, Any]] = config.get("share") or []
@@ -730,15 +731,26 @@ def validate_field_values(config: Dict[str, Any]) -> None:
                         f"invalid schedule.action '{_action}'. Only 'remove' is supported."
                     )
 
-                # Timezone validation (IANA database)
+                # Timezone validation (IANA database) — auto-correct casing
                 if _tz and _tz not in valid_tzs:
-                    _suggestions = sorted(t for t in valid_tzs if _tz.split("/")[-1].lower() in t.lower())[:5]
-                    hint = f" Did you mean: {', '.join(_suggestions)}?" if _suggestions else ""
-                    errors.append(
-                        f"Pipeline '{pipe_name}' in share '{share_name}': "
-                        f"invalid timezone '{_tz}'. Must be a valid IANA timezone ID "
-                        f"(e.g. America/New_York, Australia/Sydney, UTC).{hint}"
-                    )
+                    _corrected = _tz_lower_map.get(_tz.lower())
+                    if _corrected:
+                        schedule["timezone"] = _corrected
+                        logger.info(
+                            "Pipeline '{}' in share '{}': auto-corrected timezone '{}' → '{}'.",
+                            pipe_name,
+                            share_name,
+                            _tz,
+                            _corrected,
+                        )
+                    else:
+                        _suggestions = sorted(t for t in valid_tzs if _tz.split("/")[-1].lower() in t.lower())[:5]
+                        hint = f" Did you mean: {', '.join(_suggestions)}?" if _suggestions else ""
+                        errors.append(
+                            f"Pipeline '{pipe_name}' in share '{share_name}': "
+                            f"invalid timezone '{_tz}'. Must be a valid IANA timezone ID "
+                            f"(e.g. America/New_York, Australia/Sydney, UTC).{hint}"
+                        )
 
                 # Cron: Databricks uses Quartz (6 fields: sec min hour dom month dow)
                 if _cron:
@@ -914,9 +926,13 @@ async def validate_pipeline_source_uniqueness(
     # ── Check 4: every share_asset must have a corresponding pipeline ──────
     # Also handles the case where the user supplied a TARGET asset name
     # instead of a source asset (lookup by target_table as fallback).
+    # IMPORTANT: check BOTH share_assets AND share_assets_to_add — they are
+    # independent lists and both need pipeline coverage validation.
     for share_config in shares:
         share_name = str(share_config.get("name", "")).strip()
-        share_assets_raw = share_config.get("share_assets") or share_config.get("share_assets_to_add") or []
+        share_assets_raw = list(share_config.get("share_assets") or []) + list(
+            share_config.get("share_assets_to_add") or []
+        )
         if not share_assets_raw:
             continue
 
@@ -1523,7 +1539,19 @@ def _build_refresh_failure_warnings(
         error = f.get("message", "unknown")
         failure_type = f.get("failure_type", "refresh")
 
-        if failure_type == "attachment":
+        if failure_type == "target_not_materialized":
+            msg = (
+                f"Pipeline '{p_name}': target table '{target}' was NOT created "
+                f"in Databricks after pipeline refresh. The pipeline reported "
+                f"success (IDLE) but the target table does not exist. "
+                f"This typically means the DLT pipeline completed without "
+                f"producing output (empty source table, schema mismatch, or "
+                f"internal DLT error). Check the pipeline events in Databricks "
+                f"for details. "
+                f"Resubmit an UPDATE YAML with full_refresh: true for "
+                f"source_asset '{source}' to retry."
+            )
+        elif failure_type == "attachment":
             msg = (
                 f"Pipeline '{p_name}': target asset '{target}' was NOT attached "
                 f"to share '{share_name}'. The pipeline refresh succeeded but "
@@ -1658,6 +1686,30 @@ def _build_retry_yaml_message(
             lines.append(f'          timezone: "{tz}"')
 
     return "\n".join(lines)
+
+
+def _scrub_removed_targets(
+    share_db_entries: List[Dict[str, Any]],
+    removed_targets_by_share: Dict[str, set],
+) -> None:
+    """Remove revoked target assets from share_db_entries in-place.
+
+    Guards against stale Databricks re-reads or carry-forward logic
+    re-introducing assets that were explicitly removed in this request.
+    """
+    for sde in share_db_entries:
+        sname = sde.get("share_name", "")
+        if sname not in removed_targets_by_share:
+            continue
+        _bad = removed_targets_by_share[sname]
+        _before = sde.get("share_assets") or []
+        _after = [a for a in _before if a not in _bad]
+        if len(_after) != len(_before):
+            logger.info(
+                f"Share '{sname}': scrubbed {len(_before) - len(_after)} "
+                f"revoked target(s) from share_db_entries before DB persist"
+            )
+            sde["share_assets"] = _after
 
 
 async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
@@ -1924,6 +1976,10 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
 
             # Step 5.5: Delete pipelines for removed assets (DB-first, Databricks fallback)
             for item in removed_assets_per_share:
+                _resolved_targets = list(
+                    set(item.get("removed_target_assets", []))
+                    | set(item.get("target_assets", []))
+                )
                 deleted_pipelines = await delete_pipelines_for_removed_assets(
                     workspace_url=workspace_url,
                     share_name=item["share_name"],
@@ -1931,7 +1987,7 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                     pipeline_repo=pipeline_repo,
                     ext_catalog_name=item.get("ext_catalog_name"),
                     ext_schema_name=item.get("ext_schema_name"),
-                    target_assets=item.get("target_assets"),
+                    target_assets=_resolved_targets or None,
                 )
                 if deleted_pipelines:
                     created_resources.setdefault("deleted_pipelines", []).extend(deleted_pipelines)
@@ -1939,6 +1995,15 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                         f"Deleted {len(deleted_pipelines)} pipeline(s) for removed assets "
                         f"from share '{item['share_name']}': {deleted_pipelines}"
                     )
+
+            # Build a per-share set of resolved target assets that were removed.
+            _removed_targets_by_share: dict[str, set[str]] = {}
+            for _ritem in removed_assets_per_share:
+                _rshare = _ritem["share_name"]
+                _rtgts = set(_ritem.get("removed_target_assets", []))
+                _rtgts |= set(_ritem.get("target_assets", []))
+                if _rtgts:
+                    _removed_targets_by_share.setdefault(_rshare, set()).update(_rtgts)
 
             # After pipeline deletions, sync share_db_entries with actual
             # Databricks share state so removed target assets are reflected.
@@ -1959,11 +2024,17 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                                 f"Failed to re-read share objects for "
                                 f"'{sde['share_name']}' after removal: {_re_err}"
                             )
+
+            _scrub_removed_targets(share_db_entries, _removed_targets_by_share)
+
             # Persist shares to DB immediately after Databricks success.
             # Only track newly created share IDs for DB rollback.
             if share_db_entries:
                 _created_share_names = {e["share_name"] for e in share_db_entries if e.get("action") == "created"}
-                share_name_to_id = await persist_shares_to_db(share_db_entries, share_pack_id, share_repo, created_by)
+                share_name_to_id = await persist_shares_to_db(
+                    share_db_entries, share_pack_id, share_repo, created_by,
+                    removed_targets_by_share=_removed_targets_by_share,
+                )
                 for _sname, _sid in share_name_to_id.items():
                     if _sname in _created_share_names:
                         persisted_db_ids["share_ids"].append(_sid)
@@ -2032,8 +2103,10 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                 # Re-persist shares to DB with updated share_assets after attach.
                 # Only track newly created share IDs for DB rollback.
                 if share_db_entries:
+                    _scrub_removed_targets(share_db_entries, _removed_targets_by_share)
                     share_name_to_id = await persist_shares_to_db(
-                        share_db_entries, share_pack_id, share_repo, created_by
+                        share_db_entries, share_pack_id, share_repo, created_by,
+                        removed_targets_by_share=_removed_targets_by_share,
                     )
                     _created_share_names_refresh = {
                         e["share_name"] for e in share_db_entries if e.get("action") == "created"
