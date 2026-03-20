@@ -1,0 +1,45 @@
+# ============================================================================
+# Share Pack — DELETE Strategy: Recipients Only
+# ============================================================================
+#
+# Deletes recipients without touching shares or pipelines.
+# Use when:
+#   - Offboarding a partner/client
+#   - Revoking access (D2O tokens are revoked on deletion)
+#   - Cleaning up unused recipients
+#
+# REQUIRED FIELDS:
+#   - name: recipient name
+#   - type: D2D or D2O
+#   Other fields are ignored during deletion but can be included for docs.
+#
+# D2D: recipient_databricks_org can be included for documentation.
+# D2O: tokens are automatically revoked when the recipient is deleted.
+#
+# ============================================================================
+
+metadata:
+  requestor: jane.smith@jll.com
+  tenant: "Global Data Platform"
+  project_name: "JLL Enterprise Data Share"
+  strategy: "DELETE"
+  delta_share_region: "AM"
+  workspace_url: "https://adb-1234567890123456.12.azuredatabricks.net"
+  approver_status: approved
+  servicenow: "INC0099999"
+
+recipient:
+  # ── D2D recipient ──────────────────────────────────────────────────────
+  - name: internal_analytics_d2d
+    type: D2D
+    recipient_databricks_org: "azure:eastus:a1b2c3d4-e5f6-7890-abcd-ef1234567890"  # Optional, for docs
+
+  # ── D2O recipients (tokens revoked on deletion) ────────────────────────
+  - name: partner_acme_d2o
+    type: D2O
+
+  - name: client_beta_d2o
+    type: D2O
+
+  - name: temp_access_d2o
+    type: D2O

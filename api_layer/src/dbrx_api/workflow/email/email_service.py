@@ -74,6 +74,19 @@ async def send_email(
     """
     import os
 
+    # Check if notifications are enabled (Settings flag)
+    _notifications_enabled = os.environ.get("ENABLE_NOTIFICATIONS", "").lower() in ("true", "1", "yes")
+    if not _notifications_enabled:
+        try:
+            from dbrx_api.settings import Settings
+
+            _notifications_enabled = Settings().enable_notifications
+        except Exception:
+            pass
+    if not _notifications_enabled:
+        logger.debug(f"Notifications disabled — skipping email: {subject}")
+        return False
+
     # Priority: passed param > os.environ (Azure Web App)
     api_key = sendgrid_api_key or os.environ.get("SENDGRID_API_KEY") or os.environ.get("sendgrid_api_key")
     if not api_key:

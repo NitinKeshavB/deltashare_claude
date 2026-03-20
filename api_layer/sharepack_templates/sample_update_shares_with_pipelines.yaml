@@ -1,0 +1,168 @@
+# ============================================================================
+# Share Pack — UPDATE Strategy: Shares + Pipelines
+# ============================================================================
+#
+# Modifies existing shares and their pipelines.
+#
+# SCHEDULE TRANSITIONS:
+#   scheduled → continuous:  set schedule: "continuous" (requires serverless)
+#   continuous → scheduled:  provide schedule: { cron: "...", timezone: "..." }
+#   remove schedule:         schedule: { action: remove }
+#
+# NOTIFICATION BEHAVIOR (APPEND-ONLY):
+#   notification:           merges with existing (never replaces)
+#   notification_to_add:    appends to existing recipients
+#   notification_to_remove: dict keyed by on_failure, on_start, on_success
+#   notification_type:      which events to target [start, failure, success]
+#                           default: all three
+#
+# TAG BEHAVIOR (APPEND-ONLY):
+#   tags: {key: value} — merges with existing tags (never replaces)
+#   Tags migrate between schedule↔pipeline on mode switches
+#
+# FULL REFRESH:
+#   full_refresh: true → triggers full pipeline refresh after update
+#   Auto-triggered when key_columns or target_asset change
+#
+# CROSS-SHARE SYNC:
+#   Pipeline updates propagate to all sibling DB records automatically.
+#   After DB sync, pipeline is re-read from Databricks to detect drift.
+#
+# ============================================================================
+
+metadata:
+  requestor: jane.smith@jll.com
+  tenant: "Global Data Platform"
+  project_name: "JLL Enterprise Data Share"
+  strategy: "UPDATE"
+  delta_share_region: "AM"
+  workspace_url: "https://adb-1234567890123456.12.azuredatabricks.net"
+  approver_status: approved
+  servicenow: "INC0054321"
+
+share:
+  # ── Share with various pipeline update scenarios ────────────────────────
+  - name: sales_analytics_share
+    share_assets_to_add:
+      - main_catalog.sales.revenue_summary
+    delta_share:
+      ext_catalog_name: analytics_prod
+      ext_schema_name: shared_sales
+      tags:
+        - production
+        - updated
+    pipelines:
+      # ── Update schedule + targeted notification add/remove ────────────
+      - name_prefix: sales_txn_sync
+        source_asset: main_catalog.sales.daily_transactions
+        target_asset: daily_transactions
+        scd_type: "2"
+        key_columns: "txn_id,txn_date"
+        schedule:
+          cron: "0 0 1 * * ?"                    # Changed from 2am to 1am
+          timezone: "America/New_York"
+        notification_to_add:                     # Append these emails
+          - data-quality@jll.com
+          - sre-oncall@jll.com
+        notification_type:                       # Only add to failure + success (not start)
+          - failure
+          - success
+        notification_to_remove:                  # Remove specific emails by event type
+          on_failure:
+            - old-ops-lead@jll.com
+          on_start:
+            - noisy-alerts@jll.com
+        tags:
+          env: production
+          updated_by: q2_review
+        serverless: true
+
+      # ── Switch from scheduled → continuous ────────────────────────────
+      - name_prefix: sales_orders_sync
+        source_asset: main_catalog.sales.customer_orders
+        target_asset: customer_orders
+        scd_type: "1"
+        schedule: "continuous"                   # Switch to continuous mode
+        serverless: true                         # Required for continuous
+
+      # ── New pipeline added via UPDATE for newly added asset ───────────
+      - name_prefix: revenue_sync
+        source_asset: main_catalog.sales.revenue_summary
+        target_asset: revenue_summary
+        scd_type: "1"
+        schedule:
+          cron: "0 0 4 * * ?"
+          timezone: "UTC"
+        notification:                            # Full notification list (merges with existing)
+          - finance-team@jll.com
+        serverless: true
+
+  # ── Share with schedule transitions ─────────────────────────────────────
+  - name: realtime_metrics_share
+    pipelines:
+      # ── Switch from continuous → scheduled ────────────────────────────
+      - name_prefix: metrics_live_sync
+        source_asset: main_catalog.metrics.live_dashboard
+        target_asset: live_dashboard
+        scd_type: "1"
+        schedule:                                # Providing cron switches back to scheduled
+          cron: "0 0 */2 * * ?"
+          timezone: "UTC"
+        serverless: true
+
+      # ── Trigger full refresh (key_columns changed) ────────────────────
+      - name_prefix: metrics_daily_sync
+        source_asset: main_catalog.metrics.daily_summary
+        target_asset: daily_summary
+        scd_type: "2"
+        key_columns: "metric_id,date,region"     # Changed key_columns → auto full refresh
+        full_refresh: true                       # Explicit full refresh trigger
+        schedule:
+          cron: "0 0 3 * * ?"
+          timezone: "UTC"
+        serverless: true
+
+      # ── Remove schedule (unschedule job, keep pipeline) ───────────────
+      - name_prefix: metrics_adhoc_sync
+        source_asset: main_catalog.metrics.adhoc_report
+        target_asset: adhoc_report
+        scd_type: "1"
+        schedule:
+          action: remove                         # Unschedule job, pipeline still exists
+
+  # ── Share with pipeline compute change ──────────────────────────────────
+  - name: heavy_compute_share
+    pipelines:
+      # ── Switch from serverless to dedicated cluster ───────────────────
+      - name_prefix: fact_table_sync
+        source_asset: warehouse_catalog.analytics.large_fact_table
+        target_asset: large_fact_table
+        scd_type: "2"
+        key_columns: "fact_id,date_key"
+        schedule:
+          cron: "0 0 1 * * ?"
+          timezone: "UTC"
+        serverless: false                        # Switch to dedicated cluster
+        cluster_config:
+          label: dltshr
+          node_type_id: Standard_D16s_v3         # Upgraded node type
+          autoscale:
+            min_workers: 4
+            max_workers: 20
+            mode: ENHANCED
+
+  # ── Share with pipeline-level catalog/schema override update ────────────
+  - name: multi_target_share
+    pipelines:
+      # ── Change target catalog/schema for a pipeline ───────────────────
+      - name_prefix: revenue_override
+        source_asset: main_catalog.finance.revenue_summary
+        target_asset: revenue_data_v2            # Target changed → triggers full refresh
+        scd_type: "1"
+        ext_catalog_name: finance_catalog_v2     # Updated target catalog
+        ext_schema_name: finance_schema_v2       # Updated target schema
+        full_refresh: true
+        schedule:
+          cron: "0 0 4 * * ?"
+          timezone: "UTC"
+        serverless: true

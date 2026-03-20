@@ -1,24 +1,21 @@
 # ============================================================================
-# Share Pack — DELETE Strategy
+# Share Pack — DELETE Strategy: Full (Recipients + Shares)
 # ============================================================================
+#
+# Complete teardown: deletes both recipients and shares (with their pipelines).
 #
 # CROSS-SHARE PROTECTION:
 #   If a pipeline is shared across multiple shares and only ONE share is
 #   being deleted, the Databricks pipeline is KEPT alive. Only the DB record
-#   for the deleted share is soft-deleted. The pipeline continues to serve
-#   remaining share(s). Only when ALL shares referencing a pipeline are
-#   deleted does the Databricks pipeline get destroyed.
+#   for the deleted share is soft-deleted.
 #
-# DELETE behavior:
-#   1. Pipelines stopped/deleted first
+# EXECUTION ORDER:
+#   1. Pipelines stopped/deleted first (for each share)
 #   2. Share assets removed
 #   3. Recipient attachments removed
 #   4. Shares deleted
 #   5. Recipients deleted (D2O tokens revoked)
 #   6. Database records end-dated (SCD2)
-#
-# Only name (and type for recipients) is required. Other fields are ignored
-# during deletion but can be included for documentation.
 #
 # ============================================================================
 
@@ -35,10 +32,24 @@ metadata:
 recipient:
   - name: internal_analytics_d2d
     type: D2D
-    recipient_databricks_org: "aws:us-west-2:a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+    recipient_databricks_org: "azure:eastus:a1b2c3d4-e5f6-7890-abcd-ef1234567890"
 
   - name: partner_acme_d2o
     type: D2O
 
+  - name: client_beta_d2o
+    type: D2O
+
+  - name: temp_access_d2o
+    type: D2O
+
 share:
   - name: sales_analytics_share
+
+  - name: finance_data_share
+
+  - name: reference_data_share
+
+  - name: realtime_metrics_share
+
+  - name: heavy_compute_share

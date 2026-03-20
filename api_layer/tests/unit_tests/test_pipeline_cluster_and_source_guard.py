@@ -286,14 +286,15 @@ class TestUpdatePipelineAndScheduleContinuous:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
-    def test_continuous_changed_calls_update(self, _sched, mock_get, mock_update, mock_cont):
+    @pytest.mark.asyncio
+    async def test_continuous_changed_calls_update(self, _sched, mock_get, mock_update, mock_cont):
         mock_get.return_value = self._make_existing_pipeline(continuous=False)
         mock_update.return_value = MagicMock()
         mock_cont.return_value = None
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1_tbl",
             pipeline_id="pipe-abc",
@@ -323,13 +324,14 @@ class TestUpdatePipelineAndScheduleContinuous:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
-    def test_continuous_unchanged_skips_update(self, _sched, mock_get, mock_update, mock_cont, _create_sched):
+    @pytest.mark.asyncio
+    async def test_continuous_unchanged_skips_update(self, _sched, mock_get, mock_update, mock_cont, _create_sched):
         mock_get.return_value = self._make_existing_pipeline(continuous=False)
         mock_update.return_value = MagicMock()
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        _update_pipeline_and_schedule(
+        await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1_tbl",
             pipeline_id="pipe-abc",
@@ -353,7 +355,8 @@ class TestUpdatePipelineAndScheduleContinuous:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
-    def test_continuous_update_failure_raises(self, _sched, mock_get, mock_update, mock_cont):
+    @pytest.mark.asyncio
+    async def test_continuous_update_failure_raises(self, _sched, mock_get, mock_update, mock_cont):
         mock_get.return_value = self._make_existing_pipeline(continuous=True)
         mock_update.return_value = MagicMock()
         mock_cont.return_value = "ERROR: pipeline not found"
@@ -361,7 +364,7 @@ class TestUpdatePipelineAndScheduleContinuous:
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
         with pytest.raises(RuntimeError, match="Failed to update continuous mode"):
-            _update_pipeline_and_schedule(
+            await _update_pipeline_and_schedule(
                 workspace_url="https://ws.test",
                 pipeline_name="p1_tbl",
                 pipeline_id="pipe-abc",
@@ -752,7 +755,8 @@ class TestUpdatePipelineAndScheduleServerlessSwitch:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_cluster_to_serverless_passes_serverless_true(
+    @pytest.mark.asyncio
+    async def test_cluster_to_serverless_passes_serverless_true(
         self, mock_get, mock_update, _mock_cont, _sched, _create_sched
     ):
         """Switching from cluster to serverless passes serverless=True to SDK."""
@@ -761,7 +765,7 @@ class TestUpdatePipelineAndScheduleServerlessSwitch:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1_tbl",
             pipeline_id="pipe-switch",
@@ -788,7 +792,8 @@ class TestUpdatePipelineAndScheduleServerlessSwitch:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_serverless_to_cluster_passes_serverless_false(
+    @pytest.mark.asyncio
+    async def test_serverless_to_cluster_passes_serverless_false(
         self, mock_get, mock_update, _mock_cont, _sched, _create_sched
     ):
         """Switching from serverless to cluster passes serverless=False to SDK."""
@@ -797,7 +802,7 @@ class TestUpdatePipelineAndScheduleServerlessSwitch:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1_tbl",
             pipeline_id="pipe-switch",
@@ -823,14 +828,15 @@ class TestUpdatePipelineAndScheduleServerlessSwitch:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_serverless_unchanged_no_switch_log(self, mock_get, mock_update, _mock_cont, _sched, _create_sched):
+    @pytest.mark.asyncio
+    async def test_serverless_unchanged_no_switch_log(self, mock_get, mock_update, _mock_cont, _sched, _create_sched):
         """When serverless doesn't change, no switch logging occurs (no error)."""
         mock_get.return_value = self._make_existing_pipeline(serverless=True)
         mock_update.return_value = None
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1_tbl",
             pipeline_id="pipe-switch",
@@ -877,7 +883,8 @@ class TestScheduleCarryForwardOnServerlessFlip:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_schedule_type_is_cron_when_schedule_exists(self, mock_get, mock_update, mock_sched):
+    @pytest.mark.asyncio
+    async def test_schedule_type_is_cron_when_schedule_exists(self, mock_get, mock_update, mock_sched):
         """No schedule in YAML + existing schedule in Databricks → schedule_type=CRON."""
         mock_get.return_value = self._make_existing_pipeline(serverless=True)
         mock_update.return_value = None
@@ -893,7 +900,7 @@ class TestScheduleCarryForwardOnServerlessFlip:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="wd_pipeline_1",
             pipeline_id="pipe-carry",
@@ -917,7 +924,8 @@ class TestScheduleCarryForwardOnServerlessFlip:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_timezone_carried_from_existing_schedule(self, mock_get, mock_update, mock_sched):
+    @pytest.mark.asyncio
+    async def test_timezone_carried_from_existing_schedule(self, mock_get, mock_update, mock_sched):
         """No schedule in YAML → timezone must come from existing Databricks schedule."""
         mock_get.return_value = self._make_existing_pipeline(serverless=True)
         mock_update.return_value = None
@@ -933,7 +941,7 @@ class TestScheduleCarryForwardOnServerlessFlip:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="wd_pipeline_1",
             pipeline_id="pipe-carry",
@@ -955,7 +963,8 @@ class TestScheduleCarryForwardOnServerlessFlip:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_cron_expression_carried_from_existing_schedule(self, mock_get, mock_update, mock_sched):
+    @pytest.mark.asyncio
+    async def test_cron_expression_carried_from_existing_schedule(self, mock_get, mock_update, mock_sched):
         """No schedule in YAML → cron_expression must come from existing Databricks schedule."""
         mock_get.return_value = self._make_existing_pipeline(serverless=True)
         mock_update.return_value = None
@@ -971,7 +980,7 @@ class TestScheduleCarryForwardOnServerlessFlip:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="wd_pipeline_1",
             pipeline_id="pipe-carry",
@@ -993,7 +1002,8 @@ class TestScheduleCarryForwardOnServerlessFlip:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_no_schedule_no_databricks_schedule_gives_none(self, mock_get, mock_update, mock_sched):
+    @pytest.mark.asyncio
+    async def test_no_schedule_no_databricks_schedule_gives_none(self, mock_get, mock_update, mock_sched):
         """No schedule in YAML + no schedule in Databricks → schedule_type=NONE."""
         mock_get.return_value = self._make_existing_pipeline(serverless=True)
         mock_update.return_value = None
@@ -1001,7 +1011,7 @@ class TestScheduleCarryForwardOnServerlessFlip:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="wd_pipeline_1",
             pipeline_id="pipe-carry",
@@ -1023,7 +1033,8 @@ class TestScheduleCarryForwardOnServerlessFlip:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_databricks_job_id_carried_from_existing_schedule(self, mock_get, mock_update, mock_sched):
+    @pytest.mark.asyncio
+    async def test_databricks_job_id_carried_from_existing_schedule(self, mock_get, mock_update, mock_sched):
         """No schedule in YAML → databricks_job_id must come from existing schedule."""
         mock_get.return_value = self._make_existing_pipeline(serverless=True)
         mock_update.return_value = None
@@ -1039,7 +1050,7 @@ class TestScheduleCarryForwardOnServerlessFlip:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="wd_pipeline_1",
             pipeline_id="pipe-carry",
@@ -1062,7 +1073,8 @@ class TestScheduleCarryForwardOnServerlessFlip:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_explicit_schedule_overrides_existing(self, mock_get, mock_update, mock_sched, mock_tz, mock_cron):
+    @pytest.mark.asyncio
+    async def test_explicit_schedule_overrides_existing(self, mock_get, mock_update, mock_sched, mock_tz, mock_cron):
         """When YAML provides a schedule, it overrides existing — not carry-forward."""
         mock_get.return_value = self._make_existing_pipeline(serverless=True)
         mock_update.return_value = None
@@ -1080,7 +1092,7 @@ class TestScheduleCarryForwardOnServerlessFlip:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="wd_pipeline_1",
             pipeline_id="pipe-carry",
@@ -1164,7 +1176,8 @@ class TestExtractTagsFromSpec:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_update_serverless_reads_spec_tags_fallback(self, mock_get, mock_update, mock_cont, _sched):
+    @pytest.mark.asyncio
+    async def test_update_serverless_reads_spec_tags_fallback(self, mock_get, mock_update, mock_cont, _sched):
         """When YAML has no tags, update path falls back to spec.tags for serverless."""
         spec = MagicMock()
         spec.configuration = {"pipelines.source_table": "cat.sch.tbl", "pipelines.keys": "id"}
@@ -1183,7 +1196,7 @@ class TestExtractTagsFromSpec:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p_serverless",
             pipeline_id="pipe-srv",
@@ -1283,7 +1296,8 @@ class TestTagsCarryForwardOnModeSwitch:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_tags_carried_forward_serverless_to_continuous(
+    @pytest.mark.asyncio
+    async def test_tags_carried_forward_serverless_to_continuous(
         self, mock_get, mock_update, mock_sched, mock_cont, mock_del_sched
     ):
         """Switching from serverless to continuous without tags in YAML → tags preserved."""
@@ -1297,7 +1311,7 @@ class TestTagsCarryForwardOnModeSwitch:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1",
             pipeline_id="pipe-tags",
@@ -1321,7 +1335,8 @@ class TestTagsCarryForwardOnModeSwitch:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_tags_carried_forward_continuous_to_serverless(
+    @pytest.mark.asyncio
+    async def test_tags_carried_forward_continuous_to_serverless(
         self, mock_get, mock_update, mock_sched, mock_cont, mock_create_sched
     ):
         """Switching from continuous to serverless with schedule → tags preserved."""
@@ -1331,7 +1346,7 @@ class TestTagsCarryForwardOnModeSwitch:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1",
             pipeline_id="pipe-tags",
@@ -1357,7 +1372,8 @@ class TestTagsCarryForwardOnModeSwitch:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_tags_carried_forward_on_schedule_remove(self, mock_get, mock_update, mock_sched, mock_del_sched):
+    @pytest.mark.asyncio
+    async def test_tags_carried_forward_on_schedule_remove(self, mock_get, mock_update, mock_sched, mock_del_sched):
         """schedule: {action: remove} without tags in YAML → tags preserved."""
         mock_get.return_value = self._make_existing_pipeline(serverless=True, continuous=False)
         mock_update.return_value = None
@@ -1368,7 +1384,7 @@ class TestTagsCarryForwardOnModeSwitch:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1",
             pipeline_id="pipe-tags",
@@ -1390,7 +1406,8 @@ class TestTagsCarryForwardOnModeSwitch:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_tags_carried_forward_serverless_to_cluster(self, mock_get, mock_update, mock_sched):
+    @pytest.mark.asyncio
+    async def test_tags_carried_forward_serverless_to_cluster(self, mock_get, mock_update, mock_sched):
         """Flipping serverless to false without tags in YAML → tags preserved."""
         mock_get.return_value = self._make_existing_pipeline(serverless=True, continuous=False)
         mock_update.return_value = None
@@ -1400,7 +1417,7 @@ class TestTagsCarryForwardOnModeSwitch:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1",
             pipeline_id="pipe-tags",
@@ -1424,7 +1441,8 @@ class TestTagsCarryForwardOnModeSwitch:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_explicit_tags_override_existing_on_continuous(
+    @pytest.mark.asyncio
+    async def test_explicit_tags_override_existing_on_continuous(
         self, mock_get, mock_update, mock_sched, mock_cont, mock_del_sched
     ):
         """Explicit tags in YAML override existing tags even when switching to continuous."""
@@ -1438,7 +1456,7 @@ class TestTagsCarryForwardOnModeSwitch:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1",
             pipeline_id="pipe-tags",
@@ -1497,7 +1515,8 @@ class TestScheduleTagMigration:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_schedule_tags_migrated_to_pipeline_on_continuous_switch(
+    @pytest.mark.asyncio
+    async def test_schedule_tags_migrated_to_pipeline_on_continuous_switch(
         self, mock_get, mock_update, mock_sched, mock_cont, mock_del_sched
     ):
         """Schedule job tags migrate to pipeline when switching to continuous."""
@@ -1518,7 +1537,7 @@ class TestScheduleTagMigration:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1",
             pipeline_id="pipe-tags",
@@ -1542,7 +1561,8 @@ class TestScheduleTagMigration:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_yaml_tags_override_schedule_tags_on_continuous_switch(
+    @pytest.mark.asyncio
+    async def test_yaml_tags_override_schedule_tags_on_continuous_switch(
         self, mock_get, mock_update, mock_sched, mock_cont, mock_del_sched
     ):
         """YAML tags override schedule job tags when switching to continuous."""
@@ -1563,7 +1583,7 @@ class TestScheduleTagMigration:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1",
             pipeline_id="pipe-tags",
@@ -1586,7 +1606,8 @@ class TestScheduleTagMigration:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_pipeline_and_schedule_tags_merged_on_continuous_switch(
+    @pytest.mark.asyncio
+    async def test_pipeline_and_schedule_tags_merged_on_continuous_switch(
         self, mock_get, mock_update, mock_sched, mock_cont, mock_del_sched
     ):
         """Pipeline tags + schedule tags merge when switching to continuous (schedule wins conflicts)."""
@@ -1607,7 +1628,7 @@ class TestScheduleTagMigration:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1",
             pipeline_id="pipe-tags",
@@ -1630,7 +1651,8 @@ class TestScheduleTagMigration:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_pipeline_tags_migrated_to_schedule_on_scheduled_switch(
+    @pytest.mark.asyncio
+    async def test_pipeline_tags_migrated_to_schedule_on_scheduled_switch(
         self, mock_get, mock_update, mock_sched, mock_cont, mock_create_sched, mock_update_tags
     ):
         """Pipeline tags migrate to new schedule job when switching continuous -> scheduled."""
@@ -1645,7 +1667,7 @@ class TestScheduleTagMigration:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1",
             pipeline_id="pipe-tags",
@@ -1672,7 +1694,8 @@ class TestScheduleTagMigration:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_yaml_tags_override_pipeline_tags_on_scheduled_switch(
+    @pytest.mark.asyncio
+    async def test_yaml_tags_override_pipeline_tags_on_scheduled_switch(
         self, mock_get, mock_update, mock_sched, mock_cont, mock_create_sched, mock_update_tags
     ):
         """YAML tags override pipeline tags when switching continuous -> scheduled."""
@@ -1687,7 +1710,7 @@ class TestScheduleTagMigration:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1",
             pipeline_id="pipe-tags",
@@ -1715,7 +1738,8 @@ class TestScheduleTagMigration:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_tags_applied_to_existing_schedule_on_update(
+    @pytest.mark.asyncio
+    async def test_tags_applied_to_existing_schedule_on_update(
         self, mock_get, mock_update, mock_sched, mock_update_sched, mock_tz, mock_update_tags
     ):
         """Tags are applied via update_schedule_tags when updating an existing schedule."""
@@ -1732,7 +1756,7 @@ class TestScheduleTagMigration:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1",
             pipeline_id="pipe-tags",
@@ -1797,7 +1821,8 @@ class TestNoLossCarryover:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_continuous_to_scheduled_tags_and_desc_carry_over(
+    @pytest.mark.asyncio
+    async def test_continuous_to_scheduled_tags_and_desc_carry_over(
         self,
         mock_get,
         mock_update,
@@ -1818,7 +1843,7 @@ class TestNoLossCarryover:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1",
             pipeline_id="pipe-carry",
@@ -1848,7 +1873,8 @@ class TestNoLossCarryover:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_scheduled_to_continuous_tags_carry_over(
+    @pytest.mark.asyncio
+    async def test_scheduled_to_continuous_tags_carry_over(
         self, mock_get, mock_update, mock_sched, mock_cont, mock_del_sched
     ):
         """Scheduled → continuous: schedule tags merge into pipeline tags."""
@@ -1870,7 +1896,7 @@ class TestNoLossCarryover:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1",
             pipeline_id="pipe-carry",
@@ -1897,7 +1923,8 @@ class TestNoLossCarryover:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_existing_schedule_tags_preserved_no_yaml_tags(
+    @pytest.mark.asyncio
+    async def test_existing_schedule_tags_preserved_no_yaml_tags(
         self, mock_get, mock_update, mock_sched, mock_update_sched, mock_tz, mock_update_tags
     ):
         """Non-switch update without tags in YAML: existing schedule tags preserved."""
@@ -1920,7 +1947,7 @@ class TestNoLossCarryover:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1",
             pipeline_id="pipe-carry",
@@ -1949,7 +1976,8 @@ class TestNoLossCarryover:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_yaml_tags_merge_over_existing_schedule_tags(
+    @pytest.mark.asyncio
+    async def test_yaml_tags_merge_over_existing_schedule_tags(
         self, mock_get, mock_update, mock_sched, mock_update_sched, mock_tz, mock_update_tags
     ):
         """Non-switch update with YAML tags: merge on top of existing schedule tags."""
@@ -1972,7 +2000,7 @@ class TestNoLossCarryover:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1",
             pipeline_id="pipe-carry",
@@ -2003,7 +2031,8 @@ class TestNoLossCarryover:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_description_fallback_to_existing_schedule(
+    @pytest.mark.asyncio
+    async def test_description_fallback_to_existing_schedule(
         self, mock_get, mock_update, mock_sched, mock_update_sched, mock_tz, mock_update_tags
     ):
         """Description falls back to existing schedule description when YAML omits it."""
@@ -2026,7 +2055,7 @@ class TestNoLossCarryover:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        _update_pipeline_and_schedule(
+        await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1",
             pipeline_id="pipe-carry",
@@ -2049,7 +2078,8 @@ class TestNoLossCarryover:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_description_fallback_to_pipeline_name(
+    @pytest.mark.asyncio
+    async def test_description_fallback_to_pipeline_name(
         self,
         mock_get,
         mock_update,
@@ -2070,7 +2100,7 @@ class TestNoLossCarryover:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        _update_pipeline_and_schedule(
+        await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1",
             pipeline_id="pipe-carry",
@@ -2097,7 +2127,8 @@ class TestNoLossCarryover:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_yaml_description_overrides_fallback(
+    @pytest.mark.asyncio
+    async def test_yaml_description_overrides_fallback(
         self,
         mock_get,
         mock_update,
@@ -2118,7 +2149,7 @@ class TestNoLossCarryover:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        _update_pipeline_and_schedule(
+        await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1",
             pipeline_id="pipe-carry",
@@ -2201,7 +2232,7 @@ class TestDbPersistPreserveServerless:
                 share_name_to_id={"s1": "share-uuid-1"},
                 share_repo=mock_share_repo,
                 pipeline_repo=mock_pipeline_repo,
-                configurator="test",
+                created_by="test",
             )
         )
 
@@ -2263,7 +2294,7 @@ class TestDbPersistPreserveServerless:
                 share_name_to_id={"s1": "share-uuid-2"},
                 share_repo=mock_share_repo,
                 pipeline_repo=mock_pipeline_repo,
-                configurator="test",
+                created_by="test",
             )
         )
 
@@ -2395,7 +2426,10 @@ class TestDbEntrySchemaCleanup:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_updated_db_entry_has_3tier_target_table(self, mock_get, mock_update, _mock_cont, _sched, _create_sched):
+    @pytest.mark.asyncio
+    async def test_updated_db_entry_has_3tier_target_table(
+        self, mock_get, mock_update, _mock_cont, _sched, _create_sched
+    ):
         spec = MagicMock()
         spec.configuration = {"pipelines.source_table": "cat.sch.tbl", "pipelines.keys": "id"}
         spec.catalog = "dltshr_prod"
@@ -2412,7 +2446,7 @@ class TestDbEntrySchemaCleanup:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1_tbl",
             pipeline_id="pipe-upd",
@@ -2548,7 +2582,8 @@ class TestUpdatePipelineScheduleNotifications:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_schedule_present_notifications_at_schedule_level(
+    @pytest.mark.asyncio
+    async def test_schedule_present_notifications_at_schedule_level(
         self,
         mock_get,
         mock_update,
@@ -2567,7 +2602,7 @@ class TestUpdatePipelineScheduleNotifications:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1_tbl",
             pipeline_id="pipe-notif",
@@ -2607,7 +2642,8 @@ class TestUpdatePipelineScheduleNotifications:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_notification_to_remove_applied_at_schedule(
+    @pytest.mark.asyncio
+    async def test_notification_to_remove_applied_at_schedule(
         self,
         mock_get,
         mock_update,
@@ -2628,7 +2664,7 @@ class TestUpdatePipelineScheduleNotifications:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        _update_pipeline_and_schedule(
+        await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1_tbl",
             pipeline_id="pipe-rm-notif",
@@ -2660,7 +2696,8 @@ class TestUpdatePipelineScheduleNotifications:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_schedule_cron_and_timezone_updated(
+    @pytest.mark.asyncio
+    async def test_schedule_cron_and_timezone_updated(
         self, mock_get, mock_update, _mock_cont, mock_list_sched, mock_tz_update, mock_cron_update
     ):
         """Schedule cron and timezone changes are applied via SDK."""
@@ -2672,7 +2709,7 @@ class TestUpdatePipelineScheduleNotifications:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        _update_pipeline_and_schedule(
+        await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1_tbl",
             pipeline_id="pipe-sched",
@@ -2706,7 +2743,8 @@ class TestUpdatePipelineScheduleNotifications:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_schedule_update_failure_raises(
+    @pytest.mark.asyncio
+    async def test_schedule_update_failure_raises(
         self, mock_get, mock_update, _mock_cont, mock_list_sched, mock_tz_update, mock_cron_update
     ):
         """Schedule update failure raises RuntimeError."""
@@ -2718,7 +2756,7 @@ class TestUpdatePipelineScheduleNotifications:
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
         with pytest.raises(RuntimeError, match="Failed to update schedule cron"):
-            _update_pipeline_and_schedule(
+            await _update_pipeline_and_schedule(
                 workspace_url="https://ws.test",
                 pipeline_name="p1_tbl",
                 pipeline_id="pipe-err",
@@ -2765,7 +2803,8 @@ class TestPipelineLevelNotificationRemove:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_notification_to_remove_applied_at_pipeline_level(
+    @pytest.mark.asyncio
+    async def test_notification_to_remove_applied_at_pipeline_level(
         self, mock_get, mock_update, _mock_cont, mock_list_sched
     ):
         """notification_to_remove prunes emails from pipeline-level notifications when no schedule."""
@@ -2777,7 +2816,7 @@ class TestPipelineLevelNotificationRemove:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        _update_pipeline_and_schedule(
+        await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1_tbl",
             pipeline_id="pipe-pl-rm",
@@ -2804,7 +2843,10 @@ class TestPipelineLevelNotificationRemove:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_notification_to_remove_all_preserves_existing(self, mock_get, mock_update, _mock_cont, mock_list_sched):
+    @pytest.mark.asyncio
+    async def test_notification_to_remove_all_preserves_existing(
+        self, mock_get, mock_update, _mock_cont, mock_list_sched
+    ):
         """If notification_to_remove removes ALL emails, preserve existing notifications."""
         mock_get.return_value = self._make_existing_pipeline_with_notifications(
             ["only_one@jll.com"],
@@ -2814,7 +2856,7 @@ class TestPipelineLevelNotificationRemove:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        _update_pipeline_and_schedule(
+        await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1_tbl",
             pipeline_id="pipe-pl-rm-all",
@@ -2842,7 +2884,10 @@ class TestPipelineLevelNotificationRemove:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_new_notifications_with_remove_at_pipeline_level(self, mock_get, mock_update, _mock_cont, mock_list_sched):
+    @pytest.mark.asyncio
+    async def test_new_notifications_with_remove_at_pipeline_level(
+        self, mock_get, mock_update, _mock_cont, mock_list_sched
+    ):
         """New notification list + notification_to_remove combined at pipeline level.
 
         Append-only: existing recipients are preserved, notification merges,
@@ -2856,7 +2901,7 @@ class TestPipelineLevelNotificationRemove:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        _update_pipeline_and_schedule(
+        await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1_tbl",
             pipeline_id="pipe-pl-combo",
@@ -2892,6 +2937,7 @@ class TestRefreshAndAttachTargetTableGating:
             "pipeline_name": "p1_tbl",
             "share_name": "s1",
             "databricks_pipeline_id": "pipe-100",
+            "source_table": "cat.sch.src",
             "target_table": "cat.sch.tbl",
         }
 
@@ -2918,7 +2964,11 @@ class TestRefreshAndAttachTargetTableGating:
                     workspace_url="https://ws.test",
                     pipeline_db_entries=[entry],
                     shares_config=[
-                        {"name": "s1", "delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}}
+                        {
+                            "name": "s1",
+                            "delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"},
+                            "share_assets": ["cat.sch.src"],
+                        },
                     ],
                     share_db_entries=[{"share_name": "s1", "share_assets": []}],
                     share_rollback_list=[],
@@ -2934,6 +2984,7 @@ class TestRefreshAndAttachTargetTableGating:
             "pipeline_name": "p1_tbl",
             "share_name": "s1",
             "databricks_pipeline_id": "pipe-200",
+            "source_table": "cat.sch.src",
             "target_table": "cat.sch.existing_tbl",
         }
 
@@ -2947,8 +2998,8 @@ class TestRefreshAndAttachTargetTableGating:
                 return_value={"tables": ["cat.sch.existing_tbl"], "views": [], "schemas": []},
             ),
             patch(
-                "dbrx_api.workflow.orchestrator.pipeline_flow.trigger_and_wait_pipeline_refresh",
-            ) as mock_refresh,
+                "dbrx_api.workflow.orchestrator.pipeline_flow.trigger_pipeline_refresh_no_wait",
+            ) as mock_trigger,
             patch(
                 "dbrx_api.dbrx_auth.token_gen.get_auth_token",
                 return_value=("tok", None),
@@ -2966,14 +3017,18 @@ class TestRefreshAndAttachTargetTableGating:
                     workspace_url="https://ws.test",
                     pipeline_db_entries=[entry],
                     shares_config=[
-                        {"name": "s1", "delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}}
+                        {
+                            "name": "s1",
+                            "delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"},
+                            "share_assets": ["cat.sch.src"],
+                        },
                     ],
                     share_db_entries=[{"share_name": "s1", "share_assets": []}],
                     share_rollback_list=[],
                 )
             )
 
-        mock_refresh.assert_not_called()
+        mock_trigger.assert_not_called()
 
 
 class TestRefreshClassificationTargetExistence:
@@ -2982,20 +3037,20 @@ class TestRefreshClassificationTargetExistence:
 
     @pytest.mark.asyncio
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.add_data_object_to_share", return_value=MagicMock())
-    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.trigger_and_wait_pipeline_refresh")
+    @patch(
+        "dbrx_api.workflow.orchestrator.pipeline_flow.poll_pipeline_state",
+        return_value="PipelineState.IDLE",
+    )
+    @patch(
+        "dbrx_api.workflow.orchestrator.pipeline_flow.trigger_pipeline_refresh_no_wait",
+        return_value={"triggered": True, "pipeline_name": "p1_tbl", "pipeline_id": "pid-1", "message": "ok"},
+    )
     @patch("dbrx_api.dbrx_auth.token_gen.get_auth_token", return_value=("tok", None))
     @patch("databricks.sdk.WorkspaceClient")
     async def test_updated_pipeline_missing_target_triggers_refresh(
-        self, mock_wc_cls, _mock_auth, mock_refresh, mock_attach
+        self, mock_wc_cls, _mock_auth, mock_trigger, mock_poll, mock_attach
     ):
         """An 'updated' pipeline whose target table does NOT exist should trigger refresh."""
-        mock_refresh.return_value = {
-            "success": True,
-            "pipeline_name": "p1_tbl",
-            "pipeline_id": "pid-1",
-            "message": "ok",
-            "final_state": "IDLE",
-        }
         wc = MagicMock()
         wc.tables.get.side_effect = Exception("TABLE_DOES_NOT_EXIST")
         mock_wc_cls.return_value = wc
@@ -3014,30 +3069,36 @@ class TestRefreshClassificationTargetExistence:
         failures = await refresh_and_attach_pipeline_targets(
             workspace_url="https://ws.test",
             pipeline_db_entries=[entry],
-            shares_config=[{"name": "s1", "delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}}],
+            shares_config=[
+                {
+                    "name": "s1",
+                    "delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"},
+                    "share_assets": ["cat.sch.src"],
+                },
+            ],
             share_db_entries=[{"share_name": "s1", "share_assets": []}],
             share_rollback_list=[],
         )
 
-        mock_refresh.assert_called_once()
+        mock_trigger.assert_called_once()
         assert len(failures) == 0
 
     @pytest.mark.asyncio
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.add_data_object_to_share", return_value=MagicMock())
-    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.trigger_and_wait_pipeline_refresh")
+    @patch(
+        "dbrx_api.workflow.orchestrator.pipeline_flow.poll_pipeline_state",
+        return_value="PipelineState.IDLE",
+    )
+    @patch(
+        "dbrx_api.workflow.orchestrator.pipeline_flow.trigger_pipeline_refresh_no_wait",
+        return_value={"triggered": True, "pipeline_name": "p2_tbl", "pipeline_id": "pid-2", "message": "ok"},
+    )
     @patch("dbrx_api.dbrx_auth.token_gen.get_auth_token", return_value=("tok", None))
     @patch("databricks.sdk.WorkspaceClient")
     async def test_already_exists_pipeline_missing_target_triggers_refresh(
-        self, mock_wc_cls, _mock_auth, mock_refresh, mock_attach
+        self, mock_wc_cls, _mock_auth, mock_trigger, mock_poll, mock_attach
     ):
         """An 'already_exists' pipeline whose target does NOT exist should trigger refresh."""
-        mock_refresh.return_value = {
-            "success": True,
-            "pipeline_name": "p2_tbl",
-            "pipeline_id": "pid-2",
-            "message": "ok",
-            "final_state": "IDLE",
-        }
         wc = MagicMock()
         wc.tables.get.side_effect = Exception("TABLE_DOES_NOT_EXIST")
         mock_wc_cls.return_value = wc
@@ -3056,22 +3117,28 @@ class TestRefreshClassificationTargetExistence:
         failures = await refresh_and_attach_pipeline_targets(
             workspace_url="https://ws.test",
             pipeline_db_entries=[entry],
-            shares_config=[{"name": "s1", "delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}}],
+            shares_config=[
+                {
+                    "name": "s1",
+                    "delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"},
+                    "share_assets": ["cat.sch.src2"],
+                },
+            ],
             share_db_entries=[{"share_name": "s1", "share_assets": []}],
             share_rollback_list=[],
         )
 
-        mock_refresh.assert_called_once()
+        mock_trigger.assert_called_once()
         assert len(failures) == 0
 
     @pytest.mark.asyncio
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.add_data_object_to_share", return_value=MagicMock())
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow._assets_to_objects_dict")
-    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.trigger_and_wait_pipeline_refresh")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.trigger_pipeline_refresh_no_wait")
     @patch("dbrx_api.dbrx_auth.token_gen.get_auth_token", return_value=("tok", None))
     @patch("databricks.sdk.WorkspaceClient")
     async def test_updated_pipeline_existing_target_skips_refresh(
-        self, mock_wc_cls, _mock_auth, mock_refresh, mock_dict, mock_attach
+        self, mock_wc_cls, _mock_auth, mock_trigger, mock_dict, mock_attach
     ):
         """An 'updated' pipeline whose target table already exists should skip refresh."""
         mock_dict.return_value = {"tables": ["cat.sch.tgt"], "views": [], "schemas": []}
@@ -3093,12 +3160,67 @@ class TestRefreshClassificationTargetExistence:
         failures = await refresh_and_attach_pipeline_targets(
             workspace_url="https://ws.test",
             pipeline_db_entries=[entry],
-            shares_config=[{"name": "s1", "delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}}],
+            shares_config=[
+                {
+                    "name": "s1",
+                    "delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"},
+                    "share_assets": ["cat.sch.src3"],
+                },
+            ],
             share_db_entries=[{"share_name": "s1", "share_assets": []}],
             share_rollback_list=[],
         )
 
-        mock_refresh.assert_not_called()
+        mock_trigger.assert_not_called()
+        assert len(failures) == 0
+
+    @pytest.mark.asyncio
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.add_data_object_to_share", return_value=MagicMock())
+    @patch(
+        "dbrx_api.workflow.orchestrator.pipeline_flow.poll_pipeline_state",
+        return_value="PipelineState.IDLE",
+    )
+    @patch(
+        "dbrx_api.workflow.orchestrator.pipeline_flow.trigger_pipeline_refresh_no_wait",
+        return_value={"triggered": True, "pipeline_name": "p1_tbl", "pipeline_id": "pid-1", "message": "ok"},
+    )
+    @patch("dbrx_api.dbrx_auth.token_gen.get_auth_token", return_value=("tok", None))
+    @patch("databricks.sdk.WorkspaceClient")
+    async def test_pipeline_not_in_share_assets_is_refreshed_but_not_attached(
+        self, mock_wc_cls, _mock_auth, mock_trigger, mock_poll, mock_attach
+    ):
+        """A pipeline whose source is NOT in share_assets should be refreshed but not attached."""
+        wc = MagicMock()
+        wc.tables.get.side_effect = Exception("TABLE_DOES_NOT_EXIST")
+        mock_wc_cls.return_value = wc
+
+        from dbrx_api.workflow.orchestrator.pipeline_flow import refresh_and_attach_pipeline_targets
+
+        entry = {
+            "action": "created",
+            "pipeline_name": "p1_tbl",
+            "databricks_pipeline_id": "pid-1",
+            "share_name": "s1",
+            "source_table": "cat.sch.src_not_shared",
+            "target_table": "cat.sch.tgt",
+        }
+
+        failures = await refresh_and_attach_pipeline_targets(
+            workspace_url="https://ws.test",
+            pipeline_db_entries=[entry],
+            shares_config=[
+                {
+                    "name": "s1",
+                    "delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"},
+                    "share_assets": ["cat.sch.other_asset"],
+                },
+            ],
+            share_db_entries=[{"share_name": "s1", "share_assets": []}],
+            share_rollback_list=[],
+        )
+
+        mock_trigger.assert_called_once()
+        mock_attach.assert_not_called()
         assert len(failures) == 0
 
 
@@ -3148,7 +3270,8 @@ class TestNotificationToAdd:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_notification_to_add_merges_with_existing_no_schedule(
+    @pytest.mark.asyncio
+    async def test_notification_to_add_merges_with_existing_no_schedule(
         self, mock_get, mock_update, _mock_cont, _mock_sched
     ):
         """notification_to_add appends to existing pipeline-level notifications (no schedule)."""
@@ -3157,7 +3280,7 @@ class TestNotificationToAdd:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1_tbl",
             pipeline_id="pipe-add-notif",
@@ -3190,7 +3313,8 @@ class TestNotificationToAdd:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_notification_to_add_at_schedule_level(
+    @pytest.mark.asyncio
+    async def test_notification_to_add_at_schedule_level(
         self,
         mock_get,
         mock_update,
@@ -3209,7 +3333,7 @@ class TestNotificationToAdd:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        _update_pipeline_and_schedule(
+        await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1_tbl",
             pipeline_id="pipe-sched-add",
@@ -3240,14 +3364,15 @@ class TestNotificationToAdd:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_notification_to_add_with_remove_no_schedule(self, mock_get, mock_update, _mock_cont, _mock_sched):
+    @pytest.mark.asyncio
+    async def test_notification_to_add_with_remove_no_schedule(self, mock_get, mock_update, _mock_cont, _mock_sched):
         """notification_to_add + notification_to_remove work together at pipeline level."""
         mock_get.return_value = self._make_existing_pipeline_with_notifications(["keep@jll.com", "drop@jll.com"])
         mock_update.return_value = None
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1_tbl",
             pipeline_id="pipe-add-rm",
@@ -3543,7 +3668,8 @@ class TestContinuousScheduleBehavior:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_switching_to_continuous_deletes_existing_schedule(
+    @pytest.mark.asyncio
+    async def test_switching_to_continuous_deletes_existing_schedule(
         self, mock_get, mock_update_config, mock_update_cont, mock_list_sched, mock_delete_sched
     ):
         """When switching to continuous, existing schedules are implicitly deleted."""
@@ -3568,7 +3694,7 @@ class TestContinuousScheduleBehavior:
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
         created_resources = {"pipelines": [], "schedules": []}
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="test_pipe",
             pipeline_id="pipe-300",
@@ -3604,7 +3730,8 @@ class TestContinuousScheduleBehavior:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_switching_to_continuous_no_existing_schedule(
+    @pytest.mark.asyncio
+    async def test_switching_to_continuous_no_existing_schedule(
         self, mock_get, mock_update_config, mock_update_cont, mock_list_sched
     ):
         """When switching to continuous with no existing schedule, no delete is attempted."""
@@ -3628,7 +3755,7 @@ class TestContinuousScheduleBehavior:
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
         created_resources = {"pipelines": [], "schedules": []}
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="test_pipe",
             pipeline_id="pipe-301",
@@ -3734,24 +3861,23 @@ class TestDeferredContinuousFlip:
 
     @pytest.mark.asyncio
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
-    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.trigger_and_wait_pipeline_refresh")
+    @patch(
+        "dbrx_api.workflow.orchestrator.pipeline_flow.poll_pipeline_state",
+        return_value="PipelineState.IDLE",
+    )
+    @patch(
+        "dbrx_api.workflow.orchestrator.pipeline_flow.trigger_pipeline_refresh_no_wait",
+        return_value={"triggered": True, "pipeline_name": "p1_tbl", "pipeline_id": "pid-1", "message": "ok"},
+    )
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.add_data_object_to_share")
     @patch("dbrx_api.dbrx_auth.token_gen.get_auth_token", return_value=("tok", None))
     @patch("databricks.sdk.WorkspaceClient")
     async def test_refresh_success_flips_to_continuous(
-        self, mock_wc_cls, _mock_auth, mock_attach, mock_refresh, mock_cont
+        self, mock_wc_cls, _mock_auth, mock_attach, mock_trigger, mock_poll, mock_cont
     ):
         """After refresh succeeds, deferred_continuous pipeline is flipped to continuous."""
-        mock_refresh.return_value = {
-            "success": True,
-            "pipeline_name": "p1_tbl",
-            "pipeline_id": "pid-1",
-            "message": "ok",
-            "final_state": "IDLE",
-        }
         mock_cont.return_value = None
         mock_attach.return_value = None
-        # Make _target_table_exists_in_databricks return False (table not found)
         wc = MagicMock()
         wc.tables.get.side_effect = Exception("TABLE_DOES_NOT_EXIST")
         mock_wc_cls.return_value = wc
@@ -3776,7 +3902,13 @@ class TestDeferredContinuousFlip:
         failures = await refresh_and_attach_pipeline_targets(
             workspace_url="https://ws.test",
             pipeline_db_entries=entries,
-            shares_config=[{"name": "s1", "delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}}],
+            shares_config=[
+                {
+                    "name": "s1",
+                    "delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"},
+                    "share_assets": ["cat.sch.src"],
+                },
+            ],
             share_db_entries=[{"share_name": "s1", "share_assets": "[]"}],
             share_rollback_list=[],
         )
@@ -3786,25 +3918,26 @@ class TestDeferredContinuousFlip:
             pipeline_name="p1_tbl",
             continuous=True,
         )
-        # After successful flip, the entry is updated to reflect continuous state
         assert entries[0]["continuous"] is True
         assert entries[0]["schedule_type"] == "CONTINUOUS"
         assert entries[0]["deferred_continuous"] is False
 
     @pytest.mark.asyncio
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
-    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.trigger_and_wait_pipeline_refresh")
+    @patch(
+        "dbrx_api.workflow.orchestrator.pipeline_flow.poll_pipeline_state",
+        return_value="PipelineState.FAILED",
+    )
+    @patch(
+        "dbrx_api.workflow.orchestrator.pipeline_flow.trigger_pipeline_refresh_no_wait",
+        return_value={"triggered": True, "pipeline_name": "p1_tbl", "pipeline_id": "pid-1", "message": "ok"},
+    )
     @patch("dbrx_api.dbrx_auth.token_gen.get_auth_token", return_value=("tok", None))
     @patch("databricks.sdk.WorkspaceClient")
-    async def test_refresh_failure_skips_continuous_flip(self, mock_wc_cls, _mock_auth, mock_refresh, mock_cont):
+    async def test_refresh_failure_skips_continuous_flip(
+        self, mock_wc_cls, _mock_auth, mock_trigger, mock_poll, mock_cont
+    ):
         """When refresh fails, deferred continuous flip is skipped (warning only)."""
-        mock_refresh.return_value = {
-            "success": False,
-            "pipeline_name": "p1_tbl",
-            "pipeline_id": "pid-1",
-            "message": "FAILED",
-            "final_state": "FAILED",
-        }
         wc = MagicMock()
         wc.tables.get.side_effect = Exception("TABLE_DOES_NOT_EXIST")
         mock_wc_cls.return_value = wc
@@ -3836,7 +3969,6 @@ class TestDeferredContinuousFlip:
 
         mock_cont.assert_not_called()
         assert any(f["failure_type"] == "refresh" for f in failures)
-        # DB entry stays as serverless — user sees the actual state
         assert entries[0]["continuous"] is False
         assert entries[0]["deferred_continuous"] is False
 
@@ -3844,7 +3976,10 @@ class TestDeferredContinuousFlip:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
-    def test_update_continuous_flips_immediately_even_with_refresh(self, _sched, mock_get, mock_update, mock_cont):
+    @pytest.mark.asyncio
+    async def test_update_continuous_flips_immediately_even_with_refresh(
+        self, _sched, mock_get, mock_update, mock_cont
+    ):
         """Update to continuous flips immediately — no deferral even if needs_refresh."""
         spec = MagicMock()
         spec.configuration = {
@@ -3867,7 +4002,7 @@ class TestDeferredContinuousFlip:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1_tbl",
             pipeline_id="pipe-abc",
@@ -3899,7 +4034,8 @@ class TestDeferredContinuousFlip:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
-    def test_update_serverless_to_continuous_no_refresh(self, _sched, mock_get, mock_update, mock_cont):
+    @pytest.mark.asyncio
+    async def test_update_serverless_to_continuous_no_refresh(self, _sched, mock_get, mock_update, mock_cont):
         """Pure mode switch (serverless -> continuous) with no field changes:
         flip immediately, no refresh, DB shows continuous=True."""
         spec = MagicMock()
@@ -3919,7 +4055,7 @@ class TestDeferredContinuousFlip:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1_tbl",
             pipeline_id="pipe-abc",
@@ -3947,21 +4083,21 @@ class TestDeferredContinuousFlip:
 
     @pytest.mark.asyncio
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
-    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.trigger_and_wait_pipeline_refresh")
+    @patch(
+        "dbrx_api.workflow.orchestrator.pipeline_flow.poll_pipeline_state",
+        return_value="PipelineState.IDLE",
+    )
+    @patch(
+        "dbrx_api.workflow.orchestrator.pipeline_flow.trigger_pipeline_refresh_no_wait",
+        return_value={"triggered": True, "pipeline_name": "p1_tbl", "pipeline_id": "pid-1", "message": "ok"},
+    )
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.add_data_object_to_share")
     @patch("dbrx_api.dbrx_auth.token_gen.get_auth_token", return_value=("tok", None))
     @patch("databricks.sdk.WorkspaceClient")
     async def test_continuous_flip_failure_keeps_serverless_in_db(
-        self, mock_wc_cls, _mock_auth, mock_attach, mock_refresh, mock_cont
+        self, mock_wc_cls, _mock_auth, mock_attach, mock_trigger, mock_poll, mock_cont
     ):
         """When refresh succeeds but the continuous flip fails, DB stays serverless."""
-        mock_refresh.return_value = {
-            "success": True,
-            "pipeline_name": "p1_tbl",
-            "pipeline_id": "pid-1",
-            "message": "ok",
-            "final_state": "IDLE",
-        }
         mock_cont.return_value = "Error: could not flip to continuous"
         mock_attach.return_value = None
         wc = MagicMock()
@@ -3988,14 +4124,19 @@ class TestDeferredContinuousFlip:
         failures = await refresh_and_attach_pipeline_targets(
             workspace_url="https://ws.test",
             pipeline_db_entries=entries,
-            shares_config=[{"name": "s1", "delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}}],
+            shares_config=[
+                {
+                    "name": "s1",
+                    "delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"},
+                    "share_assets": ["cat.sch.src"],
+                },
+            ],
             share_db_entries=[{"share_name": "s1", "share_assets": "[]"}],
             share_rollback_list=[],
         )
 
         mock_cont.assert_called_once()
         assert any(f["failure_type"] == "continuous_flip" for f in failures)
-        # DB entry remains as serverless — flip did not succeed
         assert entries[0]["continuous"] is False
         assert entries[0]["deferred_continuous"] is False
         assert entries[0]["schedule_type"] == "SERVERLESS"
@@ -4009,7 +4150,8 @@ class TestScheduleActionRemove:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_action_remove_deletes_schedule_and_reflects_in_db(
+    @pytest.mark.asyncio
+    async def test_action_remove_deletes_schedule_and_reflects_in_db(
         self, mock_get, mock_update_config, mock_update_cont, mock_list_sched, mock_delete_sched
     ):
         """schedule={action: remove} deletes schedule and db_entry shows schedule_type=NONE."""
@@ -4033,7 +4175,7 @@ class TestScheduleActionRemove:
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
         created_resources = {"pipelines": [], "schedules": []}
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="test_pipe",
             pipeline_id="pipe-400",
@@ -4063,7 +4205,10 @@ class TestScheduleActionRemove:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_action_remove_no_existing_schedule(self, mock_get, mock_update_config, mock_update_cont, mock_list_sched):
+    @pytest.mark.asyncio
+    async def test_action_remove_no_existing_schedule(
+        self, mock_get, mock_update_config, mock_update_cont, mock_list_sched
+    ):
         """schedule={action: remove} with no existing schedule is a no-op."""
         spec = MagicMock()
         spec.configuration = {"pipelines.source_table": "cat.sch.tbl", "pipelines.keys": "id"}
@@ -4084,7 +4229,7 @@ class TestScheduleActionRemove:
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
         created_resources = {"pipelines": [], "schedules": []}
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="test_pipe",
             pipeline_id="pipe-401",
@@ -4159,7 +4304,8 @@ class TestNotificationMigrationOnScheduleDelete:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_continuous_migrates_schedule_emails_to_pipeline(
+    @pytest.mark.asyncio
+    async def test_continuous_migrates_schedule_emails_to_pipeline(
         self, mock_get, mock_update_config, mock_update_cont, mock_list_sched, mock_delete_sched
     ):
         """Going continuous should migrate schedule emails to pipeline-level notifications."""
@@ -4197,7 +4343,7 @@ class TestNotificationMigrationOnScheduleDelete:
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
         created_resources = {"pipelines": [], "schedules": []}
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="test_pipe",
             pipeline_id="pipe-500",
@@ -4235,7 +4381,8 @@ class TestNotificationMigrationOnScheduleDelete:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_action_remove_migrates_schedule_emails_and_applies_yaml(
+    @pytest.mark.asyncio
+    async def test_action_remove_migrates_schedule_emails_and_applies_yaml(
         self, mock_get, mock_update_config, mock_update_cont, mock_list_sched, mock_delete_sched
     ):
         """action=remove should migrate schedule emails AND apply notification_to_add/remove."""
@@ -4272,7 +4419,7 @@ class TestNotificationMigrationOnScheduleDelete:
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
         created_resources = {"pipelines": [], "schedules": []}
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="test_pipe",
             pipeline_id="pipe-501",
@@ -4303,7 +4450,8 @@ class TestNotificationMigrationOnScheduleDelete:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_action_remove_notification_replaces_with_yaml_notification(
+    @pytest.mark.asyncio
+    async def test_action_remove_notification_replaces_with_yaml_notification(
         self, mock_get, mock_update_config, mock_update_cont, mock_list_sched, mock_delete_sched
     ):
         """When notification (replace) is in YAML, it overrides schedule emails."""
@@ -4338,7 +4486,7 @@ class TestNotificationMigrationOnScheduleDelete:
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
         created_resources = {"pipelines": [], "schedules": []}
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="test_pipe",
             pipeline_id="pipe-502",
@@ -4405,7 +4553,8 @@ class TestNotificationMigrationContinuousToScheduled:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_pipeline_emails_migrate_to_schedule(
+    @pytest.mark.asyncio
+    async def test_pipeline_emails_migrate_to_schedule(
         self,
         mock_get,
         mock_update_config,
@@ -4448,7 +4597,7 @@ class TestNotificationMigrationContinuousToScheduled:
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
         created_resources = {"pipelines": [], "schedules": []}
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="test_pipe",
             pipeline_id="pipe-cont",
@@ -4492,7 +4641,8 @@ class TestNotificationMigrationContinuousToScheduled:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_yaml_notification_merges_pipeline_emails_on_schedule(
+    @pytest.mark.asyncio
+    async def test_yaml_notification_merges_pipeline_emails_on_schedule(
         self,
         mock_get,
         mock_update_config,
@@ -4534,7 +4684,7 @@ class TestNotificationMigrationContinuousToScheduled:
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
         created_resources = {"pipelines": [], "schedules": []}
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="test_pipe",
             pipeline_id="pipe-cont",
@@ -4570,7 +4720,8 @@ class TestNotificationMigrationContinuousToScheduled:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_yaml_add_and_remove_applied_on_schedule(
+    @pytest.mark.asyncio
+    async def test_yaml_add_and_remove_applied_on_schedule(
         self,
         mock_get,
         mock_update_config,
@@ -4613,7 +4764,7 @@ class TestNotificationMigrationContinuousToScheduled:
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
         created_resources = {"pipelines": [], "schedules": []}
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="test_pipe",
             pipeline_id="pipe-cont",
@@ -5745,14 +5896,15 @@ class TestImmutableFieldValidation:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
-    def test_source_asset_change_raises(self, _sched, mock_get, mock_update):
+    @pytest.mark.asyncio
+    async def test_source_asset_change_raises(self, _sched, mock_get, mock_update):
         """Changing source_asset on an existing pipeline must raise ValueError."""
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
         mock_get.return_value = self._make_existing_pipeline(source_table="cat.sch.old_tbl")
 
         with pytest.raises(ValueError, match="Cannot change source_asset"):
-            _update_pipeline_and_schedule(
+            await _update_pipeline_and_schedule(
                 workspace_url="https://ws.test",
                 pipeline_name="p1",
                 pipeline_id="pipe-abc",
@@ -5772,14 +5924,15 @@ class TestImmutableFieldValidation:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
-    def test_scd_type_change_raises(self, _sched, mock_get, mock_update):
+    @pytest.mark.asyncio
+    async def test_scd_type_change_raises(self, _sched, mock_get, mock_update):
         """Changing scd_type on an existing pipeline must raise ValueError."""
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
         mock_get.return_value = self._make_existing_pipeline(scd_type="2")
 
         with pytest.raises(ValueError, match="Cannot change scd_type"):
-            _update_pipeline_and_schedule(
+            await _update_pipeline_and_schedule(
                 workspace_url="https://ws.test",
                 pipeline_name="p1",
                 pipeline_id="pipe-abc",
@@ -5799,14 +5952,15 @@ class TestImmutableFieldValidation:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
-    def test_same_source_asset_allowed(self, _sched, mock_get, mock_update):
+    @pytest.mark.asyncio
+    async def test_same_source_asset_allowed(self, _sched, mock_get, mock_update):
         """Passing the same source_asset value should not raise."""
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
         mock_get.return_value = self._make_existing_pipeline(source_table="cat.sch.tbl")
         mock_update.return_value = MagicMock()
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1",
             pipeline_id="pipe-abc",
@@ -5827,14 +5981,15 @@ class TestImmutableFieldValidation:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
-    def test_same_scd_type_allowed(self, _sched, mock_get, mock_update):
+    @pytest.mark.asyncio
+    async def test_same_scd_type_allowed(self, _sched, mock_get, mock_update):
         """Passing the same scd_type value should not raise."""
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
         mock_get.return_value = self._make_existing_pipeline(scd_type="1")
         mock_update.return_value = MagicMock()
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1",
             pipeline_id="pipe-abc",
@@ -5855,14 +6010,15 @@ class TestImmutableFieldValidation:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
-    def test_omitted_scd_type_allowed(self, _sched, mock_get, mock_update):
+    @pytest.mark.asyncio
+    async def test_omitted_scd_type_allowed(self, _sched, mock_get, mock_update):
         """Omitting scd_type (not in YAML) should not raise — carry-forward handles it."""
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
         mock_get.return_value = self._make_existing_pipeline(scd_type="2")
         mock_update.return_value = MagicMock()
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1",
             pipeline_id="pipe-abc",
@@ -5882,14 +6038,15 @@ class TestImmutableFieldValidation:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
-    def test_target_asset_change_allowed(self, _sched, mock_get, mock_update):
+    @pytest.mark.asyncio
+    async def test_target_asset_change_allowed(self, _sched, mock_get, mock_update):
         """target_asset IS mutable — changing it should not raise."""
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
         mock_get.return_value = self._make_existing_pipeline()
         mock_update.return_value = MagicMock()
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1",
             pipeline_id="pipe-abc",
@@ -5911,14 +6068,15 @@ class TestImmutableFieldValidation:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
-    def test_source_asset_error_message_includes_values(self, _sched, mock_get, mock_update):
+    @pytest.mark.asyncio
+    async def test_source_asset_error_message_includes_values(self, _sched, mock_get, mock_update):
         """Error message must show both current and requested values."""
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
         mock_get.return_value = self._make_existing_pipeline(source_table="cat.sch.old")
 
         with pytest.raises(ValueError, match="Current: 'cat.sch.old'.*requested: 'cat.sch.new'"):
-            _update_pipeline_and_schedule(
+            await _update_pipeline_and_schedule(
                 workspace_url="https://ws.test",
                 pipeline_name="p1",
                 pipeline_id="pipe-abc",
@@ -5936,14 +6094,15 @@ class TestImmutableFieldValidation:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
-    def test_scd_type_error_message_includes_values(self, _sched, mock_get, mock_update):
+    @pytest.mark.asyncio
+    async def test_scd_type_error_message_includes_values(self, _sched, mock_get, mock_update):
         """Error message must show both current and requested scd_type."""
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
         mock_get.return_value = self._make_existing_pipeline(scd_type="2")
 
         with pytest.raises(ValueError, match="Current: '2'.*requested: '1'"):
-            _update_pipeline_and_schedule(
+            await _update_pipeline_and_schedule(
                 workspace_url="https://ws.test",
                 pipeline_name="p1",
                 pipeline_id="pipe-abc",
@@ -6497,7 +6656,8 @@ class TestAutoRefreshOnMutableFieldChange:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
-    def test_key_columns_change_sets_needs_refresh(
+    @pytest.mark.asyncio
+    async def test_key_columns_change_sets_needs_refresh(
         self,
         _sched,
         mock_get,
@@ -6511,7 +6671,7 @@ class TestAutoRefreshOnMutableFieldChange:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1_tbl",
             pipeline_id="pipe-abc",
@@ -6535,7 +6695,8 @@ class TestAutoRefreshOnMutableFieldChange:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
-    def test_target_asset_change_sets_needs_refresh(
+    @pytest.mark.asyncio
+    async def test_target_asset_change_sets_needs_refresh(
         self,
         _sched,
         mock_get,
@@ -6549,7 +6710,7 @@ class TestAutoRefreshOnMutableFieldChange:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1_tbl",
             pipeline_id="pipe-abc",
@@ -6573,7 +6734,8 @@ class TestAutoRefreshOnMutableFieldChange:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
-    def test_both_unchanged_needs_refresh_false(
+    @pytest.mark.asyncio
+    async def test_both_unchanged_needs_refresh_false(
         self,
         _sched,
         mock_get,
@@ -6590,7 +6752,7 @@ class TestAutoRefreshOnMutableFieldChange:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1_tbl",
             pipeline_id="pipe-abc",
@@ -6614,7 +6776,8 @@ class TestAutoRefreshOnMutableFieldChange:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
-    def test_both_changed_needs_refresh_true(
+    @pytest.mark.asyncio
+    async def test_both_changed_needs_refresh_true(
         self,
         _sched,
         mock_get,
@@ -6631,7 +6794,7 @@ class TestAutoRefreshOnMutableFieldChange:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1_tbl",
             pipeline_id="pipe-abc",
@@ -6699,7 +6862,8 @@ class TestAutoRefreshOnMutableFieldChange:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
-    def test_full_refresh_flag_sets_needs_refresh(
+    @pytest.mark.asyncio
+    async def test_full_refresh_flag_sets_needs_refresh(
         self,
         _sched,
         mock_get,
@@ -6716,7 +6880,7 @@ class TestAutoRefreshOnMutableFieldChange:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1_tbl",
             pipeline_id="pipe-abc",
@@ -6741,7 +6905,8 @@ class TestAutoRefreshOnMutableFieldChange:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
-    def test_full_refresh_false_no_field_change_needs_refresh_false(
+    @pytest.mark.asyncio
+    async def test_full_refresh_false_no_field_change_needs_refresh_false(
         self,
         _sched,
         mock_get,
@@ -6758,7 +6923,7 @@ class TestAutoRefreshOnMutableFieldChange:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1_tbl",
             pipeline_id="pipe-abc",
@@ -6783,7 +6948,8 @@ class TestAutoRefreshOnMutableFieldChange:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
-    def test_full_refresh_redundant_with_field_change(
+    @pytest.mark.asyncio
+    async def test_full_refresh_redundant_with_field_change(
         self,
         _sched,
         mock_get,
@@ -6800,7 +6966,7 @@ class TestAutoRefreshOnMutableFieldChange:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1_tbl",
             pipeline_id="pipe-abc",
@@ -6920,7 +7086,8 @@ class TestStructuredNotificationInDbEntry:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_continuous_path_stores_structured_notifications(
+    @pytest.mark.asyncio
+    async def test_continuous_path_stores_structured_notifications(
         self,
         mock_get,
         mock_update,
@@ -6937,7 +7104,7 @@ class TestStructuredNotificationInDbEntry:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1_tbl",
             pipeline_id="pipe-notif",
@@ -6969,7 +7136,8 @@ class TestStructuredNotificationInDbEntry:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_continuous_path_reflects_notification_removal(
+    @pytest.mark.asyncio
+    async def test_continuous_path_reflects_notification_removal(
         self,
         mock_get,
         mock_update,
@@ -6986,7 +7154,7 @@ class TestStructuredNotificationInDbEntry:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1_tbl",
             pipeline_id="pipe-notif",
@@ -7015,7 +7183,8 @@ class TestStructuredNotificationInDbEntry:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_schedule_remove_path_stores_structured_notifications(
+    @pytest.mark.asyncio
+    async def test_schedule_remove_path_stores_structured_notifications(
         self,
         mock_get,
         mock_update,
@@ -7043,7 +7212,7 @@ class TestStructuredNotificationInDbEntry:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1_tbl",
             pipeline_id="pipe-notif",
@@ -7076,7 +7245,8 @@ class TestStructuredNotificationInDbEntry:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_schedule_path_re_reads_actual_state_after_remove(
+    @pytest.mark.asyncio
+    async def test_schedule_path_re_reads_actual_state_after_remove(
         self,
         mock_get,
         mock_update,
@@ -7126,7 +7296,7 @@ class TestStructuredNotificationInDbEntry:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1_tbl",
             pipeline_id="pipe-notif",
@@ -7299,7 +7469,8 @@ class TestNotificationToAddDuringModeSwitch:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_scheduled_to_continuous_notification_to_add_in_db(
+    @pytest.mark.asyncio
+    async def test_scheduled_to_continuous_notification_to_add_in_db(
         self,
         mock_get,
         mock_update,
@@ -7329,7 +7500,7 @@ class TestNotificationToAddDuringModeSwitch:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1_tbl",
             pipeline_id="pipe-mode-switch",
@@ -7363,7 +7534,8 @@ class TestNotificationToAddDuringModeSwitch:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_serverless_flip_no_schedule_notification_to_add_in_db(
+    @pytest.mark.asyncio
+    async def test_serverless_flip_no_schedule_notification_to_add_in_db(
         self,
         mock_get,
         mock_update,
@@ -7379,7 +7551,7 @@ class TestNotificationToAddDuringModeSwitch:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1_tbl",
             pipeline_id="pipe-mode-switch",
@@ -7418,7 +7590,8 @@ class TestNotificationToAddDuringModeSwitch:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
-    def test_continuous_to_scheduled_notification_to_add_in_db(
+    @pytest.mark.asyncio
+    async def test_continuous_to_scheduled_notification_to_add_in_db(
         self,
         mock_get,
         mock_update,
@@ -7457,7 +7630,7 @@ class TestNotificationToAddDuringModeSwitch:
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
 
-        db_entry = _update_pipeline_and_schedule(
+        db_entry = await _update_pipeline_and_schedule(
             workspace_url="https://ws.test",
             pipeline_name="p1_tbl",
             pipeline_id="pipe-mode-switch",
@@ -8313,7 +8486,7 @@ class TestReuseGuardDefaults:
                         "continuous": False,
                         "tags": {},
                         "notification": [],
-                        "notification_type": ["failure", "success"],
+                        "notification_type": ["start", "failure", "success"],
                         "cluster_config": None,
                         "full_refresh": False,
                     }
@@ -9463,3 +9636,708 @@ class TestMatchingPathDirectRevoke:
         assert len(db_entries) == 1
         assert "ext.sch.tgt_a" in db_entries[0]["share_assets"]
         assert "ext.sch.tgt_b" not in db_entries[0]["share_assets"]
+
+
+# ---------------------------------------------------------------------------
+# Part 17: Recipient rollback — atomic IP list restore
+# ---------------------------------------------------------------------------
+
+
+class TestRecipientRollbackAtomicIp:
+    """_restore_recipient_state uses atomic IP set instead of add/revoke diff."""
+
+    @patch("dbrx_api.workflow.orchestrator.recipient_flow._set_recipient_ip_list_atomic")
+    @patch("dbrx_api.workflow.orchestrator.recipient_flow.update_recipient_description")
+    def test_d2o_rollback_calls_atomic_set(self, mock_desc, mock_atomic):
+        """D2O rollback should call _set_recipient_ip_list_atomic with previous IPs."""
+        from dbrx_api.workflow.orchestrator.recipient_flow import _restore_recipient_state
+
+        previous_state = {
+            "comment": "old description",
+            "ip_list": ["10.0.0.1", "10.0.0.2"],
+            "expiration_time": None,
+        }
+
+        _restore_recipient_state(
+            recipient_name="test_recip",
+            recipient_type="D2O",
+            previous_state=previous_state,
+            workspace_url="https://ws.test",
+        )
+
+        mock_desc.assert_called_once_with(
+            recipient_name="test_recip",
+            description="old description",
+            dltshr_workspace_url="https://ws.test",
+        )
+        mock_atomic.assert_called_once_with(
+            "test_recip",
+            ["10.0.0.1", "10.0.0.2"],
+            "https://ws.test",
+        )
+
+    @patch("dbrx_api.workflow.orchestrator.recipient_flow._set_recipient_ip_list_atomic")
+    @patch("dbrx_api.workflow.orchestrator.recipient_flow.update_recipient_description")
+    def test_d2d_rollback_skips_ip_restore(self, mock_desc, mock_atomic):
+        """D2D rollback should not attempt IP restoration."""
+        from dbrx_api.workflow.orchestrator.recipient_flow import _restore_recipient_state
+
+        previous_state = {"comment": "d2d desc"}
+
+        _restore_recipient_state(
+            recipient_name="d2d_recip",
+            recipient_type="D2D",
+            previous_state=previous_state,
+            workspace_url="https://ws.test",
+        )
+
+        mock_desc.assert_called_once()
+        mock_atomic.assert_not_called()
+
+    @patch("dbrx_api.workflow.orchestrator.recipient_flow._set_recipient_ip_list_atomic")
+    @patch("dbrx_api.workflow.orchestrator.recipient_flow.update_recipient_description")
+    def test_rollback_empty_ip_list(self, mock_desc, mock_atomic):
+        """D2O rollback with empty previous IP list should still call atomic set."""
+        from dbrx_api.workflow.orchestrator.recipient_flow import _restore_recipient_state
+
+        previous_state = {
+            "comment": "",
+            "ip_list": [],
+            "expiration_time": None,
+        }
+
+        _restore_recipient_state(
+            recipient_name="test_recip",
+            recipient_type="D2O",
+            previous_state=previous_state,
+            workspace_url="https://ws.test",
+        )
+
+        mock_atomic.assert_called_once_with("test_recip", [], "https://ws.test")
+
+    @patch("dbrx_api.workflow.orchestrator.recipient_flow._set_recipient_ip_list_atomic")
+    @patch("dbrx_api.workflow.orchestrator.recipient_flow.update_recipient_description")
+    def test_full_rollback_flow(self, mock_desc, mock_atomic):
+        """_rollback_recipients invokes _restore_recipient_state for 'updated' entries."""
+        from dbrx_api.workflow.orchestrator.recipient_flow import _rollback_recipients
+
+        rollback_list = [
+            (
+                "updated",
+                "msft_recip_d2o",
+                "D2O",
+                {"comment": "prev", "ip_list": ["1.2.3.4"], "expiration_time": None},
+            ),
+        ]
+
+        _rollback_recipients(rollback_list, "https://ws.test")
+
+        mock_atomic.assert_called_once_with("msft_recip_d2o", ["1.2.3.4"], "https://ws.test")
+
+
+# ---------------------------------------------------------------------------
+# Part 18: DB rollback — only soft-delete newly created entities
+# ---------------------------------------------------------------------------
+
+
+class TestSelectiveDbRollback:
+    """DB rollback should only soft-delete shares/pipelines/recipients that
+    were newly *created* in the current run, not pre-existing entities that
+    were merely updated or unchanged."""
+
+    def test_only_created_shares_tracked_for_rollback(self):
+        """Only share IDs from 'created' entries should be in persisted_db_ids."""
+        share_db_entries = [
+            {"share_name": "new_share", "action": "created"},
+            {"share_name": "existing_share", "action": "updated"},
+            {"share_name": "matching_share", "action": "matching"},
+        ]
+
+        _created_share_names = {e["share_name"] for e in share_db_entries if e.get("action") == "created"}
+
+        share_name_to_id = {
+            "new_share": "uuid-new",
+            "existing_share": "uuid-existing",
+            "matching_share": "uuid-matching",
+        }
+
+        persisted_share_ids = []
+        for sname, sid in share_name_to_id.items():
+            if sname in _created_share_names:
+                persisted_share_ids.append(sid)
+
+        assert persisted_share_ids == ["uuid-new"]
+        assert "uuid-existing" not in persisted_share_ids
+        assert "uuid-matching" not in persisted_share_ids
+
+    def test_only_created_pipelines_tracked_for_rollback(self):
+        """Only pipeline IDs from 'created' entries should be in persisted_db_ids."""
+        pipeline_db_entries = [
+            {"pipeline_name": "new_pipe", "pipeline_id": "pid-new", "action": "created"},
+            {"pipeline_name": "existing_pipe", "pipeline_id": "pid-existing", "action": "updated"},
+            {"pipeline_name": "reuse_pipe", "pipeline_id": "pid-reuse", "action": "unchanged"},
+        ]
+
+        _created_pipe_names = {e["pipeline_name"] for e in pipeline_db_entries if e.get("action") == "created"}
+
+        persisted_pipeline_ids = []
+        for entry in pipeline_db_entries:
+            _pid = entry.get("pipeline_id")
+            if _pid and entry.get("pipeline_name") in _created_pipe_names:
+                persisted_pipeline_ids.append(_pid)
+
+        assert persisted_pipeline_ids == ["pid-new"]
+        assert "pid-existing" not in persisted_pipeline_ids
+        assert "pid-reuse" not in persisted_pipeline_ids
+
+    def test_only_created_recipients_tracked_for_rollback(self):
+        """Only recipient IDs from 'created' entries should be in persisted_db_ids."""
+        recipient_db_entries = [
+            {"recipient_name": "new_recip", "recipient_id": "rid-new", "action": "created"},
+            {"recipient_name": "updated_recip", "recipient_id": "rid-updated", "action": "updated"},
+            {"recipient_name": "matching_recip", "recipient_id": "rid-matching", "action": "matching"},
+        ]
+
+        _created_recip_names = {e["recipient_name"] for e in recipient_db_entries if e.get("action") == "created"}
+
+        persisted_recipient_ids = []
+        for entry in recipient_db_entries:
+            _rid = entry.get("recipient_id")
+            if _rid and entry.get("recipient_name") in _created_recip_names:
+                persisted_recipient_ids.append(_rid)
+
+        assert persisted_recipient_ids == ["rid-new"]
+        assert "rid-updated" not in persisted_recipient_ids
+        assert "rid-matching" not in persisted_recipient_ids
+
+    def test_empty_when_all_entities_are_updates(self):
+        """When all entities are updates/matching, no IDs should be tracked."""
+        share_db_entries = [
+            {"share_name": "s1", "action": "updated"},
+            {"share_name": "s2", "action": "matching"},
+        ]
+
+        _created_share_names = {e["share_name"] for e in share_db_entries if e.get("action") == "created"}
+
+        persisted_share_ids = [
+            sid for sname, sid in {"s1": "uuid-1", "s2": "uuid-2"}.items() if sname in _created_share_names
+        ]
+
+        assert persisted_share_ids == []
+
+
+# ---------------------------------------------------------------------------
+# Part 19: Preflight field-value validation (validate_field_values)
+# ---------------------------------------------------------------------------
+
+
+class TestPreflightFieldValues:
+    """validate_field_values catches invalid field values before Databricks calls."""
+
+    def _base_config(self, **overrides):
+        """Minimal valid config for testing."""
+        cfg = {
+            "metadata": {"strategy": "UPDATE"},
+            "recipient": [],
+            "share": [],
+        }
+        cfg.update(overrides)
+        return cfg
+
+    def test_valid_config_passes(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            recipient=[
+                {
+                    "name": "r1",
+                    "type": "D2O",
+                    "recipient_ips_to_add": ["10.0.0.1", "192.168.1.0/24"],
+                },
+                {
+                    "name": "r2",
+                    "type": "D2D",
+                    "recipient_databricks_org": "aws:us-east-2:10aad612-926d-4187-99b0-581b269e3f70",
+                },
+            ],
+            share=[
+                {
+                    "name": "S1",
+                    "delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"},
+                    "pipelines": [
+                        {
+                            "name_prefix": "p1",
+                            "source_asset": "cat.sch.tbl",
+                            "target_asset": "tbl_target",
+                            "scd_type": "2",
+                            "key_columns": "id",
+                            "schedule": {"cron": "0 1 22 * * ?", "timezone": "UTC"},
+                            "notification": ["user@jll.com"],
+                        }
+                    ],
+                }
+            ],
+        )
+        validate_field_values(config)
+
+    def test_invalid_timezone_caught(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[
+                {
+                    "name": "S1",
+                    "pipelines": [
+                        {
+                            "name_prefix": "p1",
+                            "source_asset": "cat.sch.tbl",
+                            "schedule": {"cron": "0 0 2 * * ?", "timezone": "Australia/New_SyndeyYork"},
+                        }
+                    ],
+                }
+            ],
+        )
+        with pytest.raises(ValueError, match="invalid timezone 'Australia/New_SyndeyYork'"):
+            validate_field_values(config)
+
+    def test_timezone_auto_corrected_casing(self):
+        """Wrong casing like 'australia/sydney' should be auto-corrected, not rejected."""
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        schedule = {"cron": "0 0 2 * * ?", "timezone": "australia/sydney"}
+        config = self._base_config(
+            share=[
+                {
+                    "name": "S1",
+                    "pipelines": [
+                        {
+                            "name_prefix": "p1",
+                            "source_asset": "cat.sch.tbl",
+                            "target_asset": "tbl",
+                            "scd_type": "1",
+                            "schedule": schedule,
+                        }
+                    ],
+                }
+            ],
+        )
+        validate_field_values(config)
+        assert schedule["timezone"] == "Australia/Sydney"
+
+    def test_invalid_ip_caught(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            recipient=[
+                {"name": "r1", "type": "D2O", "recipient_ips_to_add": ["999.999.999.999"]},
+            ],
+        )
+        with pytest.raises(ValueError, match="invalid IP address '999.999.999.999'"):
+            validate_field_values(config)
+
+    def test_valid_cidr_passes(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            recipient=[
+                {"name": "r1", "type": "D2O", "recipient_ips_to_add": ["10.0.0.0/8", "192.168.1.0/24"]},
+            ],
+        )
+        validate_field_values(config)
+
+    def test_invalid_org_id_caught(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            recipient=[
+                {"name": "r1", "type": "D2D", "recipient_databricks_org": "bad-format"},
+            ],
+        )
+        with pytest.raises(ValueError, match="invalid recipient_databricks_org"):
+            validate_field_values(config)
+
+    def test_valid_org_id_passes(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            recipient=[
+                {
+                    "name": "r1",
+                    "type": "D2D",
+                    "recipient_databricks_org": "azure:eastus2:38f2a074-0fca-4596-9204-4f5fc03fef98",
+                },
+            ],
+        )
+        validate_field_values(config)
+
+    def test_invalid_notification_email_caught(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[
+                {
+                    "name": "S1",
+                    "pipelines": [
+                        {
+                            "name_prefix": "p1",
+                            "source_asset": "cat.sch.tbl",
+                            "notification": ["not-an-email"],
+                        }
+                    ],
+                }
+            ],
+        )
+        with pytest.raises(ValueError, match="invalid notification email 'not-an-email'"):
+            validate_field_values(config)
+
+    def test_invalid_cron_both_dom_dow_set(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[
+                {
+                    "name": "S1",
+                    "pipelines": [
+                        {
+                            "name_prefix": "p1",
+                            "source_asset": "cat.sch.tbl",
+                            "schedule": {"cron": "0 0 2 15 * MON", "timezone": "UTC"},
+                        }
+                    ],
+                }
+            ],
+        )
+        with pytest.raises(ValueError, match="day-of-month.*day-of-week.*must be"):
+            validate_field_values(config)
+
+    def test_multiple_errors_collected(self):
+        """All errors should be reported at once, not fail-on-first."""
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            recipient=[
+                {"name": "r1", "type": "D2O", "recipient_ips_to_add": ["bad-ip"]},
+                {"name": "r2", "type": "D2D", "recipient_databricks_org": "invalid"},
+            ],
+            share=[
+                {
+                    "name": "S1",
+                    "pipelines": [
+                        {
+                            "name_prefix": "p1",
+                            "source_asset": "cat.sch.tbl",
+                            "schedule": {"cron": "0 0 2 * * ?", "timezone": "Fake/Zone"},
+                        }
+                    ],
+                }
+            ],
+        )
+        with pytest.raises(ValueError, match="4 error"):
+            validate_field_values(config)
+
+    def test_reuse_pipelines_skipped(self):
+        """reuse=True pipelines should not be validated for schedule/notification."""
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[
+                {
+                    "name": "S1",
+                    "pipelines": [
+                        {
+                            "name_prefix": "reuse_pipe",
+                            "reuse": True,
+                            "source_asset": "cat.sch.tbl",
+                            "schedule": {"cron": "bad", "timezone": "Fake/Zone"},
+                        }
+                    ],
+                }
+            ],
+        )
+        validate_field_values(config)
+
+    def test_numeric_prefix_schema_allowed(self):
+        """Databricks identifiers like '03_gold' should be allowed."""
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[
+                {
+                    "name": "S1",
+                    "delta_share": {"ext_catalog_name": "dltshr_prod", "ext_schema_name": "03_gold"},
+                    "pipelines": [],
+                }
+            ],
+        )
+        validate_field_values(config)
+
+    def test_notification_to_remove_emails_validated(self):
+        """Emails in notification_to_remove dict values should be validated."""
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[
+                {
+                    "name": "S1",
+                    "pipelines": [
+                        {
+                            "name_prefix": "p1",
+                            "source_asset": "cat.sch.tbl",
+                            "notification_to_remove": {"on_failure": ["valid@jll.com", "bad-email"]},
+                        }
+                    ],
+                }
+            ],
+        )
+        with pytest.raises(ValueError, match="invalid notification email 'bad-email'"):
+            validate_field_values(config)
+
+    # ---- New checks: names, scd_type, key_columns, etc. ----
+
+    def test_invalid_recipient_name_caught(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            recipient=[{"name": "bad name with spaces", "type": "D2O"}],
+        )
+        with pytest.raises(ValueError, match="invalid name"):
+            validate_field_values(config)
+
+    def test_invalid_share_name_caught(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[{"name": "share/with/slashes", "pipelines": []}],
+        )
+        with pytest.raises(ValueError, match="invalid name"):
+            validate_field_values(config)
+
+    def test_invalid_pipeline_name_prefix_caught(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[
+                {
+                    "name": "S1",
+                    "pipelines": [{"name_prefix": "pipe.with.dots", "source_asset": "c.s.t", "scd_type": "1"}],
+                }
+            ],
+        )
+        with pytest.raises(ValueError, match="invalid name_prefix"):
+            validate_field_values(config)
+
+    def test_target_asset_with_dots_rejected(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[
+                {
+                    "name": "S1",
+                    "pipelines": [
+                        {
+                            "name_prefix": "p1",
+                            "source_asset": "c.s.t",
+                            "target_asset": "cat.sch.tbl",
+                            "scd_type": "1",
+                        }
+                    ],
+                }
+            ],
+        )
+        with pytest.raises(ValueError, match="must be a single table name"):
+            validate_field_values(config)
+
+    def test_invalid_scd_type_caught(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[
+                {
+                    "name": "S1",
+                    "pipelines": [
+                        {"name_prefix": "p1", "source_asset": "c.s.t", "scd_type": "3"},
+                    ],
+                }
+            ],
+        )
+        with pytest.raises(ValueError, match="invalid scd_type '3'"):
+            validate_field_values(config)
+
+    def test_scd2_missing_key_columns_caught(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[
+                {
+                    "name": "S1",
+                    "pipelines": [
+                        {"name_prefix": "p1", "source_asset": "c.s.t", "scd_type": "2", "key_columns": ""},
+                    ],
+                }
+            ],
+        )
+        with pytest.raises(ValueError, match="key_columns is required when scd_type='2'"):
+            validate_field_values(config)
+
+    def test_scd1_no_key_columns_ok(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[
+                {
+                    "name": "S1",
+                    "pipelines": [{"name_prefix": "p1", "source_asset": "c.s.t", "scd_type": "1"}],
+                }
+            ],
+        )
+        validate_field_values(config)
+
+    def test_invalid_notification_type_caught(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[
+                {
+                    "name": "S1",
+                    "pipelines": [
+                        {
+                            "name_prefix": "p1",
+                            "source_asset": "c.s.t",
+                            "scd_type": "1",
+                            "notification_type": ["start", "error"],
+                        }
+                    ],
+                }
+            ],
+        )
+        with pytest.raises(ValueError, match="invalid notification_type"):
+            validate_field_values(config)
+
+    def test_continuous_without_serverless_caught(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[
+                {
+                    "name": "S1",
+                    "pipelines": [
+                        {
+                            "name_prefix": "p1",
+                            "source_asset": "c.s.t",
+                            "scd_type": "1",
+                            "continuous": True,
+                            "serverless": False,
+                        }
+                    ],
+                }
+            ],
+        )
+        with pytest.raises(ValueError, match="continuous.*requires serverless"):
+            validate_field_values(config)
+
+    def test_invalid_token_expiry_unit_caught(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            recipient=[{"name": "r1", "type": "D2O", "token_expiry_unit": "weeks"}],
+        )
+        with pytest.raises(ValueError, match="invalid token_expiry_unit 'weeks'"):
+            validate_field_values(config)
+
+    def test_token_expiry_upper_bound_caught(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            recipient=[{"name": "r1", "type": "D2O", "token_expiry": 500, "token_expiry_unit": "days"}],
+        )
+        with pytest.raises(ValueError, match="exceeds maximum of 365 days"):
+            validate_field_values(config)
+
+    def test_invalid_tag_key_caught(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[
+                {
+                    "name": "S1",
+                    "pipelines": [
+                        {
+                            "name_prefix": "p1",
+                            "source_asset": "c.s.t",
+                            "scd_type": "1",
+                            "tags": {"valid_key": "ok", "bad key!": "fail"},
+                        }
+                    ],
+                }
+            ],
+        )
+        with pytest.raises(ValueError, match="invalid tag key 'bad key!'"):
+            validate_field_values(config)
+
+    def test_cluster_config_required_when_not_serverless(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[
+                {
+                    "name": "S1",
+                    "pipelines": [
+                        {
+                            "name_prefix": "p1",
+                            "source_asset": "c.s.t",
+                            "scd_type": "1",
+                            "serverless": False,
+                            "schedule": {"cron": "0 0 2 * * ?", "timezone": "UTC"},
+                        }
+                    ],
+                }
+            ],
+        )
+        with pytest.raises(ValueError, match="cluster_config is required"):
+            validate_field_values(config)
+
+    def test_cluster_config_min_exceeds_max_caught(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[
+                {
+                    "name": "S1",
+                    "pipelines": [
+                        {
+                            "name_prefix": "p1",
+                            "source_asset": "c.s.t",
+                            "scd_type": "1",
+                            "serverless": False,
+                            "cluster_config": {
+                                "node_type_id": "Standard_DS3_v2",
+                                "autoscale": {"min_workers": 5, "max_workers": 2},
+                            },
+                        }
+                    ],
+                }
+            ],
+        )
+        with pytest.raises(ValueError, match="min_workers.*cannot exceed max_workers"):
+            validate_field_values(config)
+
+    def test_schedule_action_invalid_caught(self):
+        from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+
+        config = self._base_config(
+            share=[
+                {
+                    "name": "S1",
+                    "pipelines": [
+                        {
+                            "name_prefix": "p1",
+                            "source_asset": "c.s.t",
+                            "scd_type": "1",
+                            "schedule": {"action": "delete"},
+                        }
+                    ],
+                }
+            ],
+        )
+        with pytest.raises(ValueError, match="invalid schedule.action 'delete'.*Only 'remove'"):
+            validate_field_values(config)

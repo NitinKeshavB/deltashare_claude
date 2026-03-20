@@ -68,7 +68,7 @@ async def upload_and_validate_sharepack(
         return await _process_tenant_onboarding(request, _raw, file.filename)
 
     try:
-        config = parse_sharepack_file(content, file.filename)
+        config = await parse_sharepack_file(content, file.filename)
         logger.debug(f"Parsed share pack: {len(config.recipient)} recipients, {len(config.share)} shares")
     except Exception as e:
         logger.warning(f"Parse error: {e}")

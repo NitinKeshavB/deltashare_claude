@@ -44,6 +44,8 @@ from dbrx_api.workflow.orchestrator.provisioning import _build_refresh_failure_w
 from dbrx_api.workflow.orchestrator.provisioning import _build_retry_yaml_message
 from dbrx_api.workflow.orchestrator.provisioning import auto_resolve_pipelines_for_assets
 from dbrx_api.workflow.orchestrator.provisioning import propagate_shared_pipeline_configs
+from dbrx_api.workflow.orchestrator.provisioning import resolve_metadata_from_db
+from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
 from dbrx_api.workflow.orchestrator.provisioning import validate_metadata
 from dbrx_api.workflow.orchestrator.provisioning import validate_pipeline_source_uniqueness
 from dbrx_api.workflow.orchestrator.provisioning import validate_sharepack_config
@@ -56,6 +58,30 @@ from dbrx_api.workflow.orchestrator.share_flow import apply_share_tags
 from dbrx_api.workflow.orchestrator.share_flow import ensure_shares
 from dbrx_api.workflow.orchestrator.status_tracker import StatusTracker
 from loguru import logger
+
+
+def _scrub_removed_targets(
+    share_db_entries: List[Dict[str, Any]],
+    removed_targets_by_share: Dict[str, set],
+) -> None:
+    """Remove revoked target assets from share_db_entries in-place.
+
+    Guards against stale Databricks re-reads or carry-forward logic
+    re-introducing assets that were explicitly removed in this request.
+    """
+    for sde in share_db_entries:
+        sname = sde.get("share_name", "")
+        if sname not in removed_targets_by_share:
+            continue
+        _bad = removed_targets_by_share[sname]
+        _before = sde.get("share_assets") or []
+        _after = [a for a in _before if a not in _bad]
+        if len(_after) != len(_before):
+            logger.info(
+                f"Share '{sname}': scrubbed {len(_before) - len(_after)} "
+                f"revoked target(s) from share_db_entries before DB persist"
+            )
+            sde["share_assets"] = _after
 
 
 async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
@@ -97,7 +123,17 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
         "schedules": [],
     }
 
+    # Track persisted DB entity IDs for DB rollback on failure
+    persisted_db_ids: Dict[str, list] = {
+        "recipient_ids": [],
+        "share_ids": [],
+        "pipeline_ids": [],
+        "activation_token_ids": [],
+    }
+
     current_step = ""
+    created_by = ""
+    share_name_to_id: Dict[str, Any] = {}
     recipient_rollback_list = []
     recipient_db_entries = []
     activation_token_entries: List[Dict[str, Any]] = []
@@ -127,10 +163,12 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
         # Validate metadata before proceeding
         current_step = "Step 0/11: Validating metadata and configuration"
         await tracker.update(current_step)
-        validate_metadata(config["metadata"])
+        await validate_metadata(config["metadata"])
+        await resolve_metadata_from_db(config, pool)
         propagate_shared_pipeline_configs(config)
         await auto_resolve_pipelines_for_assets(config, pipeline_repo)
         validate_sharepack_config(config)
+        validate_field_values(config)
         await validate_pipeline_source_uniqueness(config, pipeline_repo)
         validate_source_asset_access(config, workspace_url)
 
@@ -143,8 +181,9 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
         # Step 1: Initialize
         current_step = "Step 1/11: Initializing update"
         await tracker.update(current_step)
+        created_by = config["metadata"]["requestor"]
 
-        # Step 2: Ensure recipients (Databricks only — no DB writes)
+        # Step 2: Ensure recipients in Databricks, then persist to DB
         # Token operations (rotation, expiry) are deferred to after pipelines.
         recipient_warnings: list[str] = []
         deferred_token_ops: list = []
@@ -159,6 +198,21 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                 created_resources=updated_resources,
                 activation_token_entries=activation_token_entries,
             )
+
+            # Persist recipients to DB immediately after Databricks success.
+            # Only track newly created recipient IDs for DB rollback —
+            # soft-deleting a pre-existing recipient's DB record would
+            # incorrectly mark it as deleted.
+            if recipient_db_entries:
+                _created_recip_names = {
+                    e["recipient_name"] for e in recipient_db_entries if e.get("action") == "created"
+                }
+                _rids = await persist_recipients_to_db(recipient_db_entries, share_pack_id, created_by, recipient_repo)
+                for entry in recipient_db_entries:
+                    _rid = entry.get("recipient_id")
+                    if _rid and entry.get("recipient_name") in _created_recip_names:
+                        persisted_db_ids["recipient_ids"].append(_rid)
+                logger.info(f"Persisted {len(_rids)} recipient(s) to DB after Step 2")
         else:
             logger.info("No recipients section - skipping recipient updates")
             await tracker.update("Step 2/11: Skipping recipients (not in config)")
@@ -304,6 +358,9 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
 
             # Step 5.5: Delete pipelines for removed assets (DB-first, Databricks fallback)
             for item in removed_assets_per_share:
+                _resolved_targets = list(
+                    set(item.get("removed_target_assets", [])) | set(item.get("target_assets", []))
+                )
                 deleted_pipelines = await delete_pipelines_for_removed_assets(
                     workspace_url=workspace_url,
                     share_name=item["share_name"],
@@ -312,7 +369,7 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                     ext_catalog_name=item.get("ext_catalog_name"),
                     ext_schema_name=item.get("ext_schema_name"),
                     share_repo=share_repo,
-                    target_assets=item.get("target_assets"),
+                    target_assets=_resolved_targets or None,
                 )
                 if deleted_pipelines:
                     updated_resources.setdefault("deleted_pipelines", []).extend(deleted_pipelines)
@@ -320,6 +377,18 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                         f"Deleted {len(deleted_pipelines)} pipeline(s) for removed assets "
                         f"from share '{item['share_name']}': {deleted_pipelines}"
                     )
+
+            # Build a per-share set of resolved target assets that were removed.
+            # Used to defensively scrub share_db_entries before every DB persist
+            # so that stale Databricks re-reads or carry-forward logic never
+            # re-introduce a revoked target into the database.
+            _removed_targets_by_share: dict[str, set[str]] = {}
+            for _ritem in removed_assets_per_share:
+                _rshare = _ritem["share_name"]
+                _rtgts = set(_ritem.get("removed_target_assets", []))
+                _rtgts |= set(_ritem.get("target_assets", []))
+                if _rtgts:
+                    _removed_targets_by_share.setdefault(_rshare, set()).update(_rtgts)
 
             # After pipeline deletions, sync share_db_entries with actual
             # Databricks share state so removed target assets are reflected.
@@ -340,11 +409,30 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                                 f"Failed to re-read share objects for "
                                 f"'{sde['share_name']}' after removal: {_re_err}"
                             )
+
+            # Defensive scrub: ensure revoked targets are not in share_db_entries
+            # even if the Databricks re-read returned stale data.
+            _scrub_removed_targets(share_db_entries, _removed_targets_by_share)
+
+            # Persist shares to DB immediately after Databricks success
+            if share_db_entries:
+                _created_share_names = {e["share_name"] for e in share_db_entries if e.get("action") == "created"}
+                share_name_to_id = await persist_shares_to_db(
+                    share_db_entries,
+                    share_pack_id,
+                    share_repo,
+                    created_by,
+                    removed_targets_by_share=_removed_targets_by_share,
+                )
+                for _sname, _sid in share_name_to_id.items():
+                    if _sname in _created_share_names:
+                        persisted_db_ids["share_ids"].append(_sid)
+                logger.info(f"Persisted {len(share_name_to_id)} share(s) to DB after Step 5")
         else:
             logger.info("No shares section - skipping share updates")
             await tracker.update("Step 5/11: Skipping shares (not in config)")
 
-        # Step 6: Ensure pipelines (Databricks only — no DB writes)
+        # Step 6: Ensure pipelines in Databricks, then persist to DB
         if has_shares:
             current_step = "Step 6/11: Updating pipelines"
             await tracker.update(current_step)
@@ -356,6 +444,32 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                 created_resources=updated_resources,
                 pipeline_repo=pipeline_repo,
             )
+
+            # Persist pipelines to DB immediately after Databricks success.
+            # Only track newly created pipeline IDs for DB rollback —
+            # soft-deleting a pre-existing pipeline's DB record would
+            # incorrectly mark it as deleted even though Databricks rollback
+            # already reverted the pipeline itself.
+            if pipeline_db_entries:
+                _created_pipe_names_before = {
+                    e["pipeline_name"] for e in pipeline_db_entries if e.get("action") == "created"
+                }
+                _pids = await persist_pipelines_to_db(
+                    pipeline_db_entries,
+                    share_pack_id,
+                    share_name_to_id,
+                    share_repo,
+                    pipeline_repo,
+                    created_by,
+                    workspace_url=workspace_url,
+                )
+                for entry in pipeline_db_entries:
+                    _pid = entry.get("pipeline_id")
+                    if _pid and entry.get("pipeline_name") in _created_pipe_names_before:
+                        persisted_db_ids["pipeline_ids"].append(_pid)
+                logger.info(f"Persisted {len(_pids)} pipeline(s) to DB after Step 6")
+            if share_name_to_id:
+                await propagate_share_ids_to_pipelines(share_name_to_id, pipeline_repo, created_by)
 
             # Step 7: Refresh newly created pipelines and attach TARGET assets to shares.
             # NOTE: From this point onward, failures must NOT trigger rollback.
@@ -374,6 +488,27 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                     failed_names = [f["pipeline_name"] for f in failed_refreshes]
                     logger.warning(f"Pipeline refresh failures (targets not attached): {failed_names}")
 
+                # Re-persist shares to DB with updated share_assets after attach.
+                # Only newly created shares should be tracked for DB rollback —
+                # soft-deleting a pre-existing share's DB record during rollback
+                # would incorrectly mark it as deleted.
+                if share_db_entries:
+                    _scrub_removed_targets(share_db_entries, _removed_targets_by_share)
+                    share_name_to_id = await persist_shares_to_db(
+                        share_db_entries,
+                        share_pack_id,
+                        share_repo,
+                        created_by,
+                        removed_targets_by_share=_removed_targets_by_share,
+                    )
+                    _created_share_names_refresh = {
+                        e["share_name"] for e in share_db_entries if e.get("action") == "created"
+                    }
+                    persisted_db_ids["share_ids"] = [
+                        sid for sname, sid in share_name_to_id.items() if sname in _created_share_names_refresh
+                    ]
+                    logger.info("Updated share assets in DB after Step 7 (refresh + attach)")
+
             await tracker.update("Step 7/11: Pipeline schedules updated")
             logger.info(f"Schedule updates: {len(updated_resources.get('schedules', []))} schedules created/updated")
         else:
@@ -391,34 +526,17 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                 deferred_token_ops, workspace_url, activation_token_entries, recipient_db_entries
             )
 
-        # ALL Databricks ops succeeded → persist to DB
-        current_step = "Step 9/11: Persisting to database"
-        await tracker.update(current_step)
-
-        configurator = config["metadata"]["configurator"]
-        if recipient_db_entries:
-            await persist_recipients_to_db(recipient_db_entries, share_pack_id, configurator, recipient_repo)
+        # Persist activation tokens to DB after token ops
         if activation_token_entries:
-            await persist_activation_tokens_to_db(
-                activation_token_entries, recipient_db_entries, activation_token_repo, configurator
+            current_step = "Step 9/11: Persisting activation tokens to database"
+            await tracker.update(current_step)
+            _tids = await persist_activation_tokens_to_db(
+                activation_token_entries, recipient_db_entries, activation_token_repo, created_by
             )
-        share_name_to_id = {}
-        if share_db_entries:
-            share_name_to_id = await persist_shares_to_db(share_db_entries, share_pack_id, share_repo, configurator)
-        if pipeline_db_entries:
-            await persist_pipelines_to_db(
-                pipeline_db_entries,
-                share_pack_id,
-                share_name_to_id,
-                share_repo,
-                pipeline_repo,
-                configurator,
-                workspace_url=workspace_url,
-            )
-        # Propagate current share_ids to any pipeline records that pre-date this
-        # provisioning run and still reference a stale (old) share_id.
-        if share_name_to_id:
-            await propagate_share_ids_to_pipelines(share_name_to_id, pipeline_repo, configurator)
+            persisted_db_ids["activation_token_ids"].extend(_tids)
+            logger.info(f"Persisted {len(_tids)} activation token(s) to DB after Step 8")
+        else:
+            await tracker.update("Step 9/11: No activation tokens to persist")
 
         # Step 10: Pipeline cleanup — DISABLED for UPDATE strategy.
         # cleanup_orphaned_pipelines compares pipeline source_assets against
@@ -538,8 +656,9 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
             logger.error(f"Post-refresh failure detail: {e}", exc_info=True)
             logger.warning(f"Resources updated before failure: {updated_resources}")
 
+            # Post-refresh: DB records were already persisted incrementally.
+            # Best-effort: persist any remaining activation tokens not yet saved.
             try:
-                # Best-effort: apply deferred token ops if not yet done
                 if deferred_token_ops:
                     try:
                         apply_deferred_token_operations(
@@ -548,33 +667,14 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                     except Exception as tok_err:
                         logger.warning(f"Deferred token ops failed during post-refresh recovery: {tok_err}")
 
-                configurator = config["metadata"]["configurator"]
-                if recipient_db_entries:
-                    await persist_recipients_to_db(recipient_db_entries, share_pack_id, configurator, recipient_repo)
-                if activation_token_entries:
-                    await persist_activation_tokens_to_db(
-                        activation_token_entries, recipient_db_entries, activation_token_repo, configurator
+                if activation_token_entries and not persisted_db_ids["activation_token_ids"]:
+                    _tids = await persist_activation_tokens_to_db(
+                        activation_token_entries, recipient_db_entries, activation_token_repo, created_by
                     )
-                share_name_to_id: Dict[str, Any] = {}
-                if share_db_entries:
-                    share_name_to_id = await persist_shares_to_db(
-                        share_db_entries, share_pack_id, share_repo, configurator
-                    )
-                if pipeline_db_entries:
-                    await persist_pipelines_to_db(
-                        pipeline_db_entries,
-                        share_pack_id,
-                        share_name_to_id,
-                        share_repo,
-                        pipeline_repo,
-                        configurator,
-                        workspace_url=workspace_url,
-                    )
-                if share_name_to_id:
-                    await propagate_share_ids_to_pipelines(share_name_to_id, pipeline_repo, configurator)
-                logger.info("DB persistence after post-refresh failure completed successfully.")
+                    persisted_db_ids["activation_token_ids"].extend(_tids)
+                logger.info("Post-refresh recovery: incremental DB state is consistent.")
             except Exception as db_err:
-                logger.error(f"DB persistence after post-refresh failure also failed: {db_err}", exc_info=True)
+                logger.error(f"Post-refresh recovery persist failed: {db_err}", exc_info=True)
 
             retry_msg = _build_retry_yaml_message(failed_refreshes, config)
             error_detail = (
@@ -600,7 +700,7 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                 pass
             raise
 
-        # ── PRE-REFRESH FAILURE: Full rollback (existing behavior) ─────────
+        # ── PRE-REFRESH FAILURE: Full rollback (Databricks + DB) ─────────
         await tracker.fail(str(e), current_step or "Provisioning failed")
         try:
             from dbrx_api.workflow.email.sharepack_notifier import notify_sharepack_result
@@ -618,10 +718,37 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
         logger.error(f"Update failed for {share_pack_id}: {e}", exc_info=True)
         logger.warning(f"Resources updated before failure: {updated_resources}")
 
-        # Rollback Databricks only — no DB cleanup needed (DB was never written).
-        # NOTE: Rollback involves synchronous Databricks API calls (pipeline/share/recipient
-        # operations). Each call may take several seconds. With many resources, rollback
-        # can take a minute or more — this is normal. Watch logs for rollback progress.
+        # Rollback DB records that were already persisted (soft-delete in reverse order)
+        _has_db_rollback = any(persisted_db_ids[k] for k in persisted_db_ids)
+        if _has_db_rollback:
+            logger.info("Rolling back persisted DB records (soft-delete)...")
+            for pid in persisted_db_ids["pipeline_ids"]:
+                try:
+                    await pipeline_repo.soft_delete(pid, "orchestrator", "Rollback: update failed")
+                    logger.info(f"DB rollback: soft-deleted pipeline {pid}")
+                except Exception as db_rb_err:
+                    logger.warning(f"DB rollback failed for pipeline {pid}: {db_rb_err}")
+            for sid in persisted_db_ids["share_ids"]:
+                try:
+                    await share_repo.soft_delete(sid, "orchestrator", "Rollback: update failed")
+                    logger.info(f"DB rollback: soft-deleted share {sid}")
+                except Exception as db_rb_err:
+                    logger.warning(f"DB rollback failed for share {sid}: {db_rb_err}")
+            for rid in persisted_db_ids["recipient_ids"]:
+                try:
+                    await recipient_repo.soft_delete(rid, "orchestrator", "Rollback: update failed")
+                    logger.info(f"DB rollback: soft-deleted recipient {rid}")
+                except Exception as db_rb_err:
+                    logger.warning(f"DB rollback failed for recipient {rid}: {db_rb_err}")
+            for tid in persisted_db_ids["activation_token_ids"]:
+                try:
+                    await activation_token_repo.soft_delete(tid, "orchestrator", "Rollback: update failed")
+                    logger.info(f"DB rollback: soft-deleted activation token {tid}")
+                except Exception as db_rb_err:
+                    logger.warning(f"DB rollback failed for activation token {tid}: {db_rb_err}")
+            logger.info("DB rollback complete.")
+
+        # Rollback Databricks resources
         has_rollback = bool(pipeline_rollback_list or share_rollback_list or recipient_rollback_list)
         if has_rollback:
             logger.info(

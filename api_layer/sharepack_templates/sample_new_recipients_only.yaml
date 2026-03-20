@@ -1,0 +1,85 @@
+# ============================================================================
+# Share Pack — NEW Strategy: Recipients Only
+# ============================================================================
+#
+# Creates recipients without any shares or pipelines.
+# Use when recipients need to be provisioned ahead of time.
+#
+# PREREQUISITES:
+#   - Tenant must be onboarded first (upload tenant onboarding YAML)
+#   - workspace_url must match registered tenant_region
+#   - ServiceNow ticket must be approved
+#
+# D2D RECIPIENTS:
+#   - Use DATABRICKS authentication
+#   - Require recipient_databricks_org (format: cloud:region:uuid)
+#   - Do NOT support IP access lists
+#
+# D2O RECIPIENTS:
+#   - Use TOKEN authentication
+#   - Support IP access lists (optional)
+#   - Token never expires by default (Databricks default)
+#   - On NEW: rotate_token is never called (no old token to rotate from)
+#   - token_expiry + token_rotation=false → set current token lifetime
+#   - token_expiry + token_rotation=true  → store for future scheduling
+#
+# ============================================================================
+
+metadata:
+  requestor: jane.smith@jll.com
+  tenant: "Global Data Platform"
+  project_name: "JLL Enterprise Data Share"
+  strategy: "NEW"
+  delta_share_region: "AM"
+  workspace_url: "https://adb-1234567890123456.12.azuredatabricks.net"
+  approver_status: approved
+  servicenow: "INC0012345"
+
+recipient:
+  # ── D2D — Azure workspace ───────────────────────────────────────────────
+  - name: internal_analytics_d2d
+    type: D2D
+    description: "Internal analytics workspace (Azure)"
+    recipient_databricks_org: "azure:eastus:a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+
+  # ── D2D — AWS workspace ─────────────────────────────────────────────────
+  - name: partner_aws_d2d
+    type: D2D
+    recipient: partner-admin@acme.com           # Optional email for identification
+    description: "Partner workspace on AWS"
+    recipient_databricks_org: "aws:us-west-2:f1e2d3c4-b5a6-7890-cdef-1234567890ab"
+
+  # ── D2O — with IP restrictions and 30-day token expiry ──────────────────
+  - name: partner_acme_d2o
+    type: D2O
+    recipient: data-team@acme.com
+    description: "External partner — 30-day token with IP allow-list"
+    recipient_ips:                               # Declarative: complete IP list
+      - 203.0.113.0/24
+      - 10.0.0.100
+    token_expiry: 30
+    token_expiry_unit: days                      # seconds | minutes | hours | days (default: days)
+    token_rotation: false                        # false → update_expiration_time(30d) on current token
+
+  # ── D2O — with token rotation stored for future scheduling ──────────────
+  - name: client_gamma_d2o
+    type: D2O
+    description: "Client with rotation flag stored for future auto-rotation"
+    recipient_ips_to_add:                        # Explicit: IPs to add (incremental)
+      - 192.168.1.0/24
+    token_expiry: 90
+    token_expiry_unit: days
+    token_rotation: true                         # true → store rotation=true for future scheduling
+
+  # ── D2O — sub-day token expiry (hours) ──────────────────────────────────
+  - name: temp_access_d2o
+    type: D2O
+    description: "Temporary access — 12-hour token"
+    token_expiry: 12
+    token_expiry_unit: hours
+    token_rotation: false
+
+  # ── D2O — no token settings (never expires, Databricks default) ─────────
+  - name: client_beta_d2o
+    type: D2O
+    description: "External client — token never expires, no IP restrictions"

@@ -1,9 +1,9 @@
 """
 Database persistence functions for the share pack orchestrator.
 
-Called AFTER all Databricks operations succeed, ensuring DB writes only
-happen on the happy path. If any ensure_* step fails, Databricks is
-rolled back and no DB writes are attempted.
+Each persist function is called incrementally after its corresponding
+Databricks operation succeeds. On failure, the orchestrator soft-deletes
+any already-persisted DB records alongside Databricks rollback.
 """
 
 import json
@@ -22,10 +22,11 @@ from loguru import logger
 async def persist_recipients_to_db(
     db_entries: List[Dict[str, Any]],
     share_pack_id: UUID,
-    configurator: str,
+    created_by: str,
     recipient_repo: Any,
-) -> None:
-    """Persist recipient db_entries to the database after all Databricks ops succeed."""
+) -> List[UUID]:
+    """Persist recipient db_entries to the database. Returns list of persisted recipient_ids."""
+    persisted_ids: List[UUID] = []
     for entry in db_entries:
         action = entry["action"]
         recipient_name = entry["recipient_name"]
@@ -141,7 +142,7 @@ async def persist_recipients_to_db(
                     share_pack_id=share_pack_id,
                     recipient_name=recipient_name,
                     databricks_recipient_id=entry["databricks_recipient_id"],
-                    recipient_contact_email=configurator,
+                    recipient_contact_email=created_by,
                     recipient_type=entry["recipient_type"],
                     recipient_databricks_org=entry.get("recipient_databricks_org"),
                     ip_access_list=entry.get("ip_access_list", []),
@@ -149,14 +150,14 @@ async def persist_recipients_to_db(
                     token_rotation_enabled=_resolved_rotation if _resolved_rotation is not None else False,
                     token_expires_on=entry.get("token_expires_on"),
                     description=entry.get("description", ""),
-                    created_by=configurator,
+                    created_by=created_by,
                 )
             else:
                 await recipient_repo.upsert_from_config(
                     share_pack_id=share_pack_id,
                     recipient_name=recipient_name,
                     databricks_recipient_id=entry["databricks_recipient_id"],
-                    recipient_contact_email=configurator,
+                    recipient_contact_email=created_by,
                     recipient_type=entry["recipient_type"],
                     recipient_databricks_org=entry.get("recipient_databricks_org"),
                     ip_access_list=entry.get("ip_access_list", []),
@@ -164,7 +165,7 @@ async def persist_recipients_to_db(
                     token_rotation_enabled=_resolved_rotation if _resolved_rotation is not None else False,
                     token_expires_on=entry.get("token_expires_on"),
                     description=entry.get("description", ""),
-                    created_by=configurator,
+                    created_by=created_by,
                     recipient_id=None,
                 )
 
@@ -190,20 +191,23 @@ async def persist_recipients_to_db(
                 else:
                     entry["action"] = "updated"
 
+            if recipient_id:
+                persisted_ids.append(recipient_id)
             logger.info(f"Persisted recipient '{recipient_name}' to DB " f"({entry.get('action', 'unknown')})")
         except Exception as db_err:
             logger.opt(exception=True).warning(
                 f"Failed to persist recipient '{recipient_name}' ({action}) to DB: {db_err}"
             )
+    return persisted_ids
 
 
 async def persist_activation_tokens_to_db(
     activation_token_entries: List[Dict[str, Any]],
     recipient_db_entries: List[Dict[str, Any]],
     activation_token_repo: Any,
-    configurator: str = "orchestrator",
-) -> None:
-    """Persist D2O activation token entries after Databricks ops succeed.
+    created_by: str = "orchestrator",
+) -> List[UUID]:
+    """Persist D2O activation token entries. Returns list of persisted activation_token_ids.
 
     Resolves recipient_id from recipient_db_entries by matching on recipient_name.
     For token rotations, marks the previous token as ROTATED before recording the new one.
@@ -212,8 +216,9 @@ async def persist_activation_tokens_to_db(
         activation_token_entries: Token info dicts from recipient_flow._extract_token_info
         recipient_db_entries: Recipient db_entries (to resolve recipient_id)
         activation_token_repo: RecipientActivationTokenRepository instance
-        configurator: Who triggered the operation (email for share packs, 'api' for API)
+        created_by: Who triggered the operation (requestor email for share packs, 'api' for API)
     """
+    persisted_ids: List[UUID] = []
     # Build name -> recipient_id mapping from recipient_db_entries
     name_to_recipient_id: Dict[str, UUID] = {}
     for entry in recipient_db_entries:
@@ -252,7 +257,7 @@ async def persist_activation_tokens_to_db(
                     _old_expires_at = datetime.now(timezone.utc) + timedelta(seconds=_old_expire_secs)
                 await activation_token_repo.mark_rotated(
                     recipient_name,
-                    created_by=configurator,
+                    created_by=created_by,
                     old_token_expires_at=_old_expires_at,
                 )
 
@@ -271,7 +276,7 @@ async def persist_activation_tokens_to_db(
                         databricks_token_id=current.get("databricks_token_id"),
                         activated=current.get("activated", False),
                         request_source=token_entry.get("request_source", "share_pack"),
-                        created_by=configurator,
+                        created_by=created_by,
                         change_reason=change_reason,
                         activation_token_id=current.get("activation_token_id"),
                     )
@@ -287,7 +292,7 @@ async def persist_activation_tokens_to_db(
                         databricks_token_id=token_entry.get("databricks_token_id"),
                         activated=token_entry.get("activated", False),
                         request_source=token_entry.get("request_source", "share_pack"),
-                        created_by=configurator,
+                        created_by=created_by,
                         change_reason=change_reason,
                     )
             else:
@@ -319,10 +324,12 @@ async def persist_activation_tokens_to_db(
                     databricks_token_id=_tok_id,
                     activated=_activated,
                     request_source=token_entry.get("request_source", "share_pack"),
-                    created_by=configurator,
+                    created_by=created_by,
                     change_reason=change_reason,
                 )
 
+            if activation_token_id:
+                persisted_ids.append(activation_token_id)
             logger.info(f"Persisted activation token for '{recipient_name}' ({change_reason})")
 
             # Send D2O activation URL email if token has an activation_url
@@ -349,7 +356,7 @@ async def persist_activation_tokens_to_db(
                             activation_url=_act_url,
                             token_expiry=str(token_entry.get("token_expiry_in_databricks") or "Never expires"),
                             event_type=_event,
-                            requestor=configurator,
+                            requestor=created_by,
                             configurator_emails=_config_emails,
                             activation_token_id=activation_token_id,
                         )
@@ -358,16 +365,23 @@ async def persist_activation_tokens_to_db(
 
         except Exception as db_err:
             logger.opt(exception=True).warning(f"Failed to persist activation token for '{recipient_name}': {db_err}")
+    return persisted_ids
 
 
 async def persist_shares_to_db(
     db_entries: List[Dict[str, Any]],
     share_pack_id: UUID,
     share_repo: Any,
-    configurator: str = "orchestrator",
+    created_by: str = "orchestrator",
+    removed_targets_by_share: Optional[Dict[str, set]] = None,
 ) -> Dict[str, UUID]:
     """
     Persist share db_entries to the database after all Databricks ops succeed.
+
+    Args:
+        removed_targets_by_share: Per-share set of 3-tier target names that
+            were revoked in this request.  Used to prevent carry-forward
+            logic from restoring removed assets from old DB records.
 
     Returns:
         Mapping of share_name -> share_id for pipeline DB writes.
@@ -490,6 +504,20 @@ async def persist_shares_to_db(
                         elif isinstance(_raw_assets, list) and _raw_assets:
                             entry["share_assets"] = _raw_assets
 
+                # After carry-forward, scrub any assets that were explicitly
+                # removed in this request to prevent the old DB record from
+                # resurrecting revoked targets.
+                _revoked = (removed_targets_by_share or {}).get(share_name, set())
+                if _revoked and entry.get("share_assets"):
+                    _before_len = len(entry["share_assets"])
+                    entry["share_assets"] = [a for a in entry["share_assets"] if a not in _revoked]
+                    _scrubbed = _before_len - len(entry["share_assets"])
+                    if _scrubbed:
+                        logger.info(
+                            f"Share '{share_name}': carry-forward scrubbed {_scrubbed} "
+                            f"revoked target(s) from share_assets"
+                        )
+
                 # recipients_attached: preserve if not provided
                 if not entry.get("recipients_attached"):
                     _raw_recips = current_before.get("recipients")
@@ -532,7 +560,7 @@ async def persist_shares_to_db(
                     ext_schema_name=entry.get("ext_schema_name", ""),
                     prefix_assetname=entry.get("prefix_assetname", ""),
                     share_tags=entry.get("share_tags", []),
-                    created_by=configurator,
+                    created_by=created_by,
                 )
             else:
                 returned_id = await share_repo.upsert_from_config(
@@ -546,7 +574,7 @@ async def persist_shares_to_db(
                     ext_schema_name=entry.get("ext_schema_name", ""),
                     prefix_assetname=entry.get("prefix_assetname", ""),
                     share_tags=entry.get("share_tags", []),
-                    created_by=configurator,
+                    created_by=created_by,
                     share_id=None,
                 )
 
@@ -616,10 +644,11 @@ async def persist_pipelines_to_db(
     share_name_to_id: Dict[str, UUID],
     share_repo: Any,
     pipeline_repo: Any,
-    configurator: str = "orchestrator",
+    created_by: str = "orchestrator",
     workspace_url: Optional[str] = None,
-) -> None:
-    """Persist pipeline db_entries to the database after all Databricks ops succeed."""
+) -> List[UUID]:
+    """Persist pipeline db_entries to the database. Returns list of persisted pipeline_ids."""
+    persisted_ids: List[UUID] = []
     for entry in db_entries:
         action = entry["action"]
         pipeline_name = entry["pipeline_name"]
@@ -627,22 +656,20 @@ async def persist_pipelines_to_db(
         share_name = entry["share_name"]
 
         # If pipeline_id not in entry, look it up by name.
-        # For "created" actions (e.g. reuse: true), we must NOT pick up an
-        # existing pipeline_id from a DIFFERENT share — that would overwrite
-        # the other share's record instead of creating a new independent entry.
+        # CRITICAL: Always prefer the record belonging to the SAME share so
+        # cross-share (reused) pipelines update the correct DB row.
         if not pipeline_id:
             try:
                 existing = await pipeline_repo.list_by_pipeline_name(pipeline_name)
                 if existing:
-                    if action == "created":
-                        _target_share_id = share_name_to_id.get(share_name)
-                        same_share = (
-                            [r for r in existing if r.get("share_id") == _target_share_id] if _target_share_id else []
-                        )
-                        if same_share:
-                            pipeline_id = same_share[0]["pipeline_id"]
-                        # else: different share only → leave pipeline_id as None
-                        # so create_from_config generates a fresh independent entry
+                    _target_share_id = share_name_to_id.get(share_name)
+                    same_share = (
+                        [r for r in existing if r.get("share_id") == _target_share_id] if _target_share_id else []
+                    )
+                    if same_share:
+                        pipeline_id = same_share[0]["pipeline_id"]
+                    elif action == "created":
+                        pass  # leave pipeline_id as None → fresh independent entry
                     else:
                         pipeline_id = existing[0]["pipeline_id"]
             except Exception:
@@ -837,7 +864,7 @@ async def persist_pipelines_to_db(
                     cluster_config=entry.get("cluster_config"),
                     tags=entry.get("tags", {}),
                     notification_emails=entry.get("notification_emails", []),
-                    created_by=configurator,
+                    created_by=created_by,
                     databricks_job_id=entry.get("databricks_job_id"),
                 )
             else:
@@ -857,17 +884,23 @@ async def persist_pipelines_to_db(
                     cluster_config=entry.get("cluster_config"),
                     tags=entry.get("tags"),
                     notification_emails=entry.get("notification_emails", []),
-                    created_by=configurator,
+                    created_by=created_by,
                     databricks_job_id=entry.get("databricks_job_id"),
                 )
 
             # Check if versioning actually occurred
-            # If we still don't have pipeline_id, look it up again after upsert
+            # If we still don't have pipeline_id, look it up again after upsert.
+            # Prefer the record belonging to this share to avoid cross-share
+            # pipeline_id collisions.
             if not pipeline_id:
                 try:
                     existing = await pipeline_repo.list_by_pipeline_name(pipeline_name)
                     if existing:
-                        pipeline_id = existing[0]["pipeline_id"]
+                        same_share_post = [r for r in existing if r.get("share_id") == share_id]
+                        if same_share_post:
+                            pipeline_id = same_share_post[0]["pipeline_id"]
+                        else:
+                            pipeline_id = existing[0]["pipeline_id"]
                 except Exception:
                     pass
 
@@ -883,6 +916,8 @@ async def persist_pipelines_to_db(
                 else:
                     entry["action"] = "updated"
 
+            if pipeline_id:
+                persisted_ids.append(pipeline_id)
             logger.info(f"Persisted pipeline '{pipeline_name}' to DB ({entry['action']})")
 
             # ── Cross-share sync: propagate mutable fields to other shares ──
@@ -896,13 +931,14 @@ async def persist_pipelines_to_db(
                     databricks_pipeline_id=dbrx_pid,
                     source_pipeline_id=pipeline_id,
                     entry=entry,
-                    configurator=configurator,
+                    created_by=created_by,
                     workspace_url=workspace_url,
                 )
         except Exception as db_err:
             logger.opt(exception=True).warning(
                 f"Failed to persist pipeline '{pipeline_name}' ({action}) " f"to DB: {db_err}"
             )
+    return persisted_ids
 
 
 async def _sync_cross_share_pipeline_entries(
@@ -910,7 +946,7 @@ async def _sync_cross_share_pipeline_entries(
     databricks_pipeline_id: str,
     source_pipeline_id: Optional[UUID],
     entry: Dict[str, Any],
-    configurator: str = "orchestrator",
+    created_by: str = "orchestrator",
     workspace_url: Optional[str] = None,
 ) -> None:
     """Sync pipeline fields to all other shares referencing the same Databricks pipeline.
@@ -1007,7 +1043,7 @@ async def _sync_cross_share_pipeline_entries(
                 cluster_config=_cc,
                 tags=_tags,
                 notification_emails=entry.get("notification_emails", []),
-                created_by=configurator,
+                created_by=created_by,
                 pipeline_id=sibling_pipeline_id,
                 databricks_job_id=entry.get("databricks_job_id"),
             )
@@ -1028,6 +1064,7 @@ async def _sync_cross_share_pipeline_entries(
             databricks_pipeline_id=databricks_pipeline_id,
             entry=entry,
             workspace_url=workspace_url,
+            created_by=created_by,
         )
 
 
@@ -1036,6 +1073,7 @@ async def _verify_pipeline_against_databricks(
     databricks_pipeline_id: str,
     entry: Dict[str, Any],
     workspace_url: str,
+    created_by: str = "orchestrator",
 ) -> None:
     """Best-effort: re-read pipeline from Databricks and correct DB if drifted.
 
@@ -1060,9 +1098,16 @@ async def _verify_pipeline_against_databricks(
         dbrx_serverless = bool(full.spec.serverless) if full.spec.serverless is not None else False
         db_serverless = bool(entry.get("serverless", False))
 
-        # Compare target table from pipeline config
+        # Compare target table from pipeline config.
+        # Databricks stores the 1-tier table name in pipelines.target_table
+        # (e.g. "my_table"), while the DB stores the fully qualified 3-tier
+        # name (e.g. "catalog.schema.my_table").  Only flag a mismatch when
+        # the 1-tier portion differs — never overwrite a 3-tier DB value
+        # with a 1-tier Databricks value.
         config = dict(full.spec.configuration) if full.spec.configuration else {}
-        dbrx_target = config.get("pipelines.target_table", "")
+        dbrx_target_1tier = config.get("pipelines.target_table", "")
+        db_target = entry.get("target_table", "")
+        db_target_1tier = db_target.rsplit(".", 1)[-1] if db_target else ""
 
         mismatches: list[str] = []
         updates: Dict[str, Any] = {}
@@ -1071,9 +1116,22 @@ async def _verify_pipeline_against_databricks(
             mismatches.append(f"serverless: DB={db_serverless}, Databricks={dbrx_serverless}")
             updates["serverless"] = dbrx_serverless
 
-        if dbrx_target and entry.get("target_table") and dbrx_target != entry.get("target_table"):
-            mismatches.append(f"target_table: DB={entry.get('target_table')}, Databricks={dbrx_target}")
-            updates["target_table"] = dbrx_target
+        dbrx_catalog = full.spec.catalog or ""
+        dbrx_schema = full.spec.target or ""
+
+        if dbrx_target_1tier and db_target_1tier and dbrx_target_1tier != db_target_1tier:
+            if dbrx_catalog and dbrx_schema:
+                corrected_3tier = f"{dbrx_catalog}.{dbrx_schema}.{dbrx_target_1tier}"
+            else:
+                corrected_3tier = dbrx_target_1tier
+            mismatches.append(f"target_table: DB={db_target}, Databricks={corrected_3tier}")
+            updates["target_table"] = corrected_3tier
+        elif db_target and "." not in db_target and dbrx_catalog and dbrx_schema:
+            corrected_3tier = f"{dbrx_catalog}.{dbrx_schema}.{db_target}"
+            mismatches.append(
+                f"target_table: DB has 1-tier '{db_target}', " f"upgrading to 3-tier '{corrected_3tier}'"
+            )
+            updates["target_table"] = corrected_3tier
 
         if not mismatches:
             logger.debug(
@@ -1105,7 +1163,7 @@ async def _verify_pipeline_against_databricks(
                     "cron_expression": rec.get("cron_expression", ""),
                     "timezone": rec.get("timezone", "UTC"),
                     "serverless": updates.get("serverless", rec.get("serverless", False)),
-                    "created_by": "databricks-verify",
+                    "created_by": created_by,
                     "pipeline_id": rec.get("pipeline_id"),
                 }
                 await pipeline_repo.upsert_from_config(**update_kwargs)
@@ -1121,7 +1179,7 @@ async def _verify_pipeline_against_databricks(
 async def propagate_share_ids_to_pipelines(
     share_name_to_id: Dict[str, UUID],
     pipeline_repo: Any,
-    configurator: str = "orchestrator",
+    created_by: str = "orchestrator",
 ) -> None:
     """
     Ensure all active pipeline records use the current share_id for their share.
@@ -1188,7 +1246,7 @@ async def propagate_share_ids_to_pipelines(
                         cluster_config=cluster_cfg if cluster_cfg else None,
                         tags=tags,
                         notification_emails=notifs,
-                        created_by=configurator,
+                        created_by=created_by,
                         pipeline_id=pipeline_rec["pipeline_id"],
                     )
                     logger.info(

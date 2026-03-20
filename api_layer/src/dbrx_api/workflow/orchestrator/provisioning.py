@@ -389,6 +389,433 @@ def validate_sharepack_config(config: Dict[str, Any]) -> None:
     logger.info("=" * 80)
 
 
+def validate_field_values(config: Dict[str, Any]) -> None:
+    """Preflight validation of field *values* against known standards.
+
+    Runs BEFORE any Databricks API calls so failures are caught immediately
+    with zero rollback cost.  Collects ALL errors before raising so the user
+    can fix everything in a single iteration.
+
+    Checks
+    ------
+    Recipient checks:
+      - Name: no spaces, dots, slashes, or control characters
+      - Databricks org ID: ``cloud:region:uuid`` format (D2D)
+      - IP / CIDR: valid IPv4/IPv6 addresses or CIDR blocks (D2O)
+      - token_expiry_unit: must be seconds/minutes/hours/days
+      - token_expiry: reasonable upper bound (max 365 days equivalent)
+      - description: max 4096 characters
+
+    Share checks:
+      - Name: no spaces, dots, slashes, or control characters
+      - ext_catalog_name / ext_schema_name: valid identifiers
+      - description: max 4096 characters
+      - Tag keys: alphanumeric, underscores, dots, hyphens; max 255 chars
+      - Tag values: max 1000 chars
+      - schedule.action: must be "remove" when present
+
+    Pipeline checks:
+      - name_prefix: no spaces, dots, slashes, or control characters
+      - target_asset: single identifier (no dots)
+      - scd_type: must be "1", "2", or "full_refresh"
+      - key_columns: required when scd_type="2"
+      - notification_type: subset of start/failure/success
+      - continuous + serverless: continuous requires serverless
+      - Timezone: valid IANA timezone ID
+      - Cron: Quartz-compatible (6 fields, DOM/DOW constraint)
+      - Notification emails: valid email format
+      - ext_catalog_name / ext_schema_name: valid identifiers
+      - cluster_config: node_type_id present when serverless=False,
+        autoscale mode/worker bounds
+
+    Raises:
+        ValueError: With a consolidated list of every invalid field value.
+    """
+    import ipaddress
+    import re
+    from zoneinfo import available_timezones
+
+    errors: list[str] = []
+    valid_tzs = available_timezones()
+    _tz_lower_map: dict[str, str] = {tz.lower(): tz for tz in valid_tzs}
+
+    recipients: list[Dict[str, Any]] = config.get("recipient") or []
+    shares: list[Dict[str, Any]] = config.get("share") or []
+
+    _name_re = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")
+    _ident_re = re.compile(r"^[a-zA-Z0-9_][a-zA-Z0-9_-]*$")
+    _email_re = re.compile(r"^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$")
+    _tag_key_re = re.compile(r"^[a-zA-Z0-9_.@\-]+$")
+    _VALID_SCD_TYPES = {"1", "2", "full_refresh"}
+    _VALID_NOTIF_TYPES = {"start", "failure", "success"}
+    _VALID_TOKEN_UNITS = {"seconds", "minutes", "hours", "days"}
+    _UNIT_TO_SECONDS = {"seconds": 1, "minutes": 60, "hours": 3600, "days": 86400}
+    _MAX_EXPIRY_SECONDS = 365 * 86400
+    _MAX_DESCRIPTION_LEN = 4096
+    _MAX_TAG_KEY_LEN = 255
+    _MAX_TAG_VALUE_LEN = 1000
+    (config.get("metadata") or {}).get("strategy", "").upper()
+
+    # ---- Recipients --------------------------------------------------
+    for recip in recipients:
+        name = (recip.get("name") or "").strip()
+        recip_type = (str(recip.get("type") or "")).strip().upper()
+
+        # Name format
+        if name and not _name_re.match(name):
+            errors.append(
+                f"Recipient '{name}': invalid name. Must start with a letter or digit "
+                "and contain only letters, digits, underscores, hyphens (no spaces, dots, or slashes)."
+            )
+
+        # D2D: Databricks org ID format
+        if recip_type == "D2D":
+            org = (recip.get("recipient_databricks_org") or "").strip()
+            if org:
+                _org_re = re.compile(
+                    r"^(aws|azure|gcp):[a-z0-9-]+:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                    re.IGNORECASE,
+                )
+                if not _org_re.match(org):
+                    errors.append(
+                        f"Recipient '{name}': invalid recipient_databricks_org '{org}'. "
+                        "Expected format: <cloud>:<region>:<uuid> "
+                        "(e.g. aws:us-east-2:10aad612-926d-4187-99b0-581b269e3f70)"
+                    )
+
+        # D2O: IP address / CIDR validation
+        for ip_field in ("recipient_ips", "recipient_ips_to_add", "recipient_ips_to_remove"):
+            ip_list = recip.get(ip_field) or []
+            for ip_val in ip_list:
+                ip_str = str(ip_val).strip()
+                if not ip_str:
+                    continue
+                try:
+                    if "/" in ip_str:
+                        ipaddress.ip_network(ip_str, strict=False)
+                    else:
+                        ipaddress.ip_address(ip_str)
+                except ValueError:
+                    errors.append(
+                        f"Recipient '{name}': invalid IP address '{ip_str}' "
+                        f"in {ip_field}. Must be a valid IPv4/IPv6 address or CIDR block."
+                    )
+
+        # token_expiry_unit
+        unit = recip.get("token_expiry_unit")
+        if unit is not None:
+            unit_str = str(unit).strip().lower()
+            if unit_str and unit_str not in _VALID_TOKEN_UNITS:
+                errors.append(
+                    f"Recipient '{name}': invalid token_expiry_unit '{unit}'. "
+                    f"Must be one of: {', '.join(sorted(_VALID_TOKEN_UNITS))}."
+                )
+
+        # token_expiry upper bound
+        expiry_val = recip.get("token_expiry")
+        if expiry_val is not None:
+            try:
+                exp_int = int(expiry_val)
+                exp_unit = str(recip.get("token_expiry_unit") or "days").strip().lower()
+                multiplier = _UNIT_TO_SECONDS.get(exp_unit, 86400)
+                if exp_int > 0 and (exp_int * multiplier) > _MAX_EXPIRY_SECONDS:
+                    errors.append(
+                        f"Recipient '{name}': token_expiry {exp_int} {exp_unit} " f"exceeds maximum of 365 days."
+                    )
+            except (TypeError, ValueError):
+                pass  # Already caught by validate_sharepack_config
+
+        # Description length
+        desc = recip.get("description") or ""
+        if len(str(desc)) > _MAX_DESCRIPTION_LEN:
+            errors.append(
+                f"Recipient '{name}': description exceeds {_MAX_DESCRIPTION_LEN} characters "
+                f"({len(str(desc))} chars)."
+            )
+
+    # ---- Shares & Pipelines ------------------------------------------
+    for share_config in shares:
+        share_name = (share_config.get("name") or "").strip()
+        delta_share = share_config.get("delta_share") or {}
+        _ext_cat_global = (delta_share.get("ext_catalog_name") or "").strip()
+        _ext_sch_global = (delta_share.get("ext_schema_name") or "").strip()
+
+        # Share name format
+        if share_name and not _name_re.match(share_name):
+            errors.append(
+                f"Share '{share_name}': invalid name. Must start with a letter or digit "
+                "and contain only letters, digits, underscores, hyphens."
+            )
+
+        # Share description length
+        share_desc = share_config.get("description") or share_config.get("comment") or ""
+        if len(str(share_desc)) > _MAX_DESCRIPTION_LEN:
+            errors.append(f"Share '{share_name}': description exceeds {_MAX_DESCRIPTION_LEN} characters.")
+
+        # ext_catalog_name / ext_schema_name identifiers
+        for _id_name, _id_val in [
+            ("ext_catalog_name", _ext_cat_global),
+            ("ext_schema_name", _ext_sch_global),
+        ]:
+            if _id_val and not _ident_re.match(_id_val):
+                errors.append(
+                    f"Share '{share_name}': delta_share.{_id_name} '{_id_val}' is not a valid "
+                    "Databricks identifier (allowed: letters, digits, underscores, hyphens; "
+                    "no spaces, dots, or slashes)."
+                )
+
+        # Share/delta_share tags
+        share_tags = delta_share.get("tags") or share_config.get("tags") or []
+        if isinstance(share_tags, list):
+            for tag in share_tags:
+                tag_str = str(tag).strip()
+                if len(tag_str) > _MAX_TAG_KEY_LEN:
+                    errors.append(
+                        f"Share '{share_name}': tag '{tag_str[:50]}...' exceeds " f"{_MAX_TAG_KEY_LEN} characters."
+                    )
+
+        for pipe in share_config.get("pipelines") or []:
+            if not isinstance(pipe, dict):
+                continue
+            pipe_name = pipe.get("name_prefix") or pipe.get("name") or "<unknown>"
+
+            if pipe.get("reuse", False):
+                continue
+
+            # Pipeline name_prefix format
+            if pipe_name and pipe_name != "<unknown>" and not _name_re.match(str(pipe_name)):
+                errors.append(
+                    f"Pipeline '{pipe_name}' in share '{share_name}': invalid name_prefix. "
+                    "Must start with a letter or digit and contain only letters, digits, "
+                    "underscores, hyphens (no spaces, dots, or slashes)."
+                )
+
+            # target_asset: single identifier, no dots (it becomes the table name)
+            target_asset = (pipe.get("target_asset") or "").strip()
+            if target_asset and "." in target_asset:
+                errors.append(
+                    f"Pipeline '{pipe_name}' in share '{share_name}': "
+                    f"target_asset '{target_asset}' must be a single table name "
+                    "(no dots). The catalog and schema are derived from "
+                    "ext_catalog_name and ext_schema_name."
+                )
+            if target_asset and not _ident_re.match(target_asset):
+                errors.append(
+                    f"Pipeline '{pipe_name}' in share '{share_name}': "
+                    f"target_asset '{target_asset}' is not a valid table identifier "
+                    "(allowed: letters, digits, underscores, hyphens)."
+                )
+
+            # scd_type
+            scd_type = str(pipe.get("scd_type") or "2").strip()
+            if scd_type not in _VALID_SCD_TYPES:
+                errors.append(
+                    f"Pipeline '{pipe_name}' in share '{share_name}': "
+                    f"invalid scd_type '{scd_type}'. Must be one of: "
+                    f"{', '.join(sorted(_VALID_SCD_TYPES))}."
+                )
+
+            # key_columns required for SCD2
+            if scd_type == "2":
+                key_cols = (pipe.get("key_columns") or "").strip()
+                if not key_cols:
+                    errors.append(
+                        f"Pipeline '{pipe_name}' in share '{share_name}': "
+                        "key_columns is required when scd_type='2'. "
+                        "Provide comma-separated primary key column names."
+                    )
+
+            # notification_type
+            notif_types = pipe.get("notification_type")
+            if notif_types is not None and isinstance(notif_types, list):
+                invalid_types = [t for t in notif_types if str(t).strip().lower() not in _VALID_NOTIF_TYPES]
+                if invalid_types:
+                    errors.append(
+                        f"Pipeline '{pipe_name}' in share '{share_name}': "
+                        f"invalid notification_type value(s): {invalid_types}. "
+                        f"Allowed: {', '.join(sorted(_VALID_NOTIF_TYPES))}."
+                    )
+
+            # continuous requires serverless
+            is_continuous = pipe.get("continuous", False)
+            is_serverless = pipe.get("serverless", True)
+            if is_continuous and not is_serverless:
+                errors.append(
+                    f"Pipeline '{pipe_name}' in share '{share_name}': "
+                    "continuous=true requires serverless=true. "
+                    "Continuous mode is only supported on serverless compute."
+                )
+
+            # Pipeline-level ext_catalog/ext_schema
+            for _id_name in ("ext_catalog_name", "ext_schema_name"):
+                _id_val = (pipe.get(_id_name) or "").strip()
+                if _id_val and not _ident_re.match(_id_val):
+                    errors.append(
+                        f"Pipeline '{pipe_name}' in share '{share_name}': "
+                        f"{_id_name} '{_id_val}' is not a valid Databricks identifier "
+                        "(allowed: letters, digits, underscores, hyphens)."
+                    )
+
+            # Pipeline tags
+            pipe_tags = pipe.get("tags") or {}
+            if isinstance(pipe_tags, dict):
+                for tk, tv in pipe_tags.items():
+                    tk_str = str(tk).strip()
+                    tv_str = str(tv).strip()
+                    if tk_str and not _tag_key_re.match(tk_str):
+                        errors.append(
+                            f"Pipeline '{pipe_name}' in share '{share_name}': "
+                            f"invalid tag key '{tk_str}'. Allowed: letters, digits, "
+                            "underscores, dots, @, hyphens."
+                        )
+                    if len(tk_str) > _MAX_TAG_KEY_LEN:
+                        errors.append(
+                            f"Pipeline '{pipe_name}' in share '{share_name}': "
+                            f"tag key '{tk_str[:50]}...' exceeds {_MAX_TAG_KEY_LEN} chars."
+                        )
+                    if len(tv_str) > _MAX_TAG_VALUE_LEN:
+                        errors.append(
+                            f"Pipeline '{pipe_name}' in share '{share_name}': "
+                            f"tag value for '{tk_str}' exceeds {_MAX_TAG_VALUE_LEN} chars."
+                        )
+
+            # cluster_config validation (when serverless=False)
+            cluster_cfg = pipe.get("cluster_config")
+            if not is_serverless and cluster_cfg is None and not is_continuous:
+                errors.append(
+                    f"Pipeline '{pipe_name}' in share '{share_name}': "
+                    "cluster_config is required when serverless=false."
+                )
+            if isinstance(cluster_cfg, dict):
+                node_type = (cluster_cfg.get("node_type_id") or "").strip()
+                if not node_type:
+                    errors.append(
+                        f"Pipeline '{pipe_name}' in share '{share_name}': " "cluster_config.node_type_id is required."
+                    )
+                autoscale = cluster_cfg.get("autoscale") or {}
+                if isinstance(autoscale, dict):
+                    mode = (autoscale.get("mode") or "").strip().upper()
+                    if mode and mode not in ("ENHANCED", "LEGACY"):
+                        errors.append(
+                            f"Pipeline '{pipe_name}' in share '{share_name}': "
+                            f"cluster_config.autoscale.mode '{mode}' invalid. "
+                            "Must be ENHANCED or LEGACY."
+                        )
+                    min_w = autoscale.get("min_workers")
+                    max_w = autoscale.get("max_workers")
+                    if min_w is not None and max_w is not None:
+                        try:
+                            if int(min_w) > int(max_w):
+                                errors.append(
+                                    f"Pipeline '{pipe_name}' in share '{share_name}': "
+                                    f"cluster_config.autoscale.min_workers ({min_w}) "
+                                    f"cannot exceed max_workers ({max_w})."
+                                )
+                        except (TypeError, ValueError):
+                            errors.append(
+                                f"Pipeline '{pipe_name}' in share '{share_name}': "
+                                "cluster_config.autoscale min_workers/max_workers must be integers."
+                            )
+
+            # Schedule: timezone + cron + action
+            schedule = pipe.get("schedule")
+            if isinstance(schedule, dict):
+                _tz = (schedule.get("timezone") or "").strip()
+                _cron = (schedule.get("cron") or "").strip()
+                _action = (schedule.get("action") or "").strip().lower()
+
+                # schedule.action validation
+                if _action and _action != "remove":
+                    errors.append(
+                        f"Pipeline '{pipe_name}' in share '{share_name}': "
+                        f"invalid schedule.action '{_action}'. Only 'remove' is supported."
+                    )
+
+                # Timezone validation (IANA database) — auto-correct casing
+                if _tz and _tz not in valid_tzs:
+                    _corrected = _tz_lower_map.get(_tz.lower())
+                    if _corrected:
+                        schedule["timezone"] = _corrected
+                        logger.info(
+                            "Pipeline '{}' in share '{}': auto-corrected timezone '{}' → '{}'.",
+                            pipe_name,
+                            share_name,
+                            _tz,
+                            _corrected,
+                        )
+                    else:
+                        _suggestions = sorted(t for t in valid_tzs if _tz.split("/")[-1].lower() in t.lower())[:5]
+                        hint = f" Did you mean: {', '.join(_suggestions)}?" if _suggestions else ""
+                        errors.append(
+                            f"Pipeline '{pipe_name}' in share '{share_name}': "
+                            f"invalid timezone '{_tz}'. Must be a valid IANA timezone ID "
+                            f"(e.g. America/New_York, Australia/Sydney, UTC).{hint}"
+                        )
+
+                # Cron: Databricks uses Quartz (6 fields: sec min hour dom month dow)
+                if _cron:
+                    parts = _cron.split()
+                    if len(parts) == 6:
+                        _sec, _min, _hr, _dom, _mon, _dow = parts
+                        if _dom != "?" and _dow != "?":
+                            errors.append(
+                                f"Pipeline '{pipe_name}' in share '{share_name}': "
+                                f"invalid Quartz cron '{_cron}'. Either day-of-month "
+                                "or day-of-week must be '?' (Quartz does not support "
+                                "specifying both)."
+                            )
+                        _allowed_cron_chars = re.compile(r"^[\d*?,/LW#-]+$")
+                        for field, label in [
+                            (_sec, "seconds"),
+                            (_min, "minutes"),
+                            (_hr, "hours"),
+                            (_dom, "day-of-month"),
+                            (_mon, "month"),
+                            (_dow, "day-of-week"),
+                        ]:
+                            if field != "?" and not _allowed_cron_chars.match(field):
+                                errors.append(
+                                    f"Pipeline '{pipe_name}' in share '{share_name}': "
+                                    f"invalid character in cron {label} field '{field}'. "
+                                    "Allowed: digits, *, ?, comma, /, -, L, W, #."
+                                )
+                    elif len(parts) == 5:
+                        logger.warning(
+                            f"Pipeline '{pipe_name}' in share '{share_name}': "
+                            f"5-field cron '{_cron}' detected. Databricks uses 6-field "
+                            "Quartz cron (sec min hour dom month dow). A leading '0 ' "
+                            "will be prepended for seconds."
+                        )
+
+            # Notification emails
+            all_notif_emails: list[str] = []
+            all_notif_emails.extend(pipe.get("notification") or [])
+            all_notif_emails.extend(pipe.get("notification_to_add") or [])
+            notif_remove = pipe.get("notification_to_remove") or {}
+            for _type_key in ("on_failure", "on_start", "on_success"):
+                all_notif_emails.extend(notif_remove.get(_type_key) or [])
+
+            for email in all_notif_emails:
+                e = str(email).strip()
+                if not e:
+                    continue
+                if not _email_re.match(e):
+                    errors.append(
+                        f"Pipeline '{pipe_name}' in share '{share_name}': "
+                        f"invalid notification email '{e}'. Must be a valid email address."
+                    )
+
+    if errors:
+        separator = "\n  • "
+        raise ValueError(
+            f"Preflight field-value validation failed with {len(errors)} error(s):\n"
+            f"  • {separator.join(errors)}\n\n"
+            "Fix ALL issues above and re-submit. No Databricks changes were made."
+        )
+
+    logger.info("✓ Preflight field-value validation passed")
+
+
 async def validate_pipeline_source_uniqueness(
     config: Dict[str, Any],
     pipeline_repo: PipelineRepository,
@@ -499,9 +926,13 @@ async def validate_pipeline_source_uniqueness(
     # ── Check 4: every share_asset must have a corresponding pipeline ──────
     # Also handles the case where the user supplied a TARGET asset name
     # instead of a source asset (lookup by target_table as fallback).
+    # IMPORTANT: check BOTH share_assets AND share_assets_to_add — they are
+    # independent lists and both need pipeline coverage validation.
     for share_config in shares:
         share_name = str(share_config.get("name", "")).strip()
-        share_assets_raw = share_config.get("share_assets") or share_config.get("share_assets_to_add") or []
+        share_assets_raw = list(share_config.get("share_assets") or []) + list(
+            share_config.get("share_assets_to_add") or []
+        )
         if not share_assets_raw:
             continue
 
@@ -848,7 +1279,7 @@ def validate_source_asset_access(
     logger.info(f"All {len(source_assets)} source asset(s) are accessible")
 
 
-def validate_metadata(metadata: Dict[str, Any]) -> None:
+async def validate_metadata(metadata: Dict[str, Any]) -> None:
     """
     Validate metadata section before provisioning starts.
 
@@ -928,9 +1359,14 @@ def validate_metadata(metadata: Dict[str, Any]) -> None:
             raise ValueError(f"workspace_url does not match valid Databricks patterns: {workspace_url}")
 
         # Check reachability (HEAD request with timeout)
+        # Run in thread to avoid blocking the async event loop
         logger.info(f"Checking workspace URL reachability: {workspace_url}")
+
+        def _check_reachability():
+            return requests.head(workspace_url, timeout=10, allow_redirects=True)
+
         try:
-            response = requests.head(workspace_url, timeout=10, allow_redirects=True)
+            response = await asyncio.to_thread(_check_reachability)
             if response.status_code >= 500:
                 raise ValueError(f"Workspace URL returned server error (HTTP {response.status_code}): {workspace_url}")
             logger.info(f"✓ workspace_url is reachable: {workspace_url} (HTTP {response.status_code})")
@@ -939,7 +1375,6 @@ def validate_metadata(metadata: Dict[str, Any]) -> None:
         except requests.exceptions.ConnectionError:
             raise ValueError(f"Workspace URL connection failed (not reachable): {workspace_url}")
         except requests.exceptions.RequestException as e:
-            # Allow other HTTP errors (401, 403, etc.) as they indicate the server is reachable
             logger.warning(f"Workspace URL returned HTTP error but is reachable: {e}")
             logger.info(f"✓ workspace_url is reachable (server responded): {workspace_url}")
 
@@ -949,6 +1384,7 @@ def validate_metadata(metadata: Dict[str, Any]) -> None:
         raise ValueError(f"Invalid workspace_url: {e}")
 
     # 6. Validate authentication token works for this workspace
+    # Run in thread to avoid blocking the async event loop (SDK calls are synchronous)
     logger.info("Validating authentication token for workspace...")
     try:
         from datetime import datetime
@@ -957,16 +1393,14 @@ def validate_metadata(metadata: Dict[str, Any]) -> None:
         from databricks.sdk import WorkspaceClient
         from dbrx_api.dbrx_auth.token_gen import get_auth_token
 
-        # Generate token
         session_token = get_auth_token(datetime.now(timezone.utc))[0]
-
-        # Create client and test with a lightweight API call
         w_client = WorkspaceClient(host=workspace_url, token=session_token)
 
-        # Test authentication by listing recipients (limit 1 for speed)
-        # This verifies: token is valid, workspace recognizes token, service principal has permissions
+        def _test_auth():
+            return list(w_client.recipients.list(max_results=1))
+
         try:
-            list(w_client.recipients.list(max_results=1))
+            await asyncio.to_thread(_test_auth)
             logger.info(f"✓ Authentication token verified for workspace: {workspace_url}")
         except Exception as auth_error:
             auth_msg = str(auth_error)
@@ -986,18 +1420,88 @@ def validate_metadata(metadata: Dict[str, Any]) -> None:
                     f"  Original error: {auth_msg}"
                 )
             else:
-                # Re-raise other errors
                 raise ValueError(f"Authentication test failed for {workspace_url}: {auth_msg}")
 
     except ValueError:
         raise
     except Exception as test_error:
         logger.warning(f"Could not test authentication (proceeding anyway): {test_error}")
-        # Don't fail on import errors or other unexpected issues - just warn
 
     logger.info("=" * 80)
     logger.info("✓ ALL METADATA VALIDATIONS PASSED")
     logger.info("=" * 80)
+
+
+async def resolve_metadata_from_db(config: Dict[str, Any], pool) -> None:
+    """Auto-populate optional metadata fields from tenant/project DB records.
+
+    Resolves the following when not explicitly set in the YAML:
+      - configurator  → project.configurator (first), then tenant.configurator_team
+      - approver      → project.approver
+      - executive_team → tenant.executive_team
+
+    Mutates config["metadata"] in-place.
+    """
+    import json as _json
+
+    from dbrx_api.workflow.db.repository_project import ProjectRepository
+    from dbrx_api.workflow.db.repository_tenant import TenantRepository
+
+    metadata = config["metadata"]
+    tenant_name = metadata.get("business_line") or metadata.get("tenant")
+    if not tenant_name:
+        logger.debug("resolve_metadata_from_db: no tenant/business_line in metadata — skipping")
+        return
+
+    tenant_repo = TenantRepository(pool)
+    tenant = await tenant_repo.get_by_name(tenant_name)
+    if not tenant:
+        logger.debug(f"resolve_metadata_from_db: tenant '{tenant_name}' not found in DB — skipping")
+        return
+
+    tenant_id = tenant["tenant_id"]
+
+    project = None
+    project_name = metadata.get("project_name")
+    if project_name:
+        project_repo = ProjectRepository(pool)
+        project = await project_repo.get_by_tenant_and_name(tenant_id, project_name)
+
+    def _parse_jsonb(value) -> List[str]:
+        if isinstance(value, list):
+            return value
+        if isinstance(value, str):
+            try:
+                parsed = _json.loads(value)
+                return parsed if isinstance(parsed, list) else []
+            except (ValueError, TypeError):
+                return [v.strip() for v in value.split(",") if v.strip()]
+        return []
+
+    if not metadata.get("configurator"):
+        if project:
+            proj_configurators = _parse_jsonb(project.get("configurator"))
+            if proj_configurators:
+                metadata["configurator"] = ", ".join(proj_configurators)
+                logger.info(f"Auto-resolved configurator from project '{project_name}': {metadata['configurator']}")
+
+        if not metadata.get("configurator"):
+            tenant_configurators = _parse_jsonb(tenant.get("configurator_team"))
+            if tenant_configurators:
+                metadata["configurator"] = ", ".join(tenant_configurators)
+                logger.info(f"Auto-resolved configurator from tenant '{tenant_name}': {metadata['configurator']}")
+
+    if not metadata.get("approver") and project:
+        proj_approvers = _parse_jsonb(project.get("approver"))
+        if proj_approvers:
+            metadata["approver"] = ", ".join(proj_approvers)
+            logger.info(f"Auto-resolved approver from project '{project_name}': {metadata['approver']}")
+
+    if not metadata.get("executive_team"):
+        tenant_exec = _parse_jsonb(tenant.get("executive_team"))
+        if tenant_exec:
+            metadata["executive_team"] = ", ".join(tenant_exec)
+            logger.info(f"Auto-resolved executive_team from tenant '{tenant_name}': {metadata['executive_team']}")
 
 
 def _build_per_share_recipient_context(
@@ -1035,7 +1539,19 @@ def _build_refresh_failure_warnings(
         error = f.get("message", "unknown")
         failure_type = f.get("failure_type", "refresh")
 
-        if failure_type == "attachment":
+        if failure_type == "target_not_materialized":
+            msg = (
+                f"Pipeline '{p_name}': target table '{target}' was NOT created "
+                f"in Databricks after pipeline refresh. The pipeline reported "
+                f"success (IDLE) but the target table does not exist. "
+                f"This typically means the DLT pipeline completed without "
+                f"producing output (empty source table, schema mismatch, or "
+                f"internal DLT error). Check the pipeline events in Databricks "
+                f"for details. "
+                f"Resubmit an UPDATE YAML with full_refresh: true for "
+                f"source_asset '{source}' to retry."
+            )
+        elif failure_type == "attachment":
             msg = (
                 f"Pipeline '{p_name}': target asset '{target}' was NOT attached "
                 f"to share '{share_name}'. The pipeline refresh succeeded but "
@@ -1172,6 +1688,30 @@ def _build_retry_yaml_message(
     return "\n".join(lines)
 
 
+def _scrub_removed_targets(
+    share_db_entries: List[Dict[str, Any]],
+    removed_targets_by_share: Dict[str, set],
+) -> None:
+    """Remove revoked target assets from share_db_entries in-place.
+
+    Guards against stale Databricks re-reads or carry-forward logic
+    re-introducing assets that were explicitly removed in this request.
+    """
+    for sde in share_db_entries:
+        sname = sde.get("share_name", "")
+        if sname not in removed_targets_by_share:
+            continue
+        _bad = removed_targets_by_share[sname]
+        _before = sde.get("share_assets") or []
+        _after = [a for a in _before if a not in _bad]
+        if len(_after) != len(_before):
+            logger.info(
+                f"Share '{sname}': scrubbed {len(_before) - len(_after)} "
+                f"revoked target(s) from share_db_entries before DB persist"
+            )
+            sde["share_assets"] = _after
+
+
 async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
     """
     Provision a share pack using NEW strategy (create all entities from scratch).
@@ -1201,7 +1741,17 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
         "pipelines": [],
     }
 
+    # Track persisted DB entity IDs for DB rollback on failure
+    persisted_db_ids: Dict[str, list] = {
+        "recipient_ids": [],
+        "share_ids": [],
+        "pipeline_ids": [],
+        "activation_token_ids": [],
+    }
+
     current_step = ""
+    created_by = ""
+    share_name_to_id: Dict[str, Any] = {}
     recipient_rollback_list = []
     recipient_db_entries = []
     activation_token_entries: List[Dict[str, Any]] = []
@@ -1231,10 +1781,12 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
         # Validate metadata before proceeding
         current_step = "Step 0/11: Validating metadata and configuration"
         await tracker.update(current_step)
-        validate_metadata(config["metadata"])
+        await validate_metadata(config["metadata"])
+        await resolve_metadata_from_db(config, pool)
         propagate_shared_pipeline_configs(config)
         await auto_resolve_pipelines_for_assets(config, pipeline_repo)
         validate_sharepack_config(config)
+        validate_field_values(config)
         await validate_pipeline_source_uniqueness(config, pipeline_repo)
         validate_source_asset_access(config, workspace_url)
 
@@ -1242,11 +1794,12 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
         current_step = "Step 1/11: Initializing provisioning"
         await tracker.update(current_step)
 
+        created_by = config["metadata"]["requestor"]
         has_recipients = bool(config.get("recipient"))
         has_shares = bool(config.get("share"))
         logger.info(f"Provisioning scope: recipients={has_recipients}, shares={has_shares}")
 
-        # Step 2: Ensure recipients (Databricks only — no DB writes)
+        # Step 2: Ensure recipients in Databricks, then persist to DB
         # Token operations (rotation, expiry) are deferred to after pipelines.
         recipient_warnings: list[str] = []
         deferred_token_ops: list = []
@@ -1261,6 +1814,19 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                 created_resources=created_resources,
                 activation_token_entries=activation_token_entries,
             )
+
+            # Persist recipients to DB immediately after Databricks success.
+            # Only track newly created recipient IDs for DB rollback.
+            if recipient_db_entries:
+                _created_recip_names = {
+                    e["recipient_name"] for e in recipient_db_entries if e.get("action") == "created"
+                }
+                _rids = await persist_recipients_to_db(recipient_db_entries, share_pack_id, created_by, recipient_repo)
+                for entry in recipient_db_entries:
+                    _rid = entry.get("recipient_id")
+                    if _rid and entry.get("recipient_name") in _created_recip_names:
+                        persisted_db_ids["recipient_ids"].append(_rid)
+                logger.info(f"Persisted {len(_rids)} recipient(s) to DB after Step 2")
         else:
             logger.info("No recipients in config - skipping recipient provisioning")
             await tracker.update("Step 2/11: Skipping recipients (not in config)")
@@ -1410,6 +1976,9 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
 
             # Step 5.5: Delete pipelines for removed assets (DB-first, Databricks fallback)
             for item in removed_assets_per_share:
+                _resolved_targets = list(
+                    set(item.get("removed_target_assets", [])) | set(item.get("target_assets", []))
+                )
                 deleted_pipelines = await delete_pipelines_for_removed_assets(
                     workspace_url=workspace_url,
                     share_name=item["share_name"],
@@ -1417,7 +1986,7 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                     pipeline_repo=pipeline_repo,
                     ext_catalog_name=item.get("ext_catalog_name"),
                     ext_schema_name=item.get("ext_schema_name"),
-                    target_assets=item.get("target_assets"),
+                    target_assets=_resolved_targets or None,
                 )
                 if deleted_pipelines:
                     created_resources.setdefault("deleted_pipelines", []).extend(deleted_pipelines)
@@ -1425,6 +1994,15 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                         f"Deleted {len(deleted_pipelines)} pipeline(s) for removed assets "
                         f"from share '{item['share_name']}': {deleted_pipelines}"
                     )
+
+            # Build a per-share set of resolved target assets that were removed.
+            _removed_targets_by_share: dict[str, set[str]] = {}
+            for _ritem in removed_assets_per_share:
+                _rshare = _ritem["share_name"]
+                _rtgts = set(_ritem.get("removed_target_assets", []))
+                _rtgts |= set(_ritem.get("target_assets", []))
+                if _rtgts:
+                    _removed_targets_by_share.setdefault(_rshare, set()).update(_rtgts)
 
             # After pipeline deletions, sync share_db_entries with actual
             # Databricks share state so removed target assets are reflected.
@@ -1445,11 +2023,29 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                                 f"Failed to re-read share objects for "
                                 f"'{sde['share_name']}' after removal: {_re_err}"
                             )
+
+            _scrub_removed_targets(share_db_entries, _removed_targets_by_share)
+
+            # Persist shares to DB immediately after Databricks success.
+            # Only track newly created share IDs for DB rollback.
+            if share_db_entries:
+                _created_share_names = {e["share_name"] for e in share_db_entries if e.get("action") == "created"}
+                share_name_to_id = await persist_shares_to_db(
+                    share_db_entries,
+                    share_pack_id,
+                    share_repo,
+                    created_by,
+                    removed_targets_by_share=_removed_targets_by_share,
+                )
+                for _sname, _sid in share_name_to_id.items():
+                    if _sname in _created_share_names:
+                        persisted_db_ids["share_ids"].append(_sid)
+                logger.info(f"Persisted {len(share_name_to_id)} share(s) to DB after Step 5")
         else:
             logger.info("No shares in config - skipping share provisioning")
             await tracker.update("Step 5/11: Skipping shares (not in config)")
 
-        # Step 6: Create/update pipelines and schedules (Databricks only — no DB writes)
+        # Step 6: Create/update pipelines and schedules in Databricks, then persist to DB
         if has_shares:
             current_step = "Step 6/11: Creating/updating DLT pipelines and schedules"
             await tracker.update(current_step)
@@ -1461,6 +2057,27 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                 created_resources=created_resources,
                 pipeline_repo=pipeline_repo,
             )
+
+            # Persist pipelines to DB immediately after Databricks success.
+            # Only track newly created pipeline IDs for DB rollback.
+            if pipeline_db_entries:
+                _created_pipe_names = {e["pipeline_name"] for e in pipeline_db_entries if e.get("action") == "created"}
+                _pids = await persist_pipelines_to_db(
+                    pipeline_db_entries,
+                    share_pack_id,
+                    share_name_to_id,
+                    share_repo,
+                    pipeline_repo,
+                    created_by,
+                    workspace_url=workspace_url,
+                )
+                for entry in pipeline_db_entries:
+                    _pid = entry.get("pipeline_id")
+                    if _pid and entry.get("pipeline_name") in _created_pipe_names:
+                        persisted_db_ids["pipeline_ids"].append(_pid)
+                logger.info(f"Persisted {len(_pids)} pipeline(s) to DB after Step 6")
+            if share_name_to_id:
+                await propagate_share_ids_to_pipelines(share_name_to_id, pipeline_repo, created_by)
 
             # Step 7: Refresh newly created pipelines and attach TARGET assets to shares.
             # - Newly created pipelines (action="created") are refreshed (full_refresh)
@@ -1484,6 +2101,25 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                 if failed_refreshes:
                     failed_names = [f["pipeline_name"] for f in failed_refreshes]
                     logger.warning(f"Pipeline refresh failures (targets not attached): {failed_names}")
+
+                # Re-persist shares to DB with updated share_assets after attach.
+                # Only track newly created share IDs for DB rollback.
+                if share_db_entries:
+                    _scrub_removed_targets(share_db_entries, _removed_targets_by_share)
+                    share_name_to_id = await persist_shares_to_db(
+                        share_db_entries,
+                        share_pack_id,
+                        share_repo,
+                        created_by,
+                        removed_targets_by_share=_removed_targets_by_share,
+                    )
+                    _created_share_names_refresh = {
+                        e["share_name"] for e in share_db_entries if e.get("action") == "created"
+                    }
+                    persisted_db_ids["share_ids"] = [
+                        sid for sname, sid in share_name_to_id.items() if sname in _created_share_names_refresh
+                    ]
+                    logger.info("Updated share assets in DB after Step 7 (refresh + attach)")
         else:
             await tracker.update("Step 6/11: Skipping pipelines (no shares in config)")
 
@@ -1498,34 +2134,17 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                 deferred_token_ops, workspace_url, activation_token_entries, recipient_db_entries
             )
 
-        # Step 9: ALL Databricks ops succeeded → persist to DB
-        current_step = "Step 9/11: Persisting to database"
-        await tracker.update(current_step)
-
-        configurator = config["metadata"]["configurator"]
-        if recipient_db_entries:
-            await persist_recipients_to_db(recipient_db_entries, share_pack_id, configurator, recipient_repo)
+        # Persist activation tokens to DB after token ops
         if activation_token_entries:
-            await persist_activation_tokens_to_db(
-                activation_token_entries, recipient_db_entries, activation_token_repo, configurator
+            current_step = "Step 9/11: Persisting activation tokens to database"
+            await tracker.update(current_step)
+            _tids = await persist_activation_tokens_to_db(
+                activation_token_entries, recipient_db_entries, activation_token_repo, created_by
             )
-        share_name_to_id = {}
-        if share_db_entries:
-            share_name_to_id = await persist_shares_to_db(share_db_entries, share_pack_id, share_repo, configurator)
-        if pipeline_db_entries:
-            await persist_pipelines_to_db(
-                pipeline_db_entries,
-                share_pack_id,
-                share_name_to_id,
-                share_repo,
-                pipeline_repo,
-                configurator,
-                workspace_url=workspace_url,
-            )
-        # Propagate current share_ids to any pipeline records that pre-date this
-        # provisioning run and still reference a stale (old) share_id.
-        if share_name_to_id:
-            await propagate_share_ids_to_pipelines(share_name_to_id, pipeline_repo, configurator)
+            persisted_db_ids["activation_token_ids"].extend(_tids)
+            logger.info(f"Persisted {len(_tids)} activation token(s) to DB after Step 8")
+        else:
+            await tracker.update("Step 9/11: No activation tokens to persist")
 
         # Step 10: Clean up orphaned pipelines (whose assets were removed from shares)
         # NOTE: Cleanup only makes sense for UPDATE strategy where assets might be removed.
@@ -1635,8 +2254,9 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
             logger.error(f"Post-refresh failure detail: {e}", exc_info=True)
             logger.warning(f"Resources created before failure: {created_resources}")
 
+            # Post-refresh: DB records were already persisted incrementally.
+            # Best-effort: persist any remaining activation tokens not yet saved.
             try:
-                # Best-effort: apply deferred token ops if not yet done
                 if deferred_token_ops:
                     try:
                         apply_deferred_token_operations(
@@ -1645,33 +2265,14 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                     except Exception as tok_err:
                         logger.warning(f"Deferred token ops failed during post-refresh recovery: {tok_err}")
 
-                configurator = config["metadata"]["configurator"]
-                if recipient_db_entries:
-                    await persist_recipients_to_db(recipient_db_entries, share_pack_id, configurator, recipient_repo)
-                if activation_token_entries:
-                    await persist_activation_tokens_to_db(
-                        activation_token_entries, recipient_db_entries, activation_token_repo, configurator
+                if activation_token_entries and not persisted_db_ids["activation_token_ids"]:
+                    _tids = await persist_activation_tokens_to_db(
+                        activation_token_entries, recipient_db_entries, activation_token_repo, created_by
                     )
-                share_name_to_id: Dict[str, Any] = {}
-                if share_db_entries:
-                    share_name_to_id = await persist_shares_to_db(
-                        share_db_entries, share_pack_id, share_repo, configurator
-                    )
-                if pipeline_db_entries:
-                    await persist_pipelines_to_db(
-                        pipeline_db_entries,
-                        share_pack_id,
-                        share_name_to_id,
-                        share_repo,
-                        pipeline_repo,
-                        configurator,
-                        workspace_url=workspace_url,
-                    )
-                if share_name_to_id:
-                    await propagate_share_ids_to_pipelines(share_name_to_id, pipeline_repo, configurator)
-                logger.info("DB persistence after post-refresh failure completed successfully.")
+                    persisted_db_ids["activation_token_ids"].extend(_tids)
+                logger.info("Post-refresh recovery: incremental DB state is consistent.")
             except Exception as db_err:
-                logger.error(f"DB persistence after post-refresh failure also failed: {db_err}", exc_info=True)
+                logger.error(f"Post-refresh recovery persist failed: {db_err}", exc_info=True)
 
             retry_msg = _build_retry_yaml_message(failed_refreshes, config)
             error_detail = (
@@ -1697,7 +2298,7 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                 pass
             raise
 
-        # ── PRE-REFRESH FAILURE: Full rollback (existing behavior) ─────────
+        # ── PRE-REFRESH FAILURE: Full rollback (Databricks + DB) ─────────
         await tracker.fail(str(e), current_step or "Provisioning failed")
         try:
             from dbrx_api.workflow.email.sharepack_notifier import notify_sharepack_result
@@ -1715,10 +2316,37 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
         logger.error(f"Provisioning failed for {share_pack_id}: {e}", exc_info=True)
         logger.warning(f"Resources created before failure: {created_resources}")
 
-        # Rollback Databricks only — no DB cleanup needed (DB was never written).
-        # NOTE: Rollback involves synchronous Databricks API calls (pipeline/share/recipient
-        # operations). Each call may take several seconds. With many resources, rollback
-        # can take a minute or more — this is normal. Watch logs for rollback progress.
+        # Rollback DB records that were already persisted (soft-delete in reverse order)
+        _has_db_rollback = any(persisted_db_ids[k] for k in persisted_db_ids)
+        if _has_db_rollback:
+            logger.info("Rolling back persisted DB records (soft-delete)...")
+            for pid in persisted_db_ids["pipeline_ids"]:
+                try:
+                    await pipeline_repo.soft_delete(pid, "orchestrator", "Rollback: provisioning failed")
+                    logger.info(f"DB rollback: soft-deleted pipeline {pid}")
+                except Exception as db_rb_err:
+                    logger.warning(f"DB rollback failed for pipeline {pid}: {db_rb_err}")
+            for sid in persisted_db_ids["share_ids"]:
+                try:
+                    await share_repo.soft_delete(sid, "orchestrator", "Rollback: provisioning failed")
+                    logger.info(f"DB rollback: soft-deleted share {sid}")
+                except Exception as db_rb_err:
+                    logger.warning(f"DB rollback failed for share {sid}: {db_rb_err}")
+            for rid in persisted_db_ids["recipient_ids"]:
+                try:
+                    await recipient_repo.soft_delete(rid, "orchestrator", "Rollback: provisioning failed")
+                    logger.info(f"DB rollback: soft-deleted recipient {rid}")
+                except Exception as db_rb_err:
+                    logger.warning(f"DB rollback failed for recipient {rid}: {db_rb_err}")
+            for tid in persisted_db_ids["activation_token_ids"]:
+                try:
+                    await activation_token_repo.soft_delete(tid, "orchestrator", "Rollback: provisioning failed")
+                    logger.info(f"DB rollback: soft-deleted activation token {tid}")
+                except Exception as db_rb_err:
+                    logger.warning(f"DB rollback failed for activation token {tid}: {db_rb_err}")
+            logger.info("DB rollback complete.")
+
+        # Rollback Databricks resources
         has_rollback = bool(pipeline_rollback_list or share_rollback_list or recipient_rollback_list)
         if has_rollback:
             logger.info(

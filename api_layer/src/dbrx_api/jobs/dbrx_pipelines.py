@@ -700,6 +700,22 @@ def validate_sequence_by_column(
         }
 
 
+def _build_pipeline_alerts(notification_types: list[str] | None = None) -> list[str]:
+    """Map user notification_type values to DLT pipeline alert strings.
+
+    DLT pipelines do not support ``on-update-start``; the ``start`` type
+    only applies to schedule-level (job) notifications and is ignored here.
+    """
+    if not notification_types:
+        notification_types = ["start", "failure", "success"]
+    alerts: list[str] = []
+    if "failure" in notification_types:
+        alerts.extend(["on-update-failure", "on-update-fatal-failure", "on-flow-failure"])
+    if "success" in notification_types:
+        alerts.append("on-update-success")
+    return alerts or ["on-update-failure", "on-update-fatal-failure", "on-flow-failure"]
+
+
 def create_dlt_pipeline_serverless(
     dltshr_workspace_url: str,
     pipeline_name: str,
@@ -710,6 +726,7 @@ def create_dlt_pipeline_serverless(
     tags: dict,
     serverless: bool = False,
     continuous: bool = False,
+    notification_types: list[str] | None = None,
 ) -> CreatePipelineResponse | str:
     """
     Create a DLT pipeline with comprehensive validations.
@@ -860,12 +877,7 @@ def create_dlt_pipeline_serverless(
             [
                 Notifications(
                     email_recipients=notifications_list,
-                    alerts=[
-                        "on-update-failure",
-                        "on-update-fatal-failure",
-                        "on-update-success",
-                        "on-flow-failure",
-                    ],
+                    alerts=_build_pipeline_alerts(notification_types),
                 )
             ]
             if notifications_list
@@ -904,6 +916,7 @@ def create_dlt_pipeline_cluster(
     notifications_list: list,
     tags: dict,
     cluster_config: dict | None = None,
+    notification_types: list[str] | None = None,
 ) -> CreatePipelineResponse | str:
     """
     Create a DLT pipeline with a dedicated cluster and comprehensive validations.
@@ -1087,12 +1100,7 @@ def create_dlt_pipeline_cluster(
             [
                 Notifications(
                     email_recipients=notifications_list,
-                    alerts=[
-                        "on-update-failure",
-                        "on-update-fatal-failure",
-                        "on-update-success",
-                        "on-flow-failure",
-                    ],
+                    alerts=_build_pipeline_alerts(notification_types),
                 )
             ]
             if notifications_list
@@ -1880,6 +1888,126 @@ def trigger_and_wait_pipeline_refresh(
     except Exception as e:
         logger.error(f"trigger_and_wait_pipeline_refresh failed for '{pipeline_name}': {e}")
         return _result(False, f"Error: {str(e)}", "ERROR")
+
+
+def trigger_pipeline_refresh_no_wait(
+    dltshr_workspace_url: str,
+    pipeline_id: str,
+    pipeline_name: str,
+) -> Dict[str, Any]:
+    """Trigger a full refresh and return immediately (fire-and-forget).
+
+    If the pipeline is already running/starting/stopping, stops it first
+    (with up to 10 minutes wait) before triggering.
+
+    Returns:
+        Dict with ``triggered`` (bool), ``pipeline_name``, ``pipeline_id``,
+        ``update_id`` (str or empty), and ``message``.
+    """
+    if not DATABRICKS_SDK_AVAILABLE:
+        return {
+            "triggered": False,
+            "pipeline_name": pipeline_name,
+            "pipeline_id": pipeline_id,
+            "update_id": "",
+            "message": "Databricks SDK is not available",
+        }
+    try:
+        session_token = get_auth_token(datetime.now(timezone.utc))[0]
+        w_client = WorkspaceClient(host=dltshr_workspace_url, token=session_token)
+
+        state = w_client.pipelines.get(pipeline_id=pipeline_id).state
+        if state in [PipelineState.RUNNING, PipelineState.STARTING, PipelineState.STOPPING]:
+            logger.info(f"Pipeline '{pipeline_name}' is {state}, stopping before refresh...")
+            w_client.pipelines.stop(pipeline_id=pipeline_id)
+            stop_elapsed = 0
+            while stop_elapsed < 600:
+                time.sleep(30)
+                stop_elapsed += 30
+                state = w_client.pipelines.get(pipeline_id=pipeline_id).state
+                if state in [PipelineState.IDLE, PipelineState.FAILED]:
+                    break
+            if state not in [PipelineState.IDLE, PipelineState.FAILED]:
+                return {
+                    "triggered": False,
+                    "pipeline_name": pipeline_name,
+                    "pipeline_id": pipeline_id,
+                    "update_id": "",
+                    "message": f"Pipeline did not stop within 600s. State: {state}",
+                }
+
+        logger.info(f"Triggering full refresh for pipeline '{pipeline_name}' (id={pipeline_id})")
+        start_resp = w_client.pipelines.start_update(pipeline_id=pipeline_id, full_refresh=True)
+        update_id = getattr(start_resp, "update_id", "") or ""
+        if update_id:
+            logger.info(f"Pipeline '{pipeline_name}': refresh update_id={update_id}")
+        return {
+            "triggered": True,
+            "pipeline_name": pipeline_name,
+            "pipeline_id": pipeline_id,
+            "update_id": update_id,
+            "message": "Refresh triggered",
+        }
+    except Exception as e:
+        logger.error(f"trigger_pipeline_refresh_no_wait failed for '{pipeline_name}': {e}")
+        return {
+            "triggered": False,
+            "pipeline_name": pipeline_name,
+            "pipeline_id": pipeline_id,
+            "update_id": "",
+            "message": f"Error: {e}",
+        }
+
+
+def poll_pipeline_state(
+    dltshr_workspace_url: str,
+    pipeline_id: str,
+    session_token: Optional[str] = None,
+    update_id: Optional[str] = None,
+) -> str:
+    """Return the current state of a pipeline (or specific update) as a string.
+
+    When ``update_id`` is provided, checks the specific update's state rather
+    than the pipeline's overall state.  This avoids false-positive IDLE
+    detections when the pipeline was already IDLE from a prior run.
+
+    A lightweight, single-call function for use in batch polling loops.
+    """
+    if not DATABRICKS_SDK_AVAILABLE:
+        return "SDK_UNAVAILABLE"
+    try:
+        token = session_token or get_auth_token(datetime.now(timezone.utc))[0]
+        w_client = WorkspaceClient(host=dltshr_workspace_url, token=token)
+
+        if update_id:
+            try:
+                update_info = w_client.pipelines.get_update(
+                    pipeline_id=pipeline_id,
+                    update_id=update_id,
+                )
+                update_state = getattr(update_info, "update", None)
+                if update_state is not None:
+                    state_val = getattr(update_state, "state", None)
+                    if state_val is not None:
+                        state_str = str(state_val).upper()
+                        if "COMPLETED" in state_str:
+                            return "IDLE"
+                        if "FAILED" in state_str or "CANCELED" in state_str:
+                            return "FAILED"
+                        if "WAITING" in state_str or "QUEUED" in state_str:
+                            return "STARTING"
+                        return state_str
+            except Exception as upd_err:
+                logger.debug(
+                    f"poll_pipeline_state: update-level poll failed for "
+                    f"{pipeline_id}/{update_id}: {upd_err}. Falling back to pipeline state."
+                )
+
+        state = w_client.pipelines.get(pipeline_id=pipeline_id).state
+        return str(state) if state else "UNKNOWN"
+    except Exception as e:
+        logger.debug(f"poll_pipeline_state failed for {pipeline_id}: {e}")
+        return "POLL_ERROR"
 
 
 def _handle_pipeline_error(error: Exception, operation: str, pipeline_name: str) -> str:

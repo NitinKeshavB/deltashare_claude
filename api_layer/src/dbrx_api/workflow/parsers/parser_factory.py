@@ -124,7 +124,7 @@ def normalize_config_for_delete(data: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-def parse_sharepack_file(
+async def parse_sharepack_file(
     file_content: Union[str, bytes, BinaryIO],
     filename: str,
 ) -> SharePackConfig:
@@ -163,11 +163,11 @@ def parse_sharepack_file(
         raise ValueError(f"Unsupported file format: .{ext} (supported: .yaml, .yml, .xlsx, .xls)")
 
     # Run same strict validation as provisioning (metadata + sharepack config)
-    _validate_parsed_config(config)
+    await _validate_parsed_config(config)
     return config
 
 
-def _validate_parsed_config(config: SharePackConfig) -> None:
+async def _validate_parsed_config(config: SharePackConfig) -> None:
     """
     Run provisioning-time validation on parsed config so YAML and Excel fail consistently.
 
@@ -182,7 +182,7 @@ def _validate_parsed_config(config: SharePackConfig) -> None:
     from dbrx_api.workflow.orchestrator.provisioning import validate_metadata
     from dbrx_api.workflow.orchestrator.provisioning import validate_sharepack_config
 
-    validate_metadata(config_dict["metadata"])
+    await validate_metadata(config_dict["metadata"])
 
     # DELETE strategy uses name-only config with placeholder values — skip NEW/UPDATE validation
     # (the pipeline-vs-assets consistency checks do not apply to teardown configs)

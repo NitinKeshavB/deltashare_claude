@@ -25,9 +25,10 @@ class NotificationRepository:
         body: str,
         related_entity_type: Optional[str] = None,
         related_entity_id: Optional[UUID] = None,
+        notification_id: Optional[UUID] = None,
     ) -> UUID:
         """Create a new notification (PENDING status)."""
-        notification_id = uuid4()
+        notification_id = notification_id or uuid4()
 
         async with self.pool.acquire() as conn:
             await conn.execute(

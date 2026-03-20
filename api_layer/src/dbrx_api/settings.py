@@ -132,6 +132,9 @@ class Settings(BaseSettings):
     sendgrid_api_key: Optional[str] = None
     """SendGrid API key for email notifications."""
 
+    enable_notifications: bool = False
+    """Enable email notifications via SendGrid (disabled by default). When false, all outbound emails are suppressed."""
+
     # Azure Cost Management
     azure_subscription_id: Optional[str] = None
     """Azure subscription ID for cost collection."""
