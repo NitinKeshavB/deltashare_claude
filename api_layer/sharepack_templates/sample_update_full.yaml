@@ -1,0 +1,124 @@
+# ============================================================================
+# Share Pack — UPDATE Strategy: Full (Recipients + Shares + Pipelines)
+# ============================================================================
+#
+# Modifies recipients, shares, and pipelines in one operation.
+# Only specified sections are changed; omitted sections are untouched.
+#
+# See individual combination templates for detailed field documentation:
+#   - sample_update_recipients_only.yaml (all token rotation combos, IP approaches)
+#   - sample_update_shares_only.yaml (asset/recipient approaches, target removal)
+#   - sample_update_shares_with_pipelines.yaml (schedule transitions, notifications, full refresh)
+#
+# ============================================================================
+
+metadata:
+  requestor: jane.smith@jll.com
+  tenant: "Global Data Platform"
+  project_name: "JLL Enterprise Data Share"
+  strategy: "UPDATE"
+  delta_share_region: "AM"
+  workspace_url: "https://adb-1234567890123456.12.azuredatabricks.net"
+  approver_status: approved
+  servicenow: "INC0054321"
+
+recipient:
+  # ── Rotate D2O token with 30-day grace + update IPs ─────────────────────
+  - name: partner_acme_d2o
+    type: D2O
+    description: "External partner — Q2 rotation"
+    recipient_ips_to_add:
+      - 24.239.148.111
+    recipient_ips_to_remove:
+      - 203.0.113.0/24
+    token_expiry: 30
+    token_expiry_unit: days
+    token_rotation: true
+
+  # ── Immediate rotation ──────────────────────────────────────────────────
+  - name: client_beta_d2o
+    type: D2O
+    token_rotation: true
+
+  # ── Add new D2D recipient ───────────────────────────────────────────────
+  - name: new_internal_workspace_d2d
+    type: D2D
+    description: "New internal workspace — Q2 onboarding"
+    recipient_databricks_org: "azure:eastus2:f1e2d3c4-b5a6-7890-cdef-1234567890ab"
+
+share:
+  # ── Update assets, recipients, and pipelines ────────────────────────────
+  - name: sales_analytics_share
+    description: "Sales analytics — Q2 update"
+    share_assets_to_add:
+      - main_catalog.sales.revenue_summary
+    share_assets_to_remove:
+      - main_catalog.sales.customer_orders
+    recipients_to_add:
+      - new_internal_workspace_d2d
+    recipients_to_remove:
+      - old_partner_d2o
+    delta_share:
+      ext_catalog_name: analytics_prod
+      ext_schema_name: shared_sales
+      tags:
+        - production
+        - q2_update
+    pipelines:
+      # ── Update schedule + notifications ───────────────────────────────
+      - name_prefix: sales_txn_sync
+        source_asset: main_catalog.sales.daily_transactions
+        target_asset: daily_transactions
+        scd_type: "2"
+        key_columns: "txn_id,txn_date"
+        schedule:
+          cron: "0 0 1 * * ?"
+          timezone: "America/New_York"
+        notification_to_add:
+          - data-quality@jll.com
+        notification_type:
+          - failure
+          - success
+        notification_to_remove:
+          on_failure:
+            - old-ops-lead@jll.com
+        serverless: true
+
+      # ── New pipeline for newly added asset ────────────────────────────
+      - name_prefix: revenue_sync
+        source_asset: main_catalog.sales.revenue_summary
+        target_asset: revenue_summary
+        scd_type: "1"
+        schedule:
+          cron: "0 0 4 * * ?"
+          timezone: "UTC"
+        notification:
+          - finance-team@jll.com
+        serverless: true
+
+  # ── Update share with continuous pipeline + full refresh ────────────────
+  - name: realtime_metrics_share
+    pipelines:
+      - name_prefix: metrics_live_sync
+        source_asset: main_catalog.metrics.live_dashboard
+        target_asset: live_dashboard
+        scd_type: "1"
+        schedule: "continuous"
+        serverless: true
+
+      - name_prefix: metrics_daily_sync
+        source_asset: main_catalog.metrics.daily_summary
+        target_asset: daily_summary
+        scd_type: "2"
+        key_columns: "metric_id,date,region"
+        full_refresh: true
+        schedule:
+          cron: "0 0 3 * * ?"
+          timezone: "UTC"
+        serverless: true
+
+  # ── Description-only update + target asset removal ──────────────────────
+  - name: multi_target_share
+    description: "Multi-target — cleaned up stale targets"
+    target_assets_to_remove:
+      - finance_catalog.finance_schema.revenue_data

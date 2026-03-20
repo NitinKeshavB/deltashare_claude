@@ -1977,8 +1977,7 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
             # Step 5.5: Delete pipelines for removed assets (DB-first, Databricks fallback)
             for item in removed_assets_per_share:
                 _resolved_targets = list(
-                    set(item.get("removed_target_assets", []))
-                    | set(item.get("target_assets", []))
+                    set(item.get("removed_target_assets", [])) | set(item.get("target_assets", []))
                 )
                 deleted_pipelines = await delete_pipelines_for_removed_assets(
                     workspace_url=workspace_url,
@@ -2032,7 +2031,10 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
             if share_db_entries:
                 _created_share_names = {e["share_name"] for e in share_db_entries if e.get("action") == "created"}
                 share_name_to_id = await persist_shares_to_db(
-                    share_db_entries, share_pack_id, share_repo, created_by,
+                    share_db_entries,
+                    share_pack_id,
+                    share_repo,
+                    created_by,
                     removed_targets_by_share=_removed_targets_by_share,
                 )
                 for _sname, _sid in share_name_to_id.items():
@@ -2105,7 +2107,10 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                 if share_db_entries:
                     _scrub_removed_targets(share_db_entries, _removed_targets_by_share)
                     share_name_to_id = await persist_shares_to_db(
-                        share_db_entries, share_pack_id, share_repo, created_by,
+                        share_db_entries,
+                        share_pack_id,
+                        share_repo,
+                        created_by,
                         removed_targets_by_share=_removed_targets_by_share,
                     )
                     _created_share_names_refresh = {

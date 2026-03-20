@@ -373,9 +373,15 @@ async def persist_shares_to_db(
     share_pack_id: UUID,
     share_repo: Any,
     created_by: str = "orchestrator",
+    removed_targets_by_share: Optional[Dict[str, set]] = None,
 ) -> Dict[str, UUID]:
     """
     Persist share db_entries to the database after all Databricks ops succeed.
+
+    Args:
+        removed_targets_by_share: Per-share set of 3-tier target names that
+            were revoked in this request.  Used to prevent carry-forward
+            logic from restoring removed assets from old DB records.
 
     Returns:
         Mapping of share_name -> share_id for pipeline DB writes.
@@ -497,6 +503,20 @@ async def persist_shares_to_db(
                                 pass
                         elif isinstance(_raw_assets, list) and _raw_assets:
                             entry["share_assets"] = _raw_assets
+
+                # After carry-forward, scrub any assets that were explicitly
+                # removed in this request to prevent the old DB record from
+                # resurrecting revoked targets.
+                _revoked = (removed_targets_by_share or {}).get(share_name, set())
+                if _revoked and entry.get("share_assets"):
+                    _before_len = len(entry["share_assets"])
+                    entry["share_assets"] = [a for a in entry["share_assets"] if a not in _revoked]
+                    _scrubbed = _before_len - len(entry["share_assets"])
+                    if _scrubbed:
+                        logger.info(
+                            f"Share '{share_name}': carry-forward scrubbed {_scrubbed} "
+                            f"revoked target(s) from share_assets"
+                        )
 
                 # recipients_attached: preserve if not provided
                 if not entry.get("recipients_attached"):
@@ -636,22 +656,20 @@ async def persist_pipelines_to_db(
         share_name = entry["share_name"]
 
         # If pipeline_id not in entry, look it up by name.
-        # For "created" actions (e.g. reuse: true), we must NOT pick up an
-        # existing pipeline_id from a DIFFERENT share — that would overwrite
-        # the other share's record instead of creating a new independent entry.
+        # CRITICAL: Always prefer the record belonging to the SAME share so
+        # cross-share (reused) pipelines update the correct DB row.
         if not pipeline_id:
             try:
                 existing = await pipeline_repo.list_by_pipeline_name(pipeline_name)
                 if existing:
-                    if action == "created":
-                        _target_share_id = share_name_to_id.get(share_name)
-                        same_share = (
-                            [r for r in existing if r.get("share_id") == _target_share_id] if _target_share_id else []
-                        )
-                        if same_share:
-                            pipeline_id = same_share[0]["pipeline_id"]
-                        # else: different share only → leave pipeline_id as None
-                        # so create_from_config generates a fresh independent entry
+                    _target_share_id = share_name_to_id.get(share_name)
+                    same_share = (
+                        [r for r in existing if r.get("share_id") == _target_share_id] if _target_share_id else []
+                    )
+                    if same_share:
+                        pipeline_id = same_share[0]["pipeline_id"]
+                    elif action == "created":
+                        pass  # leave pipeline_id as None → fresh independent entry
                     else:
                         pipeline_id = existing[0]["pipeline_id"]
             except Exception:
@@ -871,12 +889,18 @@ async def persist_pipelines_to_db(
                 )
 
             # Check if versioning actually occurred
-            # If we still don't have pipeline_id, look it up again after upsert
+            # If we still don't have pipeline_id, look it up again after upsert.
+            # Prefer the record belonging to this share to avoid cross-share
+            # pipeline_id collisions.
             if not pipeline_id:
                 try:
                     existing = await pipeline_repo.list_by_pipeline_name(pipeline_name)
                     if existing:
-                        pipeline_id = existing[0]["pipeline_id"]
+                        same_share_post = [r for r in existing if r.get("share_id") == share_id]
+                        if same_share_post:
+                            pipeline_id = same_share_post[0]["pipeline_id"]
+                        else:
+                            pipeline_id = existing[0]["pipeline_id"]
                 except Exception:
                     pass
 
@@ -1040,6 +1064,7 @@ async def _sync_cross_share_pipeline_entries(
             databricks_pipeline_id=databricks_pipeline_id,
             entry=entry,
             workspace_url=workspace_url,
+            created_by=created_by,
         )
 
 
@@ -1048,6 +1073,7 @@ async def _verify_pipeline_against_databricks(
     databricks_pipeline_id: str,
     entry: Dict[str, Any],
     workspace_url: str,
+    created_by: str = "orchestrator",
 ) -> None:
     """Best-effort: re-read pipeline from Databricks and correct DB if drifted.
 
@@ -1072,9 +1098,16 @@ async def _verify_pipeline_against_databricks(
         dbrx_serverless = bool(full.spec.serverless) if full.spec.serverless is not None else False
         db_serverless = bool(entry.get("serverless", False))
 
-        # Compare target table from pipeline config
+        # Compare target table from pipeline config.
+        # Databricks stores the 1-tier table name in pipelines.target_table
+        # (e.g. "my_table"), while the DB stores the fully qualified 3-tier
+        # name (e.g. "catalog.schema.my_table").  Only flag a mismatch when
+        # the 1-tier portion differs — never overwrite a 3-tier DB value
+        # with a 1-tier Databricks value.
         config = dict(full.spec.configuration) if full.spec.configuration else {}
-        dbrx_target = config.get("pipelines.target_table", "")
+        dbrx_target_1tier = config.get("pipelines.target_table", "")
+        db_target = entry.get("target_table", "")
+        db_target_1tier = db_target.rsplit(".", 1)[-1] if db_target else ""
 
         mismatches: list[str] = []
         updates: Dict[str, Any] = {}
@@ -1083,9 +1116,22 @@ async def _verify_pipeline_against_databricks(
             mismatches.append(f"serverless: DB={db_serverless}, Databricks={dbrx_serverless}")
             updates["serverless"] = dbrx_serverless
 
-        if dbrx_target and entry.get("target_table") and dbrx_target != entry.get("target_table"):
-            mismatches.append(f"target_table: DB={entry.get('target_table')}, Databricks={dbrx_target}")
-            updates["target_table"] = dbrx_target
+        dbrx_catalog = full.spec.catalog or ""
+        dbrx_schema = full.spec.target or ""
+
+        if dbrx_target_1tier and db_target_1tier and dbrx_target_1tier != db_target_1tier:
+            if dbrx_catalog and dbrx_schema:
+                corrected_3tier = f"{dbrx_catalog}.{dbrx_schema}.{dbrx_target_1tier}"
+            else:
+                corrected_3tier = dbrx_target_1tier
+            mismatches.append(f"target_table: DB={db_target}, Databricks={corrected_3tier}")
+            updates["target_table"] = corrected_3tier
+        elif db_target and "." not in db_target and dbrx_catalog and dbrx_schema:
+            corrected_3tier = f"{dbrx_catalog}.{dbrx_schema}.{db_target}"
+            mismatches.append(
+                f"target_table: DB has 1-tier '{db_target}', " f"upgrading to 3-tier '{corrected_3tier}'"
+            )
+            updates["target_table"] = corrected_3tier
 
         if not mismatches:
             logger.debug(
@@ -1117,7 +1163,7 @@ async def _verify_pipeline_against_databricks(
                     "cron_expression": rec.get("cron_expression", ""),
                     "timezone": rec.get("timezone", "UTC"),
                     "serverless": updates.get("serverless", rec.get("serverless", False)),
-                    "created_by": "databricks-verify",
+                    "created_by": created_by,
                     "pipeline_id": rec.get("pipeline_id"),
                 }
                 await pipeline_repo.upsert_from_config(**update_kwargs)

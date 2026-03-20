@@ -322,165 +322,379 @@ async def ensure_shares(
         share_assets_to_remove_explicit = share_config.get("share_assets_to_remove", [])
         target_assets_to_remove_explicit = share_config.get("target_assets_to_remove", [])
 
-        # Determine which approach is being used for share assets
+        # ── Resolve share_assets_to_remove to 3-tier target names ────────
+        #
+        # COMPLIANCE: Shares are a compliance boundary.  Removing the wrong
+        # asset is a governance breach.  Every entry MUST be resolved to an
+        # exact 3-tier target name before touching Databricks or the DB.
+        # Ambiguity always raises — never silently remove the wrong asset.
+        #
+        # share_assets_to_remove entries are treated as SOURCE assets first.
+        # The resolution waterfall uses pipeline identity (from YAML and DB)
+        # as the primary disambiguation tool:
+        #
+        #   Tier 1 — YAML pipeline match by source_asset
+        #       If a pipeline in the YAML has source_asset == entry AND
+        #       the pipeline has a target_asset, resolve immediately.
+        #       If >1 YAML pipeline shares the source, require the user
+        #       to supply a pipeline name_prefix alongside the entry.
+        #
+        #   Tier 2 — DB pipeline match by source_table
+        #       Query DB for pipelines whose source_table == entry.
+        #       If 1 unique target → resolved.
+        #       If >1 unique targets → ask user for pipeline name_prefix
+        #       with source_asset and target_asset in the YAML so we can
+        #       identify the exact pipeline to remove.
+        #
+        #   Tier 3 — Check if entry is itself a target name
+        #       (a) Exact match in current Databricks share objects → it IS
+        #           a target already attached to the share.  But could it
+        #           also be a source?  If we already matched it as a source
+        #           in Tier 1/2, use that result.  Otherwise check DB:
+        #           if exactly 1 pipeline targets this entry, accept it as
+        #           a target to remove.  If >1 pipelines target it, ask
+        #           the user to be more precise.
+        #       (b) DB lookup by target_table column.  If 1 pipeline →
+        #           accept.  If >1 → ask for pipeline details.
+        #           Also advise user to move the entry to
+        #           target_assets_to_remove for clarity.
+        #
+        #   Tier 4 — Short-name match against current share objects
+        #       Extract the table-name portion after the last dot and
+        #       match against share objects.  Single match → resolved.
+        #       Multiple matches → raise with disambiguation.
+        #
+        #   Tier 5 — Unresolved → hard error
+        #       Refuse to guess.  List current share objects and ask the
+        #       user to provide the exact 3-tier target name or include
+        #       pipeline details in the YAML.
+
+        _delta_meta_common = share_config.get("delta_share") or {}
+        _ext_cat_common = _delta_meta_common.get("ext_catalog_name") or ""
+        _ext_sch_common = _delta_meta_common.get("ext_schema_name") or ""
+
+        # ── Build YAML pipeline indexes ─────────────────────────────────
+        # Three indexes: source→[(pipeline_name, full_target)],
+        #                pipeline_name→(source, full_target),
+        #                full_target→[pipeline_name]
+        _pipelines_yaml = share_config.get("pipelines") or []
+        _yaml_src_to_pipes: dict[str, list[tuple[str, str]]] = {}
+        _yaml_name_to_info: dict[str, tuple[str, str]] = {}
+        _yaml_tgt_to_pipes: dict[str, list[str]] = {}
+        for _pc in _pipelines_yaml:
+            _pname = (_pc.get("name_prefix") or _pc.get("name") or "").strip()
+            _sa = (_pc.get("source_asset") or "").strip()
+            _ta = (_pc.get("target_asset") or "").strip()
+            _pc_cat = (_pc.get("ext_catalog_name") or _ext_cat_common).strip()
+            _pc_sch = (_pc.get("ext_schema_name") or _ext_sch_common).strip()
+            if _sa and _ta and _pc_cat and _pc_sch:
+                _full_tgt = f"{_pc_cat}.{_pc_sch}.{_ta}"
+                _label = _pname or f"<unnamed:{_sa}>"
+                _yaml_src_to_pipes.setdefault(_sa, []).append((_label, _full_tgt))
+                if _pname:
+                    _yaml_name_to_info[_pname] = (_sa, _full_tgt)
+                _yaml_tgt_to_pipes.setdefault(_full_tgt, []).append(_label)
+
+        # ── Build DB pipeline indexes ───────────────────────────────────
+        _db_src_to_pipes: dict[str, list[tuple[str, str]]] = {}
+        _db_tgt_to_pipes: dict[str, list[str]] = {}
+        _db_name_to_info: dict[str, tuple[str, str]] = {}
+        _db_pipelines_all: list[dict] = []
+        if pipeline_repo is not None:
+            try:
+                _db_pipelines_all = await pipeline_repo.list_by_share_name(share_name)
+                for _row in _db_pipelines_all:
+                    _db_pname = (_row.get("pipeline_name") or "").strip()
+                    _db_src = (_row.get("source_table") or "").strip()
+                    _db_tgt = (_row.get("target_table") or "").strip()
+                    if _db_pname and _db_src and _db_tgt:
+                        _db_src_to_pipes.setdefault(_db_src, []).append((_db_pname, _db_tgt))
+                        _db_tgt_to_pipes.setdefault(_db_tgt, []).append(_db_pname)
+                        _db_name_to_info[_db_pname] = (_db_src, _db_tgt)
+            except Exception as _db_err:
+                logger.warning(f"DB lookup for pipeline mapping failed: {_db_err}")
+
+        # ── Fetch current Databricks share objects for cross-validation ─
+        _current_share_objects: set[str] = set()
+        if share_assets_to_remove_explicit or target_assets_to_remove_explicit:
+            try:
+                _existing_for_remove = get_shares(share_name=share_name, dltshr_workspace_url=workspace_url)
+                if _existing_for_remove:
+                    _cur_objs = get_share_objects(share_name=share_name, dltshr_workspace_url=workspace_url)
+                    _current_share_objects = set(
+                        _cur_objs.get("tables", []) + _cur_objs.get("views", []) + _cur_objs.get("schemas", [])
+                    )
+            except Exception as _obj_err:
+                logger.warning(f"Failed to fetch share objects for removal validation: {_obj_err}")
+
+        # ── Resolve each share_assets_to_remove entry ───────────────────
         assets_to_remove_expanded: set[str] = set()
-        if share_assets_declarative:
-            # Declarative approach: APPEND-ONLY — union with current assets.
-            # Never removes existing assets; use share_assets_to_remove for that.
-            current_assets_list_decl: list[str] = []
-            existing_check_decl = get_shares(share_name=share_name, dltshr_workspace_url=workspace_url)
-            if existing_check_decl:
-                current_objects_decl = get_share_objects(share_name=share_name, dltshr_workspace_url=workspace_url)
-                current_assets_list_decl = (
-                    current_objects_decl.get("tables", [])
-                    + current_objects_decl.get("views", [])
-                    + current_objects_decl.get("schemas", [])
+        _source_names_for_pipeline_delete: list[str] = []
+
+        def _ambiguity_error_source_multi_target(
+            asset: str,
+            pipe_target_pairs: list[tuple[str, str]],
+            source_label: str,
+        ) -> ValueError:
+            """Raise when a source maps to multiple targets via different pipelines."""
+            details = "\n".join(f"    - pipeline: {p}  →  target: {t}" for p, t in pipe_target_pairs)
+            unique_targets = sorted({t for _, t in pipe_target_pairs})
+            return ValueError(
+                f"COMPLIANCE BLOCK: Cannot remove source asset '{asset}' from "
+                f"share '{share_name}'.\n\n"
+                f"{len(pipe_target_pairs)} pipeline(s) ({source_label}) use this "
+                f"source with different targets:\n{details}\n\n"
+                f"To resolve, add the pipeline details in your YAML so we can "
+                f"identify the exact target to remove:\n\n"
+                f"  share_assets_to_remove:\n"
+                f"    - {asset}\n"
+                f"  pipelines:\n"
+                + "".join(
+                    f"    - name_prefix: {p}\n"
+                    f"      source_asset: {asset}\n"
+                    f"      target_asset: <confirm_target>\n"
+                    for p, _ in pipe_target_pairs
                 )
-            desired_share_assets = list(set(current_assets_list_decl) | set(share_assets_declarative))
-            manage_assets = True  # explicitly configured — reconcile assets
-            logger.debug(
-                f"Share {share_name}: Using declarative share_assets (append-only). "
-                f"Current={current_assets_list_decl}, Declared={share_assets_declarative}, "
-                f"Desired={desired_share_assets}"
+                + f"\nOr use 'target_assets_to_remove' with the exact 3-tier name:\n"
+                f"  target_assets_to_remove:\n" + "".join(f"    - {t}\n" for t in unique_targets)
             )
-        elif share_assets_to_add_explicit or share_assets_to_remove_explicit or target_assets_to_remove_explicit:
-            # Explicit approach: compute based on current + add - remove
-            # For NEW strategy on non-existent share, current = empty set
-            current_assets_list = []
-            existing_check = get_shares(share_name=share_name, dltshr_workspace_url=workspace_url)
-            if existing_check:
-                current_objects = get_share_objects(share_name=share_name, dltshr_workspace_url=workspace_url)
-                current_assets_list = (
-                    current_objects.get("tables", [])
-                    + current_objects.get("views", [])
-                    + current_objects.get("schemas", [])
+
+        def _ambiguity_error_target_multi_pipeline(
+            asset: str,
+            pipeline_names: list[str],
+        ) -> ValueError:
+            """Raise when a target name maps to multiple pipelines."""
+            return ValueError(
+                f"COMPLIANCE BLOCK: Cannot remove asset '{asset}' from share "
+                f"'{share_name}'.\n\n"
+                f"'{asset}' resolves as a target_table but is written by "
+                f"{len(pipeline_names)} pipeline(s):\n"
+                + "".join(f"    - {p}\n" for p in pipeline_names)
+                + f"\nPlease include pipeline details in the YAML to identify "
+                f"which pipeline's target to remove:\n\n"
+                f"  pipelines:\n"
+                + "".join(
+                    f"    - name_prefix: {p}\n" f"      source_asset: <source>\n" f"      target_asset: <target>\n"
+                    for p in pipeline_names
                 )
+                + f"\nOr use 'target_assets_to_remove' with the exact 3-tier name "
+                f"if you are certain which target to remove:\n"
+                f"  target_assets_to_remove:\n"
+                f"    - {asset}\n"
+            )
 
-            current_set = set(current_assets_list)
-            to_add_set = set(share_assets_to_add_explicit)
-            to_remove_set = set(share_assets_to_remove_explicit)
-
-            # share_assets_to_remove may contain SOURCE table names
-            # (e.g. dltshr_dev.02_silver.category_data_2) which are not in
-            # the share (the share holds TARGET tables).  Map source names
-            # to their corresponding target table names so they are properly
-            # removed from the Databricks share.
-            _delta_meta = share_config.get("delta_share") or {}
-            _ext_cat = _delta_meta.get("ext_catalog_name") or ""
-            _ext_sch = _delta_meta.get("ext_schema_name") or ""
-
-            # Build source→targets map from YAML pipeline configs (1:many —
-            # the same source asset can feed multiple target tables via
-            # different pipelines).
-            _pipelines = share_config.get("pipelines") or []
-            _src_to_targets: dict[str, list[str]] = {}
-            for _pc in _pipelines:
-                _sa = (_pc.get("source_asset") or "").strip()
-                _ta = (_pc.get("target_asset") or "").strip()
-                _pc_cat = (_pc.get("ext_catalog_name") or _ext_cat).strip()
-                _pc_sch = (_pc.get("ext_schema_name") or _ext_sch).strip()
-                if _sa and _ta and _pc_cat and _pc_sch:
-                    _full_tgt = f"{_pc_cat}.{_pc_sch}.{_ta}"
-                    _src_to_targets.setdefault(_sa, []).append(_full_tgt)
-
-            # Also build from DB pipeline records (covers pipelines not in
-            # the current YAML, e.g. being removed)
-            if pipeline_repo is not None:
-                try:
-                    _db_pipelines = await pipeline_repo.list_by_share_name(share_name)
-                    for _row in _db_pipelines:
-                        _db_src = (_row.get("source_table") or "").strip()
-                        _db_tgt = (_row.get("target_table") or "").strip()
-                        if _db_src and _db_tgt:
-                            existing_targets = _src_to_targets.get(_db_src, [])
-                            if _db_tgt not in existing_targets:
-                                _src_to_targets.setdefault(_db_src, []).append(_db_tgt)
-                except Exception as _db_err:
-                    logger.warning(f"DB lookup for source→target mapping failed: {_db_err}")
-
-            # target_assets_to_remove: always treated as target names — no
-            # source→target mapping needed, added directly to removal set.
-            for _tgt_asset in target_assets_to_remove_explicit:
-                to_remove_set.add(_tgt_asset.strip())
-
-            # share_assets_to_remove: may contain SOURCE names, TARGET
-            # names, or a mix.  Strategy:
-            #   1. If it matches a current share object directly → target name
-            #   2. If found in source→target mapping → expand
-            #   3. Fallback heuristics (ext_cat/ext_sch, short-name match)
-            expanded_remove: set[str] = set()
-            for asset in to_remove_set:
-                expanded_remove.add(asset)
-
-                if asset in current_set:
-                    # Already a valid target name in the share
-                    logger.debug(f"Share '{share_name}': '{asset}' is already a share object (target name).")
+        if share_assets_to_remove_explicit:
+            for _raw_asset in share_assets_to_remove_explicit:
+                asset = _raw_asset.strip()
+                if not asset:
                     continue
 
-                if asset in _src_to_targets:
-                    targets = _src_to_targets[asset]
-                    if len(targets) > 1:
-                        target_details = "\n".join(f"    - {t}" for t in targets)
-                        raise ValueError(
-                            f"Cannot remove source asset '{asset}' from share "
-                            f"'{share_name}': {len(targets)} pipelines use this "
-                            f"source with different targets:\n{target_details}\n\n"
-                            "AMBIGUITY — to avoid a governance breach, use "
-                            "'target_assets_to_remove' with the 3-tier target name "
-                            "(ext_catalog.ext_schema.target_table).\n\n"
-                            "Example:\n"
-                            "  target_assets_to_remove:\n" + "".join(f"    - {t}\n" for t in targets)
+                # ── Tier 1: YAML pipeline match by source_asset ─────────
+                # Highest confidence: the user provided both the source in
+                # share_assets_to_remove AND the pipeline definition in YAML.
+                if asset in _yaml_src_to_pipes:
+                    _yaml_matches = _yaml_src_to_pipes[asset]
+                    _unique_targets_yaml = sorted({t for _, t in _yaml_matches})
+                    if len(_unique_targets_yaml) == 1:
+                        resolved = _unique_targets_yaml[0]
+                        assets_to_remove_expanded.add(resolved)
+                        _source_names_for_pipeline_delete.append(asset)
+                        logger.info(
+                            f"Share '{share_name}': Tier 1 — YAML pipeline "
+                            f"matched source '{asset}' → target '{resolved}' "
+                            f"(pipeline: {_yaml_matches[0][0]})"
                         )
-                    expanded_remove.add(targets[0])
+                        continue
+                    raise _ambiguity_error_source_multi_target(asset, _yaml_matches, "YAML")
+
+                # ── Tier 2: DB pipeline match by source_table ───────────
+                # The source is not in the current YAML pipelines, so fall
+                # back to DB records for this share.
+                if asset in _db_src_to_pipes:
+                    _db_matches = _db_src_to_pipes[asset]
+                    _unique_targets_db = sorted({t for _, t in _db_matches})
+                    if len(_unique_targets_db) == 1:
+                        resolved = _unique_targets_db[0]
+                        assets_to_remove_expanded.add(resolved)
+                        _source_names_for_pipeline_delete.append(asset)
+                        logger.info(
+                            f"Share '{share_name}': Tier 2 — DB pipeline "
+                            f"matched source '{asset}' → target '{resolved}' "
+                            f"(pipeline: {_db_matches[0][0]})"
+                        )
+                        continue
+                    # Multiple unique targets — check if YAML has a pipeline
+                    # name_prefix that narrows it down.
+                    _yaml_pipe_names = {n for n, _ in _yaml_src_to_pipes.get(asset, [])} | {
+                        p.get("name_prefix", "").strip() or p.get("name", "").strip() for p in _pipelines_yaml
+                    }
+                    _narrowed = [(pn, tgt) for pn, tgt in _db_matches if pn in _yaml_pipe_names]
+                    if len(_narrowed) == 1:
+                        resolved = _narrowed[0][1]
+                        assets_to_remove_expanded.add(resolved)
+                        _source_names_for_pipeline_delete.append(asset)
+                        logger.info(
+                            f"Share '{share_name}': Tier 2 — DB pipeline "
+                            f"narrowed by YAML pipeline name "
+                            f"'{_narrowed[0][0]}': source '{asset}' "
+                            f"→ target '{resolved}'"
+                        )
+                        continue
+                    raise _ambiguity_error_source_multi_target(asset, _db_matches, "DB")
+
+                # ── Tier 3: Check if the entry is itself a target name ──
+                # The entry didn't match any source — maybe the user passed
+                # a target name (3-tier) in share_assets_to_remove.
+
+                # 3a: exact match against current Databricks share objects
+                _is_in_share = asset in _current_share_objects
+
+                # 3b: how many pipelines reference this as target_table?
+                _tgt_pipe_names: list[str] = _yaml_tgt_to_pipes.get(asset, []) + [
+                    p for p in _db_tgt_to_pipes.get(asset, []) if p not in _yaml_tgt_to_pipes.get(asset, [])
+                ]
+
+                if _is_in_share or _tgt_pipe_names:
+                    if len(_tgt_pipe_names) > 1:
+                        raise _ambiguity_error_target_multi_pipeline(asset, _tgt_pipe_names)
+                    # Exactly 0 or 1 pipeline → safe to remove as target.
+                    assets_to_remove_expanded.add(asset)
+                    _pipe_label = _tgt_pipe_names[0] if _tgt_pipe_names else "no-pipeline"
+                    logger.info(
+                        f"Share '{share_name}': Tier 3 — '{asset}' resolved "
+                        f"as target asset (pipeline: {_pipe_label}, "
+                        f"in_share: {_is_in_share}). "
+                        f"Consider using 'target_assets_to_remove' for clarity."
+                    )
                     continue
 
-                # DB fallback: maybe the user supplied a target name not
-                # currently in the share but recorded in the DB.
+                # 3c: DB-wide lookup by target_table (across all shares)
                 if pipeline_repo is not None:
                     try:
-                        _db_tgt_match = await pipeline_repo.list_by_target_table(asset, include_deleted=False)
-                        if _db_tgt_match:
+                        _db_tgt_rows = await pipeline_repo.list_by_target_table(asset, include_deleted=False)
+                        if _db_tgt_rows:
+                            _db_tgt_pnames = sorted(
+                                {(r.get("pipeline_name") or "").strip() for r in _db_tgt_rows} - {""}
+                            )
+                            if len(_db_tgt_pnames) > 1:
+                                raise _ambiguity_error_target_multi_pipeline(asset, _db_tgt_pnames)
+                            assets_to_remove_expanded.add(asset)
                             logger.info(
-                                f"Share '{share_name}': '{asset}' matched as target_table in DB "
-                                f"(pipeline='{_db_tgt_match[0].get('pipeline_name', '?')}')."
+                                f"Share '{share_name}': Tier 3c — '{asset}' "
+                                f"matched as target_table in DB (pipeline: "
+                                f"'{_db_tgt_pnames[0] if _db_tgt_pnames else '?'}'). "
+                                f"Consider using 'target_assets_to_remove'."
                             )
                             continue
                     except Exception:
                         pass
 
-                if _ext_cat and _ext_sch and "." in asset:
-                    table_name = asset.rsplit(".", 1)[-1]
-                    expanded_remove.add(f"{_ext_cat}.{_ext_sch}.{table_name}")
-                elif "." in asset:
+                # ── Tier 4: Short-name match against share objects ──────
+                if "." in asset:
                     _short_name = asset.rsplit(".", 1)[-1]
-                    _matched = [obj for obj in current_set if obj.rsplit(".", 1)[-1] == _short_name]
+                    _matched = sorted(obj for obj in _current_share_objects if obj.rsplit(".", 1)[-1] == _short_name)
                     if len(_matched) == 1:
-                        expanded_remove.add(_matched[0])
+                        assets_to_remove_expanded.add(_matched[0])
+                        _source_names_for_pipeline_delete.append(asset)
                         logger.info(
-                            f"Share '{share_name}': matched source '{asset}' to "
-                            f"share object '{_matched[0]}' by table name."
+                            f"Share '{share_name}': Tier 4 — matched "
+                            f"'{asset}' → share object '{_matched[0]}' "
+                            f"by short table name."
                         )
+                        continue
                     elif len(_matched) > 1:
-                        logger.warning(
-                            f"Share '{share_name}': asset '{asset}' matches "
-                            f"{len(_matched)} share objects: {_matched}. "
-                            "AMBIGUITY — use target_assets_to_remove with the full "
-                            "3-tier name to avoid governance breach."
+                        raise ValueError(
+                            f"COMPLIANCE BLOCK: Cannot remove asset '{asset}' "
+                            f"from share '{share_name}'.\n\n"
+                            f"Short name '{_short_name}' matches "
+                            f"{len(_matched)} objects in the share:\n"
+                            + "".join(f"    - {m}\n" for m in _matched)
+                            + f"\nPlease use 'target_assets_to_remove' with "
+                            f"the exact 3-tier target name:\n"
+                            f"  target_assets_to_remove:\n" + "".join(f"    - {m}\n" for m in _matched)
                         )
 
-            if expanded_remove != to_remove_set:
-                logger.info(
-                    f"Share {share_name}: expanded removal set with target names: "
-                    f"{expanded_remove - to_remove_set}"
+                # ── Tier 5: Unresolved — hard error ─────────────────────
+                raise ValueError(
+                    f"COMPLIANCE BLOCK: Cannot remove asset '{asset}' from "
+                    f"share '{share_name}' — unable to determine the target "
+                    f"asset name.\n\n"
+                    f"'{asset}' is not found as:\n"
+                    f"  - a source_asset in any YAML pipeline config\n"
+                    f"  - a source_table in any DB pipeline record\n"
+                    f"  - a target in the current Databricks share\n"
+                    f"  - a target_table in the database\n\n"
+                    f"Please provide the pipeline details in your YAML:\n\n"
+                    f"  share_assets_to_remove:\n"
+                    f"    - {asset}\n"
+                    f"  pipelines:\n"
+                    f"    - name_prefix: <pipeline_name>\n"
+                    f"      source_asset: {asset}\n"
+                    f"      target_asset: <target_table_name>\n\n"
+                    f"Or use 'target_assets_to_remove' with the exact 3-tier "
+                    f"target name (ext_catalog.ext_schema.target_table).\n\n"
+                    f"Current share objects:\n" + "".join(f"  - {o}\n" for o in sorted(_current_share_objects))
                 )
-            to_remove_set = expanded_remove
-            assets_to_remove_expanded = set(expanded_remove)
 
-            desired_share_assets = list((current_set | to_add_set) - to_remove_set)
-            manage_assets = True  # explicitly configured — reconcile assets
+        # target_assets_to_remove: always treated as already-resolved target names,
+        # but validate each has at most 1 pipeline to avoid silent cross-pipeline damage.
+        for _tgt_asset in target_assets_to_remove_explicit:
+            _tgt_clean = _tgt_asset.strip()
+            _tgt_pipes: list[str] = _yaml_tgt_to_pipes.get(_tgt_clean, []) + [
+                p for p in _db_tgt_to_pipes.get(_tgt_clean, []) if p not in _yaml_tgt_to_pipes.get(_tgt_clean, [])
+            ]
+            if len(_tgt_pipes) > 1:
+                raise _ambiguity_error_target_multi_pipeline(_tgt_clean, _tgt_pipes)
+            assets_to_remove_expanded.add(_tgt_clean)
+
+        if assets_to_remove_expanded:
+            logger.info(
+                f"Share '{share_name}': final removal set (target names only): " f"{sorted(assets_to_remove_expanded)}"
+            )
+
+        # Determine which approach is being used for share assets
+        if share_assets_declarative:
+            # Declarative approach: APPEND-ONLY — union with current assets.
+            # Removals are honoured via share_assets_to_remove (already expanded above).
+            current_assets_list_decl: list[str] = list(_current_share_objects)
+            if not current_assets_list_decl:
+                existing_check_decl = get_shares(share_name=share_name, dltshr_workspace_url=workspace_url)
+                if existing_check_decl:
+                    current_objects_decl = get_share_objects(share_name=share_name, dltshr_workspace_url=workspace_url)
+                    current_assets_list_decl = (
+                        current_objects_decl.get("tables", [])
+                        + current_objects_decl.get("views", [])
+                        + current_objects_decl.get("schemas", [])
+                    )
+            desired_share_assets = list(
+                (set(current_assets_list_decl) | set(share_assets_declarative)) - assets_to_remove_expanded
+            )
+            manage_assets = True
+            logger.debug(
+                f"Share {share_name}: Using declarative share_assets (append-only). "
+                f"Current={current_assets_list_decl}, Declared={share_assets_declarative}, "
+                f"Remove={assets_to_remove_expanded}, Desired={desired_share_assets}"
+            )
+        elif share_assets_to_add_explicit or share_assets_to_remove_explicit or target_assets_to_remove_explicit:
+            # Explicit approach: current + add − remove.
+            # All source→target resolution already done in the common block.
+            current_set = set(_current_share_objects)
+            if not current_set:
+                existing_check = get_shares(share_name=share_name, dltshr_workspace_url=workspace_url)
+                if existing_check:
+                    current_objects = get_share_objects(share_name=share_name, dltshr_workspace_url=workspace_url)
+                    current_set = set(
+                        current_objects.get("tables", [])
+                        + current_objects.get("views", [])
+                        + current_objects.get("schemas", [])
+                    )
+            to_add_set = set(share_assets_to_add_explicit)
+
+            desired_share_assets = list((current_set | to_add_set) - assets_to_remove_expanded)
+            manage_assets = True
             logger.debug(
                 f"Share {share_name}: Using explicit share_assets. "
-                f"Current={current_set}, Add={to_add_set}, Remove={to_remove_set}, "
+                f"Current={current_set}, Add={to_add_set}, Remove={assets_to_remove_expanded}, "
                 f"Desired={desired_share_assets}"
             )
         else:
@@ -592,19 +806,63 @@ async def ensure_shares(
                         )
                         if isinstance(add_result, str) and "already" not in add_result.lower():
                             raise RuntimeError(f"Failed to add data objects to share {share_name}: {add_result}")
-                else:
-                    if desired_share_assets:
-                        reason = "pipeline-first flow" if share_has_pipelines else "deferred"
+                    direct_assets = list(desired_share_assets)
+                    deferred_assets: list[str] = []
+                elif share_has_pipelines:
+                    _pipeline_sources_new: set[str] = set()
+                    for _pc in share_config.get("pipelines") or []:
+                        _ps = str(_pc.get("source_asset") or "").strip() if isinstance(_pc, dict) else ""
+                        if _ps:
+                            _pipeline_sources_new.add(_ps)
+
+                    direct_assets = [a for a in desired_share_assets if a not in _pipeline_sources_new]
+                    deferred_assets = [a for a in desired_share_assets if a in _pipeline_sources_new]
+
+                    if direct_assets:
+                        objects_dict = resolve_share_asset_types(direct_assets, workspace_url)
+                        if objects_dict.get("tables") or objects_dict.get("views") or objects_dict.get("schemas"):
+                            logger.info(
+                                f"Share '{share_name}': immediately adding {len(direct_assets)} "
+                                f"non-source asset(s)"
+                            )
+                            add_result = add_data_object_to_share(
+                                dltshr_workspace_url=workspace_url,
+                                share_name=share_name,
+                                objects_to_add=objects_dict,
+                            )
+                            if isinstance(add_result, str) and "already" not in add_result.lower():
+                                raise RuntimeError(
+                                    f"Failed to add non-source data objects to share {share_name}: {add_result}"
+                                )
+
+                    if deferred_assets:
                         logger.info(
-                            f"Share '{share_name}': deferring asset additions "
-                            f"({len(desired_share_assets)} source assets) — {reason}. "
-                            f"Target assets will be attached after pipeline refresh."
+                            f"Share '{share_name}': deferring {len(deferred_assets)} source asset(s) "
+                            f"— pipeline-first flow. Target assets will be attached after pipeline refresh."
                         )
-                    if desired_share_assets and pending_asset_additions is not None:
+                    if deferred_assets and pending_asset_additions is not None:
                         pending_asset_additions.append(
                             {
                                 "share_name": share_name,
-                                "source_assets": list(desired_share_assets),
+                                "source_assets": list(deferred_assets),
+                                "ext_catalog_name": ext_catalog_name,
+                                "ext_schema_name": ext_schema_name,
+                            }
+                        )
+                else:
+                    direct_assets = []
+                    deferred_assets = list(desired_share_assets)
+                    if deferred_assets:
+                        logger.info(
+                            f"Share '{share_name}': deferring asset additions "
+                            f"({len(deferred_assets)} assets) — deferred. "
+                            f"Target assets will be attached after pipeline refresh."
+                        )
+                    if deferred_assets and pending_asset_additions is not None:
+                        pending_asset_additions.append(
+                            {
+                                "share_name": share_name,
+                                "source_assets": list(deferred_assets),
                                 "ext_catalog_name": ext_catalog_name,
                                 "ext_schema_name": ext_schema_name,
                             }
@@ -622,10 +880,13 @@ async def ensure_shares(
                         )
 
                 share_id = uuid4()
-                # When deferring or when pipelines are present, share starts
-                # empty — share_assets populated later by
-                # refresh_and_attach_pipeline_targets() with TARGET assets.
-                recorded_share_assets = [] if effective_defer else desired_share_assets
+                # When deferring, only directly-added (non-source) assets are
+                # recorded now; pipeline targets are added later by
+                # refresh_and_attach_pipeline_targets().
+                if effective_defer:
+                    recorded_share_assets = direct_assets if direct_assets else []
+                else:
+                    recorded_share_assets = desired_share_assets
                 db_entries.append(
                     {
                         "action": "created",
@@ -744,7 +1005,11 @@ async def ensure_shares(
             # user didn't specify share_assets).  refresh_and_attach_pipeline_targets
             # will merge in new target assets later; starting from the real
             # current state ensures nothing is lost.
-            matching_share_assets = list(current_tables | current_views | current_schemas)
+            # Subtract expanded removal targets so DB reflects removals even
+            # if the diff showed zero changes (matching path).
+            matching_share_assets = list(
+                (current_tables | current_views | current_schemas) - assets_to_remove_expanded
+            )
             matching_recipients = list(current_rec_set) if current_rec_set else desired_recipients
             db_entries.append(
                 {
@@ -765,50 +1030,41 @@ async def ensure_shares(
             )
             created_resources["shares"].append(f"{share_name} (already matching)")
 
-            explicit_source_remove = share_config.get("share_assets_to_remove", [])
-            explicit_target_remove = share_config.get("target_assets_to_remove", [])
-            if explicit_source_remove or explicit_target_remove:
-                # Directly revoke the expanded target names from the
-                # Databricks share as a safety net. The diff may show zero
-                # changes if the expansion produced names with different
-                # casing or format than Databricks returns.  Revoking a
-                # non-existent object is a benign no-op.
-                _direct_revoke_targets: List[str] = list(explicit_target_remove)
-                if manage_assets and assets_to_remove_expanded:
-                    _direct_revoke_targets.extend(
-                        t for t in assets_to_remove_expanded if t not in _direct_revoke_targets
-                    )
-                if _direct_revoke_targets:
-                    _direct_objs = _assets_to_objects_dict(_direct_revoke_targets)
-                    if _has_objects(_direct_objs):
-                        try:
-                            revoke_data_object_from_share(
-                                dltshr_workspace_url=workspace_url,
-                                share_name=share_name,
-                                objects_to_revoke=_direct_objs,
-                            )
-                            logger.info(
-                                f"Share '{share_name}' (matching path): directly revoked "
-                                f"{len(_direct_revoke_targets)} asset(s) from Databricks share"
-                            )
-                            # Update db_entry with post-revoke state
-                            _post_revoke = get_share_objects(share_name=share_name, dltshr_workspace_url=workspace_url)
-                            db_entries[-1]["share_assets"] = (
-                                _post_revoke.get("tables", [])
-                                + _post_revoke.get("views", [])
-                                + _post_revoke.get("schemas", [])
-                            )
-                        except Exception as _rev_err:
-                            _msg = str(_rev_err)
-                            if "does not exist" not in _msg.lower():
-                                logger.warning(f"Share '{share_name}' (matching path): " f"revoke failed: {_rev_err}")
+            if assets_to_remove_expanded:
+                # Revoke the fully-resolved target names from the Databricks
+                # share.  assets_to_remove_expanded contains ONLY confirmed
+                # target names after the tiered resolution above.
+                _direct_revoke_targets: List[str] = sorted(assets_to_remove_expanded)
+                _direct_objs = _assets_to_objects_dict(_direct_revoke_targets)
+                if _has_objects(_direct_objs):
+                    try:
+                        revoke_data_object_from_share(
+                            dltshr_workspace_url=workspace_url,
+                            share_name=share_name,
+                            objects_to_revoke=_direct_objs,
+                        )
+                        logger.info(
+                            f"Share '{share_name}' (matching path): directly revoked "
+                            f"{len(_direct_revoke_targets)} asset(s) from Databricks share"
+                        )
+                        _post_revoke = get_share_objects(share_name=share_name, dltshr_workspace_url=workspace_url)
+                        db_entries[-1]["share_assets"] = (
+                            _post_revoke.get("tables", [])
+                            + _post_revoke.get("views", [])
+                            + _post_revoke.get("schemas", [])
+                        )
+                    except Exception as _rev_err:
+                        _msg = str(_rev_err)
+                        if "does not exist" not in _msg.lower():
+                            logger.warning(f"Share '{share_name}' (matching path): revoke failed: {_rev_err}")
 
                 if removed_assets_per_share is not None:
                     removed_assets_per_share.append(
                         {
                             "share_name": share_name,
-                            "removed_assets": list(explicit_source_remove),
-                            "target_assets": list(explicit_target_remove),
+                            "removed_assets": _source_names_for_pipeline_delete,
+                            "removed_target_assets": list(assets_to_remove_expanded),
+                            "target_assets": list(target_assets_to_remove_explicit or []),
                             "ext_catalog_name": ext_catalog_name,
                             "ext_schema_name": ext_schema_name,
                         }
@@ -844,9 +1100,9 @@ async def ensure_shares(
             if desc_result is not None:
                 logger.warning(f"Share description update for '{share_name}': {desc_result}")
 
-        # Asset additions: apply immediately only when NOT deferring and NOT
-        # guarded by pipeline-first flow.  Source assets must never be attached
-        # to Databricks shares — only target assets (after pipeline refresh).
+        # Asset additions: when pipelines exist, only SOURCE assets should be
+        # deferred (the pipeline-first flow will attach their targets).
+        # Non-source assets from share_assets_to_add are added immediately.
         if not effective_defer:
             if objects_added.get("tables") or objects_added.get("views") or objects_added.get("schemas"):
                 add_result = add_data_object_to_share(
@@ -856,15 +1112,69 @@ async def ensure_shares(
                 )
                 if isinstance(add_result, str) and "already" not in add_result.lower():
                     raise RuntimeError(f"Failed to add data objects to share {share_name}: {add_result}")
+        elif share_has_pipelines:
+            # Deferral is due to pipelines — split source vs non-source assets.
+            # Source assets are deferred; non-source assets are added immediately.
+            _pipeline_sources: set[str] = set()
+            for _pc in share_config.get("pipelines") or []:
+                _ps = str(_pc.get("source_asset") or "").strip() if isinstance(_pc, dict) else ""
+                if _ps:
+                    _pipeline_sources.add(_ps)
+
+            all_pending_tables = objects_added.get("tables", [])
+            all_pending_views = objects_added.get("views", [])
+            all_pending_schemas = objects_added.get("schemas", [])
+
+            direct_add_tables = [t for t in all_pending_tables if t not in _pipeline_sources]
+            direct_add_views = [v for v in all_pending_views if v not in _pipeline_sources]
+            direct_add_schemas = [s for s in all_pending_schemas if s not in _pipeline_sources]
+            deferred_tables = [t for t in all_pending_tables if t in _pipeline_sources]
+            deferred_views = [v for v in all_pending_views if v in _pipeline_sources]
+            deferred_schemas = [s for s in all_pending_schemas if s in _pipeline_sources]
+
+            direct_add_objects = {
+                "tables": direct_add_tables,
+                "views": direct_add_views,
+                "schemas": direct_add_schemas,
+            }
+            if direct_add_tables or direct_add_views or direct_add_schemas:
+                logger.info(
+                    f"Share '{share_name}': immediately adding "
+                    f"{len(direct_add_tables) + len(direct_add_views) + len(direct_add_schemas)} "
+                    f"non-source asset(s) from share_assets_to_add"
+                )
+                add_result = add_data_object_to_share(
+                    dltshr_workspace_url=workspace_url,
+                    share_name=share_name,
+                    objects_to_add=direct_add_objects,
+                )
+                if isinstance(add_result, str) and "already" not in add_result.lower():
+                    raise RuntimeError(f"Failed to add non-source data objects to share {share_name}: {add_result}")
+
+            all_deferred = deferred_tables + deferred_views + deferred_schemas
+            if all_deferred:
+                logger.info(
+                    f"Share '{share_name}': deferring {len(all_deferred)} source asset(s) "
+                    f"— pipeline-first flow. Target assets will be attached after pipeline refresh."
+                )
+                if pending_asset_additions is not None:
+                    pending_asset_additions.append(
+                        {
+                            "share_name": share_name,
+                            "source_assets": all_deferred,
+                            "ext_catalog_name": ext_catalog_name,
+                            "ext_schema_name": ext_schema_name,
+                        }
+                    )
         else:
+            # Explicit defer_asset_additions without pipelines — defer everything.
             all_pending = (
                 objects_added.get("tables", []) + objects_added.get("views", []) + objects_added.get("schemas", [])
             )
             if all_pending:
-                reason = "pipeline-first flow" if share_has_pipelines else "deferred"
                 logger.info(
                     f"Share '{share_name}': deferring {len(all_pending)} asset addition(s) "
-                    f"— {reason}. Target assets will be attached after pipeline refresh."
+                    f"— deferred. Target assets will be attached after pipeline refresh."
                 )
                 if pending_asset_additions is not None:
                     pending_asset_additions.append(
@@ -903,26 +1213,21 @@ async def ensure_shares(
             if isinstance(rem_result, str) and "not found" not in rem_result.lower():
                 raise RuntimeError(f"Failed to remove recipient {rec} from share {share_name}: {rem_result}")
 
-        # Collect removed assets so the orchestrator can delete their pipelines
-        # (DB-first, Databricks fallback) after all share Databricks ops succeed.
-        all_removed_assets = to_remove_tables + to_remove_views + to_remove_schemas
+        # Collect removed assets for pipeline deletion downstream.
+        # diff-derived removals are targets (already 3-tier from Databricks).
+        all_diff_removed = to_remove_tables + to_remove_views + to_remove_schemas
 
-        # share_assets_to_remove entries are SOURCE names — include them so
-        # delete_pipelines_for_removed_assets can match by source_table in DB.
-        explicit_source_remove = share_config.get("share_assets_to_remove", [])
-        if explicit_source_remove:
-            all_removed_assets = list(dict.fromkeys(all_removed_assets + explicit_source_remove))
+        # _source_names_for_pipeline_delete: source names resolved to targets
+        # by the tiered resolution above — pass as source channel for DB lookup.
+        all_source_names = list(dict.fromkeys(_source_names_for_pipeline_delete + all_diff_removed))
 
-        # target_assets_to_remove entries are TARGET names — pass separately
-        # so the pipeline deletion function matches strictly by target_table.
-        explicit_target_remove = share_config.get("target_assets_to_remove", [])
-
-        if (all_removed_assets or explicit_target_remove) and removed_assets_per_share is not None:
+        if (all_source_names or assets_to_remove_expanded) and (removed_assets_per_share is not None):
             removed_assets_per_share.append(
                 {
                     "share_name": share_name,
-                    "removed_assets": all_removed_assets,
-                    "target_assets": explicit_target_remove,
+                    "removed_assets": all_source_names,
+                    "removed_target_assets": list(assets_to_remove_expanded),
+                    "target_assets": list(target_assets_to_remove_explicit or []),
                     "ext_catalog_name": ext_catalog_name,
                     "ext_schema_name": ext_schema_name,
                 }

@@ -1,0 +1,86 @@
+# ============================================================================
+# Share Pack — UPDATE Strategy: Shares Only (No Pipelines)
+# ============================================================================
+#
+# Modifies existing shares: add/remove assets and recipients.
+# Only specified sections are changed; omitted sections are untouched.
+#
+# SHARE ASSET APPROACHES:
+#   Explicit (recommended):
+#     share_assets_to_add / share_assets_to_remove
+#   Declarative:
+#     share_assets → replaces ALL assets (use with caution)
+#   Mixed:
+#     share_assets + share_assets_to_add → union (additive)
+#   Cannot mix:
+#     share_assets + share_assets_to_remove → VALIDATION ERROR
+#
+# RECIPIENT APPROACHES:
+#   Explicit (recommended):
+#     recipients_to_add / recipients_to_remove
+#   Declarative:
+#     recipients → replaces ALL recipient attachments
+#   Cannot mix:
+#     recipients + recipients_to_remove → VALIDATION ERROR
+#
+# TARGET ASSET REMOVAL:
+#   target_assets_to_remove: remove specific pipeline targets by 3-tier name
+#   (ext_catalog.ext_schema.target_table) — useful when a source feeds multiple
+#   pipelines with different targets
+#
+# ============================================================================
+
+metadata:
+  requestor: jane.smith@jll.com
+  tenant: "Global Data Platform"
+  project_name: "JLL Enterprise Data Share"
+  strategy: "UPDATE"
+  delta_share_region: "AM"
+  workspace_url: "https://adb-1234567890123456.12.azuredatabricks.net"
+  approver_status: approved
+  servicenow: "INC0054321"
+
+share:
+  # ── Explicit add/remove of assets and recipients (recommended) ──────────
+  - name: sales_analytics_share
+    description: "Sales analytics — Q2 update"
+    share_assets_to_add:
+      - main_catalog.sales.revenue_summary
+      - main_catalog.sales.quarterly_metrics
+    share_assets_to_remove:
+      - main_catalog.sales.customer_orders
+    recipients_to_add:
+      - new_partner_d2o
+    recipients_to_remove:
+      - old_partner_d2o
+
+  # ── Mixed approach: declarative base + explicit additions ───────────────
+  - name: finance_data_share
+    share_assets:                                # Declarative base
+      - main_catalog.finance.revenue_summary
+      - main_catalog.finance.expense_report
+    share_assets_to_add:                         # Additive (union with share_assets)
+      - main_catalog.finance.budget_forecast
+
+  # ── Declarative asset replacement (replaces ALL assets) ─────────────────
+  - name: reference_data_share
+    description: "Complete asset refresh"
+    share_assets:                                # WARNING: replaces ALL existing assets
+      - main_catalog.reference_v2.countries
+      - main_catalog.reference_v2.currencies
+      - main_catalog.reference_v2.regions
+
+  # ── Declarative recipient replacement ───────────────────────────────────
+  - name: partner_share
+    recipients:                                  # WARNING: replaces ALL recipient attachments
+      - new_partner_alpha_d2o
+      - new_partner_beta_d2o
+
+  # ── Description-only update (no asset/recipient changes) ────────────────
+  - name: legacy_share
+    description: "Legacy share — updated description for Q2 audit"
+
+  # ── Target asset removal (remove specific pipeline target) ──────────────
+  - name: multi_target_share
+    target_assets_to_remove:                     # 3-tier: ext_catalog.ext_schema.target_table
+      - finance_catalog.finance_schema.revenue_data

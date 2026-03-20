@@ -1,0 +1,59 @@
+# ============================================================================
+# Share Pack — DELETE Strategy: Shares Only
+# ============================================================================
+#
+# Deletes shares (and their pipelines) without deleting recipients.
+# Use when:
+#   - Decommissioning specific shares
+#   - Recipients are still attached to other shares
+#
+# CROSS-SHARE PROTECTION:
+#   If a pipeline is shared across multiple shares and only ONE share is
+#   being deleted, the Databricks pipeline is KEPT alive. Only the DB record
+#   for the deleted share is soft-deleted. The pipeline continues to serve
+#   remaining share(s). Only when ALL shares referencing a pipeline are
+#   deleted does the Databricks pipeline get destroyed.
+#
+# EXECUTION ORDER:
+#   1. Pipelines stopped/deleted first (for each share)
+#   2. Share assets removed from Databricks
+#   3. Shares deleted from Databricks
+#   4. Database records end-dated (SCD2)
+#
+# PIPELINE BEHAVIOR:
+#   - ALL pipelines for each share are always deleted
+#   - Listing pipeline names is optional documentation
+#   - Listing only SOME pipeline names does NOT preserve the rest
+#
+# DISCOVERY:
+#   Uses DB records first; falls back to Databricks search if no DB records
+#
+# ============================================================================
+
+metadata:
+  requestor: jane.smith@jll.com
+  tenant: "Global Data Platform"
+  project_name: "JLL Enterprise Data Share"
+  strategy: "DELETE"
+  delta_share_region: "AM"
+  workspace_url: "https://adb-1234567890123456.12.azuredatabricks.net"
+  approver_status: approved
+  servicenow: "INC0099999"
+
+share:
+  # ── Simple — just the name, all pipelines auto-deleted ──────────────────
+  - name: sales_analytics_share
+
+  # ── With explicit pipeline names (documentation only) ───────────────────
+  # NOTE: All pipelines are deleted regardless. Listing names is for clarity.
+  - name: finance_data_share
+    pipelines:
+      - revenue_sync
+      - expense_sync
+
+  # ── Multiple shares deleted at once ─────────────────────────────────────
+  - name: reference_data_share
+
+  - name: staging_share
+
+  - name: heavy_compute_share

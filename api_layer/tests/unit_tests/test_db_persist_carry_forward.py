@@ -125,7 +125,7 @@ class TestPipelineCarryForward:
             share_name_to_id={"test_share": self.SHARE_ID},
             share_repo=_make_share_repo(),
             pipeline_repo=repo,
-            configurator="test@jll.com",
+            created_by="test@jll.com",
         )
 
         call_kwargs = repo.upsert_from_config.call_args
@@ -165,7 +165,7 @@ class TestPipelineCarryForward:
             share_name_to_id={"test_share": self.SHARE_ID},
             share_repo=_make_share_repo(),
             pipeline_repo=repo,
-            configurator="test@jll.com",
+            created_by="test@jll.com",
         )
 
         call_kwargs = repo.upsert_from_config.call_args
@@ -202,7 +202,7 @@ class TestPipelineCarryForward:
             share_name_to_id={"test_share": self.SHARE_ID},
             share_repo=_make_share_repo(),
             pipeline_repo=repo,
-            configurator="test@jll.com",
+            created_by="test@jll.com",
         )
 
         call_kwargs = repo.upsert_from_config.call_args
@@ -239,7 +239,7 @@ class TestPipelineCarryForward:
             share_name_to_id={"test_share": self.SHARE_ID},
             share_repo=_make_share_repo(),
             pipeline_repo=repo,
-            configurator="test@jll.com",
+            created_by="test@jll.com",
         )
 
         call_kwargs = repo.upsert_from_config.call_args
@@ -274,7 +274,7 @@ class TestPipelineCarryForward:
             share_name_to_id={"test_share": self.SHARE_ID},
             share_repo=_make_share_repo(),
             pipeline_repo=repo,
-            configurator="test@jll.com",
+            created_by="test@jll.com",
         )
 
         call_kwargs = repo.upsert_from_config.call_args
@@ -311,7 +311,7 @@ class TestPipelineCarryForward:
             share_name_to_id={"test_share": self.SHARE_ID},
             share_repo=_make_share_repo(),
             pipeline_repo=repo,
-            configurator="test@jll.com",
+            created_by="test@jll.com",
         )
 
         call_kwargs = repo.upsert_from_config.call_args
@@ -349,7 +349,7 @@ class TestPipelineCarryForward:
             share_name_to_id={"test_share": self.SHARE_ID},
             share_repo=_make_share_repo(),
             pipeline_repo=repo,
-            configurator="test@jll.com",
+            created_by="test@jll.com",
         )
 
         call_kwargs = repo.upsert_from_config.call_args
@@ -386,7 +386,7 @@ class TestPipelineCarryForward:
             share_name_to_id={"test_share": self.SHARE_ID},
             share_repo=_make_share_repo(),
             pipeline_repo=repo,
-            configurator="test@jll.com",
+            created_by="test@jll.com",
         )
 
         call_kwargs = repo.upsert_from_config.call_args
@@ -423,7 +423,7 @@ class TestPipelineCarryForward:
             share_name_to_id={"test_share": self.SHARE_ID},
             share_repo=_make_share_repo(),
             pipeline_repo=repo,
-            configurator="test@jll.com",
+            created_by="test@jll.com",
         )
 
         assert entry["cluster_config"] == {"node_type_id": "Standard_D4s_v3", "autoscale": {"min_workers": 1}}
@@ -456,7 +456,7 @@ class TestPipelineCarryForward:
             share_name_to_id={"test_share": self.SHARE_ID},
             share_repo=_make_share_repo(),
             pipeline_repo=repo,
-            configurator="test@jll.com",
+            created_by="test@jll.com",
         )
 
         call_kwargs = repo.upsert_from_config.call_args
@@ -494,7 +494,7 @@ class TestPipelineCarryForward:
             share_name_to_id={"test_share": self.SHARE_ID},
             share_repo=_make_share_repo(),
             pipeline_repo=repo,
-            configurator="test@jll.com",
+            created_by="test@jll.com",
         )
 
         call_kwargs = repo.upsert_from_config.call_args
@@ -563,7 +563,7 @@ class TestShareCarryForward:
             db_entries=[entry],
             share_pack_id=uuid4(),
             share_repo=repo,
-            configurator="test@jll.com",
+            created_by="test@jll.com",
         )
 
         call_kwargs = repo.upsert_from_config.call_args
@@ -598,7 +598,7 @@ class TestShareCarryForward:
             db_entries=[entry],
             share_pack_id=uuid4(),
             share_repo=repo,
-            configurator="test@jll.com",
+            created_by="test@jll.com",
         )
 
         call_kwargs = repo.upsert_from_config.call_args
@@ -630,7 +630,7 @@ class TestShareCarryForward:
             db_entries=[entry],
             share_pack_id=uuid4(),
             share_repo=repo,
-            configurator="test@jll.com",
+            created_by="test@jll.com",
         )
 
         call_kwargs = repo.upsert_from_config.call_args
@@ -663,7 +663,7 @@ class TestShareCarryForward:
             db_entries=[entry],
             share_pack_id=uuid4(),
             share_repo=repo,
-            configurator="test@jll.com",
+            created_by="test@jll.com",
         )
 
         call_kwargs = repo.upsert_from_config.call_args
@@ -727,7 +727,7 @@ class TestRecipientCarryForward:
         await persist_recipients_to_db(
             db_entries=[entry],
             share_pack_id=uuid4(),
-            configurator="test@jll.com",
+            created_by="test@jll.com",
             recipient_repo=repo,
         )
 
@@ -758,7 +758,7 @@ class TestRecipientCarryForward:
         await persist_recipients_to_db(
             db_entries=[entry],
             share_pack_id=uuid4(),
-            configurator="test@jll.com",
+            created_by="test@jll.com",
             recipient_repo=repo,
         )
 
@@ -791,7 +791,7 @@ class TestRecipientCarryForward:
         await persist_recipients_to_db(
             db_entries=[entry],
             share_pack_id=uuid4(),
-            configurator="test@jll.com",
+            created_by="test@jll.com",
             recipient_repo=repo,
         )
 
@@ -822,7 +822,7 @@ class TestRecipientCarryForward:
         await persist_recipients_to_db(
             db_entries=[entry],
             share_pack_id=uuid4(),
-            configurator="test@jll.com",
+            created_by="test@jll.com",
             recipient_repo=repo,
         )
 
@@ -859,7 +859,7 @@ class TestRecipientCarryForward:
         await persist_recipients_to_db(
             db_entries=[entry],
             share_pack_id=uuid4(),
-            configurator="test@jll.com",
+            created_by="test@jll.com",
             recipient_repo=repo,
         )
 
@@ -945,7 +945,7 @@ class TestReusePipelineCreatesIndependentEntry:
             share_name_to_id={"CMG_share_API": self.SHARE_B_ID},
             share_repo=share_repo,
             pipeline_repo=repo,
-            configurator="test@jll.com",
+            created_by="test@jll.com",
         )
 
         repo.create_from_config.assert_called_once()
@@ -995,7 +995,7 @@ class TestReusePipelineCreatesIndependentEntry:
             share_name_to_id={"CMG_share_API": self.SHARE_B_ID},
             share_repo=share_repo,
             pipeline_repo=repo,
-            configurator="test@jll.com",
+            created_by="test@jll.com",
         )
 
         repo.create_from_config.assert_called_once()
@@ -1069,7 +1069,7 @@ class TestCrossShareSyncAllFields:
             databricks_pipeline_id="dbrx-pid-shared",
             source_pipeline_id=self.PIPELINE_ID_A,
             entry=entry,
-            configurator="test@jll.com",
+            created_by="test@jll.com",
         )
 
         pipeline_repo.upsert_from_config.assert_called_once()
@@ -1122,7 +1122,7 @@ class TestCrossShareSyncAllFields:
             databricks_pipeline_id="dbrx-pid-shared",
             source_pipeline_id=self.PIPELINE_ID_A,
             entry=entry,
-            configurator="test@jll.com",
+            created_by="test@jll.com",
         )
 
         pipeline_repo.upsert_from_config.assert_called_once()
@@ -1167,7 +1167,192 @@ class TestCrossShareSyncAllFields:
             databricks_pipeline_id="dbrx-pid-solo",
             source_pipeline_id=self.PIPELINE_ID_A,
             entry=entry,
-            configurator="test@jll.com",
+            created_by="test@jll.com",
         )
 
         pipeline_repo.upsert_from_config.assert_not_called()
+
+
+# ============================================================================
+# Cross-share update: pipeline_id resolution must match by share_id
+# ============================================================================
+
+
+class TestCrossShareUpdateResolvesCorrectPipelineId:
+    """When a reused pipeline is updated for share 2, the pipeline_id resolution
+    must pick the DB record that belongs to share 2, not share 1.
+
+    Scenario:
+        yaml1: create pipeline_a in share_1 → DB row: (pipeline_id=P1, share_id=S1)
+        yaml2: reuse pipeline_a in share_2 → DB row: (pipeline_id=P2, share_id=S2)
+        yaml3: update pipeline_a for share_2 → must update P2, NOT P1
+    """
+
+    SHARE_1_ID = uuid4()
+    SHARE_2_ID = uuid4()
+    PIPELINE_ID_1 = uuid4()  # share 1's DB record
+    PIPELINE_ID_2 = uuid4()  # share 2's DB record
+    RECORD_ID_1 = uuid4()
+    RECORD_ID_2 = uuid4()
+
+    def _share1_pipeline_record(self) -> dict:
+        return {
+            "record_id": self.RECORD_ID_1,
+            "pipeline_id": self.PIPELINE_ID_1,
+            "share_id": self.SHARE_1_ID,
+            "share_pack_id": uuid4(),
+            "pipeline_name": "pipeline_a",
+            "databricks_pipeline_id": "dbrx-pid-shared",
+            "source_table": "cat.sch.src_table",
+            "target_table": "cat.sch.tgt_table",
+            "scd_type": "2",
+            "key_columns": "id",
+            "schedule_type": "CRON",
+            "cron_expression": "0 0 1 * * ?",
+            "cron_timezone": "UTC",
+            "serverless": True,
+            "notification_list": "{}",
+            "tags": "{}",
+        }
+
+    def _share2_pipeline_record(self) -> dict:
+        return {
+            "record_id": self.RECORD_ID_2,
+            "pipeline_id": self.PIPELINE_ID_2,
+            "share_id": self.SHARE_2_ID,
+            "share_pack_id": uuid4(),
+            "pipeline_name": "pipeline_a",
+            "databricks_pipeline_id": "dbrx-pid-shared",
+            "source_table": "cat.sch.src_table",
+            "target_table": "cat.sch.tgt_table",
+            "scd_type": "2",
+            "key_columns": "id",
+            "schedule_type": "CRON",
+            "cron_expression": "0 0 1 * * ?",
+            "cron_timezone": "UTC",
+            "serverless": True,
+            "notification_list": "{}",
+            "tags": "{}",
+        }
+
+    @pytest.mark.asyncio
+    async def test_update_for_share2_picks_share2_pipeline_id(self):
+        """Updating pipeline_a for share_2 must resolve to P2 (share_2's record),
+        not P1 (share_1's record).
+        """
+        rec1 = self._share1_pipeline_record()
+        rec2 = self._share2_pipeline_record()
+
+        repo = MagicMock()
+        repo.list_by_pipeline_name = AsyncMock(return_value=[rec1, rec2])
+
+        def get_current_side_effect(pid, include_deleted=False):
+            if pid == self.PIPELINE_ID_1:
+                return rec1
+            if pid == self.PIPELINE_ID_2:
+                return rec2
+            return None
+
+        repo.get_current = AsyncMock(side_effect=get_current_side_effect)
+        repo.upsert_from_config = AsyncMock(return_value=uuid4())
+        repo.create_from_config = AsyncMock(return_value=uuid4())
+        repo.list_by_databricks_pipeline_id = AsyncMock(return_value=[rec1, rec2])
+        repo.list_by_share_pack = AsyncMock(return_value=[])
+
+        share_repo = _make_share_repo()
+
+        entry = {
+            "action": "updated",
+            "share_name": "share_2",
+            "pipeline_name": "pipeline_a",
+            "databricks_pipeline_id": "dbrx-pid-shared",
+            "source_table": "cat.sch.src_table",
+            "target_table": "cat.sch.tgt_table",
+            "scd_type": "2",
+            "key_columns": "id",
+            "schedule_type": "CRON",
+            "cron_expression": "0 0 6 * * ?",
+            "timezone": "UTC",
+            "serverless": True,
+            "continuous": False,
+            "cluster_config": None,
+            "tags": {},
+            "notification_emails": [],
+        }
+
+        await persist_pipelines_to_db(
+            db_entries=[entry],
+            share_pack_id=uuid4(),
+            share_name_to_id={"share_1": self.SHARE_1_ID, "share_2": self.SHARE_2_ID},
+            share_repo=share_repo,
+            pipeline_repo=repo,
+            created_by="test@jll.com",
+        )
+
+        repo.upsert_from_config.assert_called()
+        first_call_kwargs = repo.upsert_from_config.call_args_list[0][1]
+        assert first_call_kwargs["share_id"] == self.SHARE_2_ID
+        assert first_call_kwargs["pipeline_name"] == "pipeline_a"
+
+    @pytest.mark.asyncio
+    async def test_cross_share_sync_called_after_update(self):
+        """After updating share_2's pipeline, cross-share sync must
+        propagate mutable fields to share_1's sibling record.
+        """
+        rec1 = self._share1_pipeline_record()
+        rec2 = self._share2_pipeline_record()
+
+        repo = MagicMock()
+        repo.list_by_pipeline_name = AsyncMock(return_value=[rec1, rec2])
+
+        def get_current_side_effect(pid, include_deleted=False):
+            if pid == self.PIPELINE_ID_1:
+                return rec1
+            if pid == self.PIPELINE_ID_2:
+                return rec2
+            return None
+
+        repo.get_current = AsyncMock(side_effect=get_current_side_effect)
+        repo.upsert_from_config = AsyncMock(return_value=uuid4())
+        repo.create_from_config = AsyncMock(return_value=uuid4())
+        repo.list_by_databricks_pipeline_id = AsyncMock(return_value=[rec1, rec2])
+        repo.list_by_share_pack = AsyncMock(return_value=[])
+
+        share_repo = _make_share_repo()
+
+        entry = {
+            "action": "updated",
+            "share_name": "share_2",
+            "pipeline_name": "pipeline_a",
+            "databricks_pipeline_id": "dbrx-pid-shared",
+            "source_table": "cat.sch.src_table",
+            "target_table": "cat.sch.tgt_table",
+            "scd_type": "2",
+            "key_columns": "id",
+            "schedule_type": "CRON",
+            "cron_expression": "0 0 6 * * ?",
+            "timezone": "UTC",
+            "serverless": True,
+            "continuous": False,
+            "cluster_config": None,
+            "tags": {},
+            "notification_emails": [],
+        }
+
+        await persist_pipelines_to_db(
+            db_entries=[entry],
+            share_pack_id=uuid4(),
+            share_name_to_id={"share_1": self.SHARE_1_ID, "share_2": self.SHARE_2_ID},
+            share_repo=share_repo,
+            pipeline_repo=repo,
+            created_by="test@jll.com",
+        )
+
+        upsert_calls = repo.upsert_from_config.call_args_list
+        assert (
+            len(upsert_calls) >= 2
+        ), f"Expected at least 2 upsert calls (primary + cross-share sync), got {len(upsert_calls)}"
+
+        synced_share_ids = {call[1]["share_id"] for call in upsert_calls}
+        assert self.SHARE_1_ID in synced_share_ids, "Cross-share sync must update share_1's sibling record"
+        assert self.SHARE_2_ID in synced_share_ids, "Primary update must target share_2's record"

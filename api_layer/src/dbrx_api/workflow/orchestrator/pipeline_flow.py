@@ -25,7 +25,6 @@ from dbrx_api.jobs.dbrx_pipelines import find_pipelines_by_source_and_target
 from dbrx_api.jobs.dbrx_pipelines import get_pipeline_by_name
 from dbrx_api.jobs.dbrx_pipelines import list_pipelines_with_search_criteria
 from dbrx_api.jobs.dbrx_pipelines import poll_pipeline_state
-from dbrx_api.jobs.dbrx_pipelines import trigger_and_wait_pipeline_refresh
 from dbrx_api.jobs.dbrx_pipelines import trigger_pipeline_refresh_no_wait
 from dbrx_api.jobs.dbrx_pipelines import update_pipeline_continuous
 from dbrx_api.jobs.dbrx_pipelines import update_pipeline_target_configuration
@@ -181,10 +180,7 @@ async def _recover_schedule_from_db(
             cron = rec.get("cron_expression", "").strip()
             tz = rec.get("cron_timezone") or rec.get("timezone") or "UTC"
             if cron and rec.get("schedule_type") == "CRON":
-                logger.info(
-                    f"Pipeline '{pipeline_name}': found active schedule in DB "
-                    f"(cron='{cron}', tz='{tz}')"
-                )
+                logger.info(f"Pipeline '{pipeline_name}': found active schedule in DB " f"(cron='{cron}', tz='{tz}')")
                 return cron, tz
 
         if current_records:
@@ -849,16 +845,12 @@ async def _update_pipeline_and_schedule(
 
     # When switching from continuous and no schedule in YAML, try to recover
     # the last known schedule from DB history.
-    db_recovered_schedule = False
     if switching_from_continuous and not has_schedule:
-        recovered_cron, recovered_tz = await _recover_schedule_from_db(
-            pipeline_name, pipeline_repo
-        )
+        recovered_cron, recovered_tz = await _recover_schedule_from_db(pipeline_name, pipeline_repo)
         if recovered_cron:
             cron_expr = recovered_cron
             timezone = recovered_tz or "UTC"
             has_schedule = True
-            db_recovered_schedule = True
             logger.info(
                 f"Pipeline '{pipeline_name}': recovered schedule from DB history "
                 f"(cron='{cron_expr}', timezone='{timezone}') for continuous → scheduled switch"
@@ -892,13 +884,9 @@ async def _update_pipeline_and_schedule(
                 )
         # YAML notification_to_add always merged on top (never lose user intent)
         if notification_to_add:
-            pipeline_emails_for_schedule = list(
-                dict.fromkeys(pipeline_emails_for_schedule + notification_to_add)
-            )
+            pipeline_emails_for_schedule = list(dict.fromkeys(pipeline_emails_for_schedule + notification_to_add))
         if notifications_list:
-            pipeline_emails_for_schedule = list(
-                dict.fromkeys(pipeline_emails_for_schedule + notifications_list)
-            )
+            pipeline_emails_for_schedule = list(dict.fromkeys(pipeline_emails_for_schedule + notifications_list))
         logger.info(
             f"Pipeline '{pipeline_name}': migrating {len(pipeline_emails_for_schedule)} "
             f"pipeline-level email(s) to schedule (continuous → scheduled): {pipeline_emails_for_schedule}"
@@ -1668,17 +1656,14 @@ async def ensure_pipelines(
             if pipeline_repo is not None:
                 try:
                     _this_share_records = await pipeline_repo.list_by_share_name(share_name)
-                    _this_share_dbrx_ids = {
-                        r.get("databricks_pipeline_id") for r in _this_share_records
-                    }
+                    _this_share_dbrx_ids = {r.get("databricks_pipeline_id") for r in _this_share_records}
                     if pipeline_id not in _this_share_dbrx_ids:
                         _all_records = await pipeline_repo.list_by_databricks_pipeline_id(
-                            pipeline_id, include_deleted=False,
+                            pipeline_id,
+                            include_deleted=False,
                         )
                         if _all_records:
-                            _owner_shares = sorted(
-                                {r.get("share_name", "?") for r in _all_records}
-                            )
+                            _owner_shares = sorted({r.get("share_name", "?") for r in _all_records})
                             raise ValueError(
                                 f"Pipeline '{pipeline_name}' (pipeline_id={pipeline_id}) "
                                 f"belongs to share(s): {', '.join(_owner_shares)}. "
@@ -2404,10 +2389,8 @@ async def refresh_and_attach_pipeline_targets(
         if not full_table_name or full_table_name.count(".") < 2:
             return False
         try:
-            from datetime import (
-                datetime,
-                timezone,
-            )
+            from datetime import datetime
+            from datetime import timezone
 
             from databricks.sdk import WorkspaceClient
             from dbrx_api.dbrx_auth.token_gen import get_auth_token
@@ -2511,8 +2494,7 @@ async def refresh_and_attach_pipeline_targets(
                     _update_ids[pid] = uid
 
         logger.info(
-            f"Pipeline refresh: {len(in_flight)} triggered, "
-            f"{len(to_refresh) - len(in_flight)} failed to trigger"
+            f"Pipeline refresh: {len(in_flight)} triggered, " f"{len(to_refresh) - len(in_flight)} failed to trigger"
         )
 
         # 3b. Unified polling loop — poll all in-flight pipelines each cycle
@@ -2575,8 +2557,7 @@ async def refresh_and_attach_pipeline_targets(
                     resolved_pids.append(pid)
                 else:
                     logger.debug(
-                        f"Pipeline '{p_name}' state={state_str}, "
-                        f"elapsed={elapsed}s/{pipeline_refresh_timeout}s"
+                        f"Pipeline '{p_name}' state={state_str}, " f"elapsed={elapsed}s/{pipeline_refresh_timeout}s"
                     )
 
             for pid in resolved_pids:
@@ -2661,8 +2642,7 @@ async def refresh_and_attach_pipeline_targets(
 
         all_targets = [e.get("target_table", "") for e in share_entries]
         logger.info(
-            f"Attaching {len(share_entries)} target asset(s) to share "
-            f"'{share_name}' (individually): {all_targets}"
+            f"Attaching {len(share_entries)} target asset(s) to share " f"'{share_name}' (individually): {all_targets}"
         )
 
         for entry in share_entries:
@@ -2673,9 +2653,7 @@ async def refresh_and_attach_pipeline_targets(
             # attempting share attachment.  Retry to handle eventual consistency.
             _table_verified = False
             for _verify_attempt in range(_POST_REFRESH_VERIFY_RETRIES):
-                _exists = await asyncio.to_thread(
-                    _target_table_exists_in_databricks, target_table
-                )
+                _exists = await asyncio.to_thread(_target_table_exists_in_databricks, target_table)
                 if _exists:
                     _table_verified = True
                     break
@@ -2745,17 +2723,12 @@ async def refresh_and_attach_pipeline_targets(
             share_rollback_list.append(
                 ("updated", share_name, single_obj, {"tables": [], "views": [], "schemas": []}, [], [])
             )
-            logger.success(
-                f"Pipeline '{pipeline_name}': attached '{target_table}' "
-                f"to share '{share_name}'"
-            )
+            logger.success(f"Pipeline '{pipeline_name}': attached '{target_table}' " f"to share '{share_name}'")
 
         attached_count = len(successfully_attached.get(share_name, []))
         total_count = len(share_entries)
         if attached_count == total_count:
-            logger.success(
-                f"Share '{share_name}': all {total_count} target asset(s) attached successfully"
-            )
+            logger.success(f"Share '{share_name}': all {total_count} target asset(s) attached successfully")
         elif attached_count > 0:
             logger.warning(
                 f"Share '{share_name}': {attached_count}/{total_count} target "
