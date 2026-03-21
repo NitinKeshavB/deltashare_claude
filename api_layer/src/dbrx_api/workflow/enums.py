@@ -110,6 +110,26 @@ class ScheduleType(str, Enum):
     CONTINUOUS = "CONTINUOUS"  # Streaming (always running)
 
 
+# ════════════════════════════════════════════════════════════════════════════
+# Job Enums
+# ════════════════════════════════════════════════════════════════════════════
+
+
+class JobType(str, Enum):
+    """Databricks job sync type."""
+
+    MERGE_INCREMENTAL = "MERGE_INCREMENTAL"  # Incremental merge (SCD1/SCD2 with keys + watermark)
+    FULL_REFRESH = "FULL_REFRESH"  # Drop and reload target on every run
+
+
+class LoadStrategy(str, Enum):
+    """Data load strategy for jobs."""
+
+    SCD1 = "scd1"  # Upsert (overwrite matching rows, no history)
+    SCD2 = "scd2"  # Slowly changing dimension (track history with effective dates)
+    FULL_REFRESH = "full_refresh"  # Drop and reload
+
+
 class PipelineStatus(str, Enum):
     """Databricks pipeline execution status."""
 

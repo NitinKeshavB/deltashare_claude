@@ -637,6 +637,78 @@ async def _process_share(
         share_ids_being_deleted=share_ids_being_deleted,
     )
 
+    # Delete all jobs for this share (mirrors pipeline cleanup)
+    try:
+        from dbrx_api.workflow.db.repository_job import JobRepository
+
+        job_repo = JobRepository(pipeline_repo.pool)
+        db_jobs = await job_repo.list_by_share_name(share_name, include_deleted=False)
+        if db_jobs:
+            logger.info(
+                "Share '{}': deleting {} job(s) in Databricks + DB",
+                share_name,
+                len(db_jobs),
+            )
+            for job_rec in db_jobs:
+                job_name = job_rec.get("job_name", "?")
+                job_id_val = job_rec.get("job_id")
+                dbrx_job_id = job_rec.get("databricks_job_id", "")
+                target_asset = job_rec.get("target_asset", "")
+
+                if not dbrx_job_id:
+                    # No Databricks ID — just soft-delete DB record
+                    if job_id_val:
+                        pending_soft_deletes.append(
+                            (job_repo, job_id_val, f"DELETE strategy: share pack {share_pack_id}")
+                        )
+                    continue
+
+                # Cross-share check
+                all_job_records = await job_repo.list_by_databricks_job_id(dbrx_job_id, include_deleted=False)
+                excluded_ids = set(share_ids_being_deleted or set())
+                if share_id:
+                    excluded_ids.add(share_id)
+                surviving = [r for r in all_job_records if r.get("share_id") not in excluded_ids]
+
+                if surviving:
+                    logger.info(
+                        "Job '{}': kept in Databricks (cross-share protection, {} other share(s)). "
+                        "Soft-deleting DB record only.",
+                        job_name,
+                        len(surviving),
+                    )
+                else:
+                    # No cross-share: delete target table + job from Databricks
+                    if target_asset:
+                        try:
+                            from datetime import datetime
+                            from datetime import timezone as tz
+
+                            from databricks.sdk import WorkspaceClient
+                            from dbrx_api.dbrx_auth.token_gen import get_auth_token
+
+                            session_token = get_auth_token(datetime.now(tz.utc))[0]
+                            w_client = WorkspaceClient(host=workspace_url, token=session_token)
+                            w_client.tables.delete(full_name=target_asset)
+                            logger.info("Deleted target table '{}' from Databricks", target_asset)
+                        except Exception as tgt_err:
+                            logger.warning("Failed to delete target table '{}': {}", target_asset, tgt_err)
+
+                    try:
+                        from dbrx_api.workflow.orchestrator.job_flow import _delete_databricks_job
+
+                        _delete_databricks_job(workspace_url, dbrx_job_id)
+                    except Exception as job_del_err:
+                        logger.warning("Failed to delete job '{}' from Databricks: {}", job_name, job_del_err)
+
+                # Queue DB soft-delete
+                if job_id_val:
+                    pending_soft_deletes.append((job_repo, job_id_val, f"DELETE strategy: share pack {share_pack_id}"))
+    except ImportError:
+        pass  # Job module not available
+    except Exception as job_cleanup_err:
+        logger.warning("Job cleanup for share '{}' failed: {}", share_name, job_cleanup_err)
+
     await _delete_share_record(
         share_name,
         workspace_url,

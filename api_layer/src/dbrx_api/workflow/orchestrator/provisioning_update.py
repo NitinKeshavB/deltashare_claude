@@ -356,7 +356,7 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                 pipeline_repo=pipeline_repo,
             )
 
-            # Step 5.5: Delete pipelines for removed assets (DB-first, Databricks fallback)
+            # Step 5.5: Delete pipelines AND jobs for removed assets (DB-first, Databricks fallback)
             for item in removed_assets_per_share:
                 _resolved_targets = list(
                     set(item.get("removed_target_assets", [])) | set(item.get("target_assets", []))
@@ -377,6 +377,42 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                         f"Deleted {len(deleted_pipelines)} pipeline(s) for removed assets "
                         f"from share '{item['share_name']}': {deleted_pipelines}"
                     )
+
+            # Step 5.5b: Delete jobs for removed assets
+            for item in removed_assets_per_share:
+                _resolved_targets_jobs = list(
+                    set(item.get("removed_target_assets", [])) | set(item.get("target_assets", []))
+                )
+                _share_delete_all = False
+                # Check if any share config has delete_all=True
+                for _sc in config.get("share", []):
+                    if _sc.get("name") == item["share_name"] and _sc.get("delete_all", False):
+                        _share_delete_all = True
+                        break
+                try:
+                    from dbrx_api.workflow.db.repository_job import JobRepository
+                    from dbrx_api.workflow.orchestrator.job_flow import delete_jobs_for_removed_assets
+
+                    job_repo = JobRepository(pool) if hasattr(pool, "acquire") else None
+                    if job_repo:
+                        deleted_jobs = await delete_jobs_for_removed_assets(
+                            workspace_url=workspace_url,
+                            share_name=item["share_name"],
+                            removed_assets=item["removed_assets"],
+                            target_assets=_resolved_targets_jobs or None,
+                            job_repo=job_repo,
+                            delete_all=_share_delete_all,
+                        )
+                        if deleted_jobs:
+                            updated_resources.setdefault("deleted_jobs", []).extend(deleted_jobs)
+                            logger.info(
+                                f"Deleted {len(deleted_jobs)} job(s) for removed assets "
+                                f"from share '{item['share_name']}': {deleted_jobs}"
+                            )
+                except ImportError:
+                    pass  # Job flow not available
+                except Exception as job_del_err:
+                    logger.warning(f"Job deletion for removed assets failed: {job_del_err}")
 
             # Build a per-share set of resolved target assets that were removed.
             # Used to defensively scrub share_db_entries before every DB persist
@@ -515,6 +551,45 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
             await tracker.update("Step 6/11: Skipping pipelines (not in config)")
             await tracker.update("Step 7/11: Skipping schedules (no pipelines)")
 
+        # Step 6b: Create/update jobs in Databricks (merge incremental / full refresh)
+        job_provisioning_warnings: list = []
+        job_db_entries: list = []
+        has_jobs = has_shares and any(s.get("jobs") for s in config.get("share", []))
+        if has_jobs:
+            current_step = "Step 6b/11: Updating Databricks jobs"
+            await tracker.update(current_step)
+            from dbrx_api.workflow.db.repository_job import JobRepository
+            from dbrx_api.workflow.orchestrator.job_flow import ensure_jobs
+
+            job_repo = JobRepository(pool) if hasattr(pool, "acquire") else None
+
+            job_warnings, job_errors = await ensure_jobs(
+                workspace_url=workspace_url,
+                shares_config=config["share"],
+                rollback_list=pipeline_rollback_list,
+                db_entries=job_db_entries,
+                created_resources=updated_resources,
+                job_repo=job_repo,
+            )
+            job_provisioning_warnings = job_warnings
+            if job_errors:
+                raise ValueError(f"Job provisioning failed:\n" + "\n".join(job_errors))
+
+            # Persist jobs to DB
+            if job_db_entries:
+                from dbrx_api.workflow.orchestrator.db_persist import persist_jobs_to_db
+
+                _jids = await persist_jobs_to_db(
+                    job_db_entries,
+                    share_pack_id,
+                    share_name_to_id,
+                    share_repo,
+                    job_repo,
+                    created_by,
+                    workspace_url=workspace_url,
+                )
+                logger.info(f"Persisted {len(_jids)} job(s) to DB after Step 6b")
+
         # Step 8: Apply deferred D2O token operations (rotation, expiry).
         # These run AFTER all other Databricks ops so that rollback of
         # recipients/shares/pipelines stays clean if those fail first.
@@ -585,8 +660,17 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                 total_updated += 1
                 all_unchanged = False
 
+        for entry in job_db_entries:
+            action = entry.get("action", "")
+            if action in ("created", "upgrade_new", "reuse"):
+                total_created += 1
+                all_unchanged = False
+            elif action == "updated":
+                total_updated += 1
+                all_unchanged = False
+
         # Collect all warnings from provisioning steps
-        all_warnings = list(recipient_warnings) + token_warnings
+        all_warnings = list(recipient_warnings) + token_warnings + job_provisioning_warnings
 
         # Build actionable warnings for any pipeline refresh/attachment failures
         num_refresh_failures = len(failed_refreshes)
@@ -759,19 +843,38 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
             )
 
         if pipeline_rollback_list:
-            logger.info("Rolling back pipeline changes in Databricks...")
-            try:
-                await asyncio.wait_for(
-                    asyncio.to_thread(_rollback_pipelines, pipeline_rollback_list, workspace_url),
-                    timeout=120,
-                )
-                logger.info("Pipeline rollback complete.")
-            except asyncio.TimeoutError:
-                logger.error(
-                    "Pipeline rollback timed out after 120s — some pipeline changes may not have been reverted."
-                )
-            except Exception as rb_err:
-                logger.error(f"Pipeline rollback failed: {rb_err}", exc_info=True)
+            # Separate job rollback items (dicts with type="job") from pipeline rollback items (tuples)
+            job_rollback_items = [i for i in pipeline_rollback_list if isinstance(i, dict) and i.get("type") == "job"]
+            pipeline_only_rollback = [
+                i for i in pipeline_rollback_list if not (isinstance(i, dict) and i.get("type") == "job")
+            ]
+
+            if pipeline_only_rollback:
+                logger.info("Rolling back pipeline changes in Databricks...")
+                try:
+                    await asyncio.wait_for(
+                        asyncio.to_thread(_rollback_pipelines, pipeline_only_rollback, workspace_url),
+                        timeout=120,
+                    )
+                    logger.info("Pipeline rollback complete.")
+                except asyncio.TimeoutError:
+                    logger.error(
+                        "Pipeline rollback timed out after 120s — some pipeline changes may not have been reverted."
+                    )
+                except Exception as rb_err:
+                    logger.error(f"Pipeline rollback failed: {rb_err}", exc_info=True)
+
+            if job_rollback_items:
+                logger.info(f"Rolling back {len(job_rollback_items)} job(s) in Databricks...")
+                for item in reversed(job_rollback_items):
+                    try:
+                        from dbrx_api.workflow.orchestrator.job_flow import _delete_databricks_job
+
+                        _delete_databricks_job(workspace_url, item["databricks_job_id"])
+                        logger.info(f"Rolled back job '{item.get('job_name', '?')}'")
+                    except Exception as job_rb_err:
+                        logger.error(f"Job rollback failed for '{item.get('job_name', '?')}': {job_rb_err}")
+                logger.info("Job rollback complete.")
 
         if share_rollback_list:
             logger.info("Rolling back share changes in Databricks...")

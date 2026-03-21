@@ -397,6 +397,64 @@ async def _run_incremental_migrations_impl(conn: asyncpg.Connection) -> None:
         except Exception:
             pass  # Index may already exist
 
+    # Create jobs table if not exists (existing DBs that predate jobs integration)
+    try:
+        await conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS deltashare.jobs (
+                record_id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                job_id                  UUID NOT NULL,
+                share_pack_id           UUID,
+                share_id                UUID,
+                request_source          VARCHAR(50) DEFAULT NULL,
+                job_name                VARCHAR(255) NOT NULL,
+                databricks_job_id       VARCHAR(255),
+                source_asset            VARCHAR(500) NOT NULL,
+                target_asset            VARCHAR(500) NOT NULL,
+                source_schema           VARCHAR(500),
+                job_type                VARCHAR(30) NOT NULL,
+                load_strategy           VARCHAR(20) NOT NULL,
+                key_columns             VARCHAR(500),
+                watermark_column        VARCHAR(255),
+                schedule_type           VARCHAR(20),
+                cron_expression         VARCHAR(100),
+                cron_timezone           VARCHAR(100) DEFAULT 'UTC',
+                notification_list       JSONB DEFAULT '{}'::jsonb,
+                tags                    JSONB DEFAULT '{}'::jsonb,
+                serverless              BOOLEAN DEFAULT true,
+                cluster_config          JSONB DEFAULT NULL,
+                initial_run_status      VARCHAR(30),
+                initial_run_at          TIMESTAMPTZ,
+                initial_run_error       TEXT,
+                previous_job_name       VARCHAR(255),
+                previous_databricks_job_id VARCHAR(255),
+                previous_load_strategy  VARCHAR(20),
+                upgrade_reason          TEXT,
+                is_deleted              BOOLEAN NOT NULL DEFAULT false,
+                effective_from          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                effective_to            TIMESTAMPTZ NOT NULL DEFAULT 'infinity',
+                is_current              BOOLEAN NOT NULL DEFAULT true,
+                version                 INT NOT NULL DEFAULT 1,
+                created_by              VARCHAR(255) NOT NULL,
+                change_reason           VARCHAR(500) DEFAULT ''
+            )
+            """
+        )
+        for idx_sql in (
+            "CREATE INDEX IF NOT EXISTS idx_jobs_current ON deltashare.jobs(job_id) WHERE is_current = true",
+            "CREATE INDEX IF NOT EXISTS idx_jobs_active ON deltashare.jobs(job_id) WHERE is_current = true AND is_deleted = false",
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_name ON deltashare.jobs(job_name) WHERE is_current = true AND is_deleted = false",
+            "CREATE INDEX IF NOT EXISTS idx_jobs_databricks_job_id ON deltashare.jobs(databricks_job_id) WHERE is_current = true AND is_deleted = false",
+            "CREATE INDEX IF NOT EXISTS idx_jobs_source_asset ON deltashare.jobs(source_asset) WHERE is_current = true AND is_deleted = false",
+            "CREATE INDEX IF NOT EXISTS idx_jobs_source_schema ON deltashare.jobs(source_schema) WHERE is_current = true AND is_deleted = false AND source_schema IS NOT NULL",
+            "CREATE INDEX IF NOT EXISTS idx_jobs_target_asset ON deltashare.jobs(target_asset) WHERE is_current = true AND is_deleted = false",
+            "CREATE INDEX IF NOT EXISTS idx_jobs_share_pack ON deltashare.jobs(share_pack_id) WHERE is_current = true AND share_pack_id IS NOT NULL",
+            "CREATE INDEX IF NOT EXISTS idx_jobs_share ON deltashare.jobs(share_id) WHERE is_current = true",
+        ):
+            await conn.execute(idx_sql)
+    except Exception as jobs_err:
+        logger.warning(f"jobs table (may already exist): {jobs_err}")
+
     # Allow NULL share_pack_id / share_id for API-created rows
     for table, col in (
         ("recipients", "share_pack_id"),
@@ -443,6 +501,7 @@ async def verify_schema(pool: asyncpg.Pool) -> dict:
         "recipient_activation_tokens",
         "shares",
         "pipelines",
+        "jobs",
         "job_metrics",
         "project_costs",
         "sync_jobs",

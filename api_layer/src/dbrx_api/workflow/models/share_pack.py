@@ -559,8 +559,10 @@ class ShareConfig(BaseModel):
 
     delta_share: Optional[
         DeltaShareConfig
-    ] = None  # Target workspace config (required when pipelines present; optional if no pipelines)
+    ] = None  # Target workspace config (required when pipelines or jobs present; optional if neither)
     pipelines: List[PipelineConfig] = Field(default_factory=list)  # Pipeline configs
+    jobs: List["JobConfig"] = Field(default_factory=list)  # Job configs (mutually exclusive with pipelines per asset)
+    delete_all: bool = False  # Required for 2-tier schema removal in share_assets_to_remove
 
     class Config:
         populate_by_name = True  # Allow both 'description' and 'comment'
@@ -723,6 +725,57 @@ class ShareConfig(BaseModel):
 
         return self
 
+    @model_validator(mode="after")
+    def validate_no_overlapping_sync_sources(self):
+        """Ensure no source_asset is covered by BOTH a pipeline and a job.
+
+        Handles 2-tier vs 3-tier normalization:
+        - 2-tier schema jobs expand to all 3-tier objects in that schema
+        - A pipeline targeting catalog.schema.table overlaps with a job
+          targeting catalog.schema (2-tier) if that table is in the schema
+        - Full expansion happens at upload validation; here we check static overlaps.
+        """
+        if not self.pipelines or not self.jobs:
+            return self
+
+        pipeline_assets = {p.source_asset.lower() for p in self.pipelines if p.source_asset}
+        job_assets = set()
+        job_schemas = set()
+        for j in self.jobs:
+            if j.source_asset:
+                sa = j.source_asset.lower()
+                job_assets.add(sa)
+                if len(sa.split(".")) == 2:
+                    job_schemas.add(sa)
+
+        # Check direct 3-tier overlaps
+        overlap = pipeline_assets & job_assets
+
+        # Check 2-tier job schema covering a 3-tier pipeline asset
+        for pa in pipeline_assets:
+            for js in job_schemas:
+                if pa.startswith(js + "."):
+                    overlap.add(pa)
+
+        # Check 2-tier pipeline covering a 3-tier job asset (unlikely but defensive)
+        pipeline_schemas = set()
+        for p in self.pipelines:
+            if p.source_asset and len(p.source_asset.split(".")) == 2:
+                pipeline_schemas.add(p.source_asset.lower())
+        for ja in job_assets:
+            for ps in pipeline_schemas:
+                if ja.startswith(ps + "."):
+                    overlap.add(ja)
+
+        if overlap:
+            raise ValueError(
+                f"Share '{self.name}': Source asset(s) cannot be synced by both a pipeline "
+                f"and a job: {sorted(overlap)}. Each asset must use exactly one sync mechanism.\n\n"
+                f"Move conflicting assets to either the 'pipelines' section or the 'jobs' section, not both."
+            )
+
+        return self
+
 
 # ════════════════════════════════════════════════════════════════════════════
 # Main Share Pack Model
@@ -782,3 +835,15 @@ class SharePackConfig(BaseModel):
                 duplicates = {name for name in share_names if share_names.count(name) > 1}
                 raise ValueError(f"Duplicate share names: {duplicates}")
         return self
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# Forward Reference Resolution
+# ════════════════════════════════════════════════════════════════════════════
+# JobConfig is defined in a separate module to keep models focused.
+# We import it here and rebuild ShareConfig so Pydantic resolves the
+# forward reference in jobs: List["JobConfig"].
+
+from dbrx_api.workflow.models.job import JobConfig  # noqa: E402
+
+ShareConfig.model_rebuild()

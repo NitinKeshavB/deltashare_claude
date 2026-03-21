@@ -104,6 +104,29 @@ def normalize_config_for_delete(data: Dict[str, Any]) -> Dict[str, Any]:
                             "key_columns": p.get("key_columns", ""),
                         }
                     )
+            # Normalize jobs section for DELETE (same pattern as pipelines)
+            jobs_raw = item.get("jobs") or []
+            jobs_list = []
+            for j in jobs_raw:
+                if isinstance(j, str) and j.strip():
+                    jobs_list.append(
+                        {
+                            "job_name_prefix": j.strip(),
+                            "source_asset": _placeholder_source_asset,
+                            "load_strategy": "full_refresh",
+                            "reuse": False,
+                        }
+                    )
+                elif isinstance(j, dict) and (j.get("job_name_prefix") or j.get("name")):
+                    jobs_list.append(
+                        {
+                            "job_name_prefix": str(j.get("job_name_prefix") or j.get("name")).strip(),
+                            "source_asset": j.get("source_asset", _placeholder_source_asset),
+                            "load_strategy": j.get("load_strategy", "full_refresh"),
+                            "reuse": False,
+                        }
+                    )
+
             share_list.append(
                 {
                     "name": str(item["name"]).strip(),
@@ -115,6 +138,7 @@ def normalize_config_for_delete(data: Dict[str, Any]) -> Dict[str, Any]:
                         "tags": [],
                     },
                     "pipelines": pipelines_list,
+                    "jobs": jobs_list,
                 }
             )
 
@@ -189,6 +213,123 @@ async def _validate_parsed_config(config: SharePackConfig) -> None:
     strategy = str(config_dict.get("metadata", {}).get("strategy", "NEW")).upper()
     if strategy != "DELETE":
         validate_sharepack_config(config_dict)
+
+
+async def expand_schema_jobs_at_upload(
+    config: SharePackConfig,
+    workspace_url: str,
+) -> List[str]:
+    """
+    Expand 2-tier schema source_assets in job configs to concrete 3-tier objects.
+
+    Called at upload/validation time for early error detection:
+    - Validates the schema exists and is accessible
+    - Enumerates objects for naming collision checks
+    - Stores expanded objects on the config for cross-mechanism overlap detection
+
+    This is a VALIDATION-ONLY expansion. The authoritative expansion happens
+    at provisioning time in job_flow.py (hybrid approach for drift safety).
+
+    Args:
+        config: Parsed SharePackConfig
+        workspace_url: Databricks workspace URL from YAML metadata
+
+    Returns:
+        List of warning messages (empty if all OK)
+
+    Raises:
+        ValueError: If schema does not exist or is empty
+    """
+    from datetime import datetime
+    from datetime import timezone
+
+    warnings: List[str] = []
+
+    # Check if any share has jobs with 2-tier source_assets
+    has_schema_jobs = False
+    for share in config.share:
+        for job in share.jobs:
+            if job.source_asset and len(job.source_asset.split(".")) == 2 and not job.reuse:
+                has_schema_jobs = True
+                break
+        if has_schema_jobs:
+            break
+
+    if not has_schema_jobs:
+        return warnings
+
+    # Lazy import to avoid circular deps and only load when needed
+    try:
+        from databricks.sdk import WorkspaceClient
+        from dbrx_api.dbrx_auth.token_gen import get_auth_token
+
+        session_token = get_auth_token(datetime.now(timezone.utc))[0]
+        w_client = WorkspaceClient(host=workspace_url, token=session_token)
+    except ImportError:
+        warnings.append(
+            "Databricks SDK not available — schema expansion skipped at upload. "
+            "Will be performed at provisioning time."
+        )
+        return warnings
+    except Exception as e:
+        warnings.append(
+            f"Could not connect to workspace for schema expansion: {e}. " "Will be performed at provisioning time."
+        )
+        return warnings
+
+    for share in config.share:
+        # Collect pipeline source_assets for overlap detection
+        pipeline_assets = {p.source_asset.lower() for p in share.pipelines if p.source_asset}
+
+        for job in share.jobs:
+            if job.reuse or not job.source_asset:
+                continue
+
+            parts = job.source_asset.split(".")
+            if len(parts) != 2:
+                continue  # 3-tier, no expansion needed
+
+            catalog_name, schema_name = parts[0], parts[1]
+
+            try:
+                tables = list(w_client.tables.list(catalog_name=catalog_name, schema_name=schema_name))
+            except Exception as e:
+                raise ValueError(
+                    f"Job '{job.job_name_prefix}': Cannot list objects in schema "
+                    f"'{job.source_asset}': {e}. "
+                    f"Verify the schema exists and is accessible in workspace {workspace_url}."
+                )
+
+            if not tables:
+                raise ValueError(
+                    f"Job '{job.job_name_prefix}': Schema '{job.source_asset}' is empty "
+                    f"(no tables or views found). Nothing to create jobs for."
+                )
+
+            expanded_names = []
+            for t in tables:
+                if t.full_name:
+                    expanded_names.append(t.full_name)
+
+            logger.info(
+                f"Job '{job.job_name_prefix}': Schema '{job.source_asset}' expanded to "
+                f"{len(expanded_names)} object(s) at upload validation"
+            )
+
+            # Check for overlaps with pipeline source_assets
+            for obj_name in expanded_names:
+                if obj_name.lower() in pipeline_assets:
+                    raise ValueError(
+                        f"Job '{job.job_name_prefix}': Schema expansion of '{job.source_asset}' "
+                        f"discovered '{obj_name}' which is already covered by a pipeline in "
+                        f"share '{share.name}'. Each asset must use exactly one sync mechanism."
+                    )
+
+            # Store expanded objects on the job config for downstream collision detection
+            # This is a transient attribute, not persisted
+            object.__setattr__(job, "_expanded_objects", expanded_names)
+
+    return warnings
 
 
 def validate_sharepack_config(config: SharePackConfig) -> list[str]:

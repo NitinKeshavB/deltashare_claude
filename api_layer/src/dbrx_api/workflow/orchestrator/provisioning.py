@@ -805,6 +805,265 @@ def validate_field_values(config: Dict[str, Any]) -> None:
                         f"invalid notification email '{e}'. Must be a valid email address."
                     )
 
+    # ---- Jobs ────────────────────────────────────────────────────────
+    _VALID_LOAD_STRATEGIES = {"scd1", "scd2", "full_refresh"}
+
+    for share_config in shares:
+        share_name = (share_config.get("name") or "").strip()
+
+        for job in share_config.get("jobs") or []:
+            if not isinstance(job, dict):
+                continue
+            job_prefix = job.get("job_name_prefix") or "<unknown>"
+
+            if job.get("reuse", False):
+                continue
+
+            # Job name_prefix format
+            if job_prefix and job_prefix != "<unknown>" and not _name_re.match(str(job_prefix)):
+                errors.append(
+                    f"Job '{job_prefix}' in share '{share_name}': invalid job_name_prefix. "
+                    "Must start with a letter or digit and contain only letters, digits, "
+                    "underscores, hyphens (no spaces, dots, or slashes)."
+                )
+
+            # source_asset: 2-tier or 3-tier
+            source_asset = (job.get("source_asset") or "").strip()
+            if source_asset:
+                parts = source_asset.split(".")
+                if len(parts) < 2 or len(parts) > 3:
+                    errors.append(
+                        f"Job '{job_prefix}' in share '{share_name}': "
+                        f"source_asset '{source_asset}' must be 2-tier (catalog.schema) "
+                        f"or 3-tier (catalog.schema.table), got {len(parts)} part(s)."
+                    )
+
+            # target_asset: single identifier, no dots
+            target_asset = (job.get("target_asset") or "").strip()
+            if target_asset and "." in target_asset:
+                errors.append(
+                    f"Job '{job_prefix}' in share '{share_name}': "
+                    f"target_asset '{target_asset}' must be a single table name "
+                    "(no dots). The catalog and schema are derived from "
+                    "ext_catalog_name and ext_schema_name."
+                )
+            if target_asset and not _ident_re.match(target_asset):
+                errors.append(
+                    f"Job '{job_prefix}' in share '{share_name}': "
+                    f"target_asset '{target_asset}' is not a valid table identifier."
+                )
+
+            # load_strategy
+            load_strategy = (job.get("load_strategy") or "").strip().lower()
+            if load_strategy and load_strategy not in _VALID_LOAD_STRATEGIES:
+                errors.append(
+                    f"Job '{job_prefix}' in share '{share_name}': "
+                    f"invalid load_strategy '{load_strategy}'. Must be one of: "
+                    f"{', '.join(sorted(_VALID_LOAD_STRATEGIES))}."
+                )
+
+            # key_columns + watermark_column required for scd1/scd2
+            if load_strategy in ("scd1", "scd2"):
+                if not (job.get("key_columns") or "").strip():
+                    errors.append(
+                        f"Job '{job_prefix}' in share '{share_name}': "
+                        f"key_columns required for load_strategy='{load_strategy}'."
+                    )
+                if not (job.get("watermark_column") or "").strip():
+                    errors.append(
+                        f"Job '{job_prefix}' in share '{share_name}': "
+                        f"watermark_column required for load_strategy='{load_strategy}'."
+                    )
+
+            # notification_type
+            notif_types = job.get("notification_type")
+            if notif_types is not None and isinstance(notif_types, list):
+                invalid_types = [t for t in notif_types if str(t).strip().lower() not in _VALID_NOTIF_TYPES]
+                if invalid_types:
+                    errors.append(
+                        f"Job '{job_prefix}' in share '{share_name}': "
+                        f"invalid notification_type value(s): {invalid_types}. "
+                        f"Allowed: {', '.join(sorted(_VALID_NOTIF_TYPES))}."
+                    )
+
+            # Job-level ext_catalog/ext_schema identifiers
+            for _id_name in ("ext_catalog_name", "ext_schema_name"):
+                _id_val = (job.get(_id_name) or "").strip()
+                if _id_val and not _ident_re.match(_id_val):
+                    errors.append(
+                        f"Job '{job_prefix}' in share '{share_name}': "
+                        f"{_id_name} '{_id_val}' is not a valid Databricks identifier."
+                    )
+
+            # Job tags
+            job_tags = job.get("tags") or {}
+            if isinstance(job_tags, dict):
+                for tk, tv in job_tags.items():
+                    tk_str = str(tk).strip()
+                    tv_str = str(tv).strip()
+                    if tk_str and not _tag_key_re.match(tk_str):
+                        errors.append(f"Job '{job_prefix}' in share '{share_name}': " f"invalid tag key '{tk_str}'.")
+                    if len(tk_str) > _MAX_TAG_KEY_LEN:
+                        errors.append(
+                            f"Job '{job_prefix}' in share '{share_name}': "
+                            f"tag key '{tk_str[:50]}...' exceeds {_MAX_TAG_KEY_LEN} chars."
+                        )
+                    if len(tv_str) > _MAX_TAG_VALUE_LEN:
+                        errors.append(
+                            f"Job '{job_prefix}' in share '{share_name}': "
+                            f"tag value for '{tk_str}' exceeds {_MAX_TAG_VALUE_LEN} chars."
+                        )
+
+            # tags_to_remove: list of strings
+            tags_to_remove = job.get("tags_to_remove") or []
+            for tr in tags_to_remove:
+                if not str(tr).strip():
+                    errors.append(
+                        f"Job '{job_prefix}' in share '{share_name}': " "tags_to_remove contains empty string."
+                    )
+
+            # cluster_config validation (when serverless=False)
+            is_serverless = job.get("serverless", True)
+            cluster_cfg = job.get("cluster_config")
+            if isinstance(cluster_cfg, dict):
+                node_type = (cluster_cfg.get("node_type_id") or "").strip()
+                if not node_type:
+                    errors.append(
+                        f"Job '{job_prefix}' in share '{share_name}': " "cluster_config.node_type_id is required."
+                    )
+                autoscale = cluster_cfg.get("autoscale") or {}
+                if isinstance(autoscale, dict):
+                    mode = (autoscale.get("mode") or "").strip().upper()
+                    if mode and mode not in ("ENHANCED", "LEGACY"):
+                        errors.append(
+                            f"Job '{job_prefix}' in share '{share_name}': "
+                            f"cluster_config.autoscale.mode '{mode}' invalid. "
+                            "Must be ENHANCED or LEGACY."
+                        )
+                    min_w = autoscale.get("min_workers")
+                    max_w = autoscale.get("max_workers")
+                    if min_w is not None and max_w is not None:
+                        try:
+                            if int(min_w) > int(max_w):
+                                errors.append(
+                                    f"Job '{job_prefix}' in share '{share_name}': "
+                                    f"cluster_config.autoscale.min_workers ({min_w}) "
+                                    f"cannot exceed max_workers ({max_w})."
+                                )
+                        except (TypeError, ValueError):
+                            errors.append(
+                                f"Job '{job_prefix}' in share '{share_name}': "
+                                "cluster_config.autoscale min_workers/max_workers must be integers."
+                            )
+
+            # Schedule: timezone + cron + action
+            schedule = job.get("schedule")
+            if isinstance(schedule, dict):
+                _tz = (schedule.get("timezone") or "").strip()
+                _cron = (schedule.get("cron") or "").strip()
+                _action = (schedule.get("action") or "").strip().lower()
+
+                if _action and _action != "remove":
+                    errors.append(
+                        f"Job '{job_prefix}' in share '{share_name}': "
+                        f"invalid schedule.action '{_action}'. Only 'remove' is supported."
+                    )
+
+                if _tz and _tz not in valid_tzs:
+                    _corrected = _tz_lower_map.get(_tz.lower())
+                    if _corrected:
+                        schedule["timezone"] = _corrected
+                    else:
+                        _suggestions = sorted(t for t in valid_tzs if _tz.split("/")[-1].lower() in t.lower())[:5]
+                        hint = f" Did you mean: {', '.join(_suggestions)}?" if _suggestions else ""
+                        errors.append(
+                            f"Job '{job_prefix}' in share '{share_name}': " f"invalid timezone '{_tz}'.{hint}"
+                        )
+
+                if _cron:
+                    parts = _cron.split()
+                    if len(parts) == 6:
+                        _sec, _min, _hr, _dom, _mon, _dow = parts
+                        if _dom != "?" and _dow != "?":
+                            errors.append(
+                                f"Job '{job_prefix}' in share '{share_name}': "
+                                f"invalid Quartz cron '{_cron}'. Either day-of-month "
+                                "or day-of-week must be '?'."
+                            )
+                        _allowed_cron_chars = re.compile(r"^[\d*?,/LW#-]+$")
+                        for field, label in [
+                            (_sec, "seconds"),
+                            (_min, "minutes"),
+                            (_hr, "hours"),
+                            (_dom, "day-of-month"),
+                            (_mon, "month"),
+                            (_dow, "day-of-week"),
+                        ]:
+                            if field != "?" and not _allowed_cron_chars.match(field):
+                                errors.append(
+                                    f"Job '{job_prefix}' in share '{share_name}': "
+                                    f"invalid character in cron {label} field '{field}'."
+                                )
+                    elif len(parts) == 5:
+                        logger.warning(
+                            f"Job '{job_prefix}' in share '{share_name}': "
+                            f"5-field cron '{_cron}' detected. Databricks uses 6-field "
+                            "Quartz cron. A leading '0 ' will be prepended."
+                        )
+
+            elif isinstance(schedule, str):
+                errors.append(
+                    f"Job '{job_prefix}' in share '{share_name}': "
+                    f"jobs do not support continuous mode (got schedule='{schedule}'). "
+                    "Use a cron schedule dict: {{cron: '...', timezone: '...'}}."
+                )
+
+            # Notification emails
+            all_notif_emails: list[str] = []
+            all_notif_emails.extend(job.get("notification") or [])
+            all_notif_emails.extend(job.get("notification_to_add") or [])
+            notif_remove = job.get("notification_to_remove") or {}
+            for _type_key in ("on_failure", "on_start", "on_success"):
+                all_notif_emails.extend(notif_remove.get(_type_key) or [])
+
+            for email in all_notif_emails:
+                e = str(email).strip()
+                if not e:
+                    continue
+                if not _email_re.match(e):
+                    errors.append(f"Job '{job_prefix}' in share '{share_name}': " f"invalid notification email '{e}'.")
+
+            # object_overrides validation
+            for override in job.get("object_overrides") or []:
+                if not isinstance(override, dict):
+                    continue
+                ov_name = (override.get("name") or "").strip()
+                ov_strategy = (override.get("load_strategy") or "").strip().lower()
+                if ov_strategy and ov_strategy not in _VALID_LOAD_STRATEGIES:
+                    errors.append(
+                        f"Job '{job_prefix}' object_override '{ov_name}' in share '{share_name}': "
+                        f"invalid load_strategy '{ov_strategy}'."
+                    )
+                if ov_strategy in ("scd1", "scd2"):
+                    if not (override.get("key_columns") or "").strip():
+                        errors.append(
+                            f"Job '{job_prefix}' object_override '{ov_name}' in share '{share_name}': "
+                            f"key_columns required for load_strategy='{ov_strategy}'."
+                        )
+                    if not (override.get("watermark_column") or "").strip():
+                        errors.append(
+                            f"Job '{job_prefix}' object_override '{ov_name}' in share '{share_name}': "
+                            f"watermark_column required for load_strategy='{ov_strategy}'."
+                        )
+
+            # Job description length
+            job_desc = job.get("description") or job.get("comment") or ""
+            if len(str(job_desc)) > _MAX_DESCRIPTION_LEN:
+                errors.append(
+                    f"Job '{job_prefix}' in share '{share_name}': "
+                    f"description exceeds {_MAX_DESCRIPTION_LEN} characters."
+                )
+
     if errors:
         separator = "\n  • "
         raise ValueError(
@@ -2123,6 +2382,48 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
         else:
             await tracker.update("Step 6/11: Skipping pipelines (no shares in config)")
 
+        # Step 6b: Create/update jobs in Databricks (merge incremental / full refresh)
+        job_provisioning_warnings: list[str] = []
+        has_jobs = has_shares and any(s.get("jobs") for s in config.get("share", []))
+        job_db_entries: list[Dict[str, Any]] = []
+        if has_jobs:
+            current_step = "Step 6b/11: Creating/updating Databricks jobs"
+            await tracker.update(current_step)
+            from dbrx_api.workflow.orchestrator.job_flow import ensure_jobs
+
+            job_repo = None
+            if hasattr(pool, "acquire"):
+                from dbrx_api.workflow.db.repository_job import JobRepository
+
+                job_repo = JobRepository(pool)
+
+            job_warnings, job_errors = await ensure_jobs(
+                workspace_url=workspace_url,
+                shares_config=config["share"],
+                rollback_list=pipeline_rollback_list,  # Jobs share rollback list with pipelines
+                db_entries=job_db_entries,
+                created_resources=created_resources,
+                job_repo=job_repo,
+            )
+            job_provisioning_warnings = job_warnings  # Collected for all_warnings later
+            if job_errors:
+                raise ValueError(f"Job provisioning failed:\n" + "\n".join(job_errors))
+
+            # Persist jobs to DB
+            if job_db_entries:
+                from dbrx_api.workflow.orchestrator.db_persist import persist_jobs_to_db
+
+                _jids = await persist_jobs_to_db(
+                    job_db_entries,
+                    share_pack_id,
+                    share_name_to_id,
+                    share_repo,
+                    job_repo,
+                    created_by,
+                    workspace_url=workspace_url,
+                )
+                logger.info(f"Persisted {len(_jids)} job(s) to DB after Step 6b")
+
         # Step 8: Apply deferred D2O token operations (rotation, expiry).
         # These run AFTER all other Databricks ops so that rollback of
         # recipients/shares/pipelines stays clean if those fail first.
@@ -2186,7 +2487,8 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                 all_unchanged = False
 
         # Collect all warnings from provisioning steps
-        all_warnings = list(recipient_warnings) + token_warnings
+        job_warns = job_provisioning_warnings if has_jobs else []
+        all_warnings = list(recipient_warnings) + token_warnings + job_warns
 
         # Build actionable warnings for any pipeline refresh/attachment failures
         num_refresh_failures = len(failed_refreshes)
@@ -2357,19 +2659,38 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
             )
 
         if pipeline_rollback_list:
-            logger.info("Rolling back pipeline changes in Databricks...")
-            try:
-                await asyncio.wait_for(
-                    asyncio.to_thread(_rollback_pipelines, pipeline_rollback_list, workspace_url),
-                    timeout=120,
-                )
-                logger.info("Pipeline rollback complete.")
-            except asyncio.TimeoutError:
-                logger.error(
-                    "Pipeline rollback timed out after 120s — some pipeline changes may not have been reverted."
-                )
-            except Exception as rb_err:
-                logger.error(f"Pipeline rollback failed: {rb_err}", exc_info=True)
+            # Separate job rollback items (dicts with type="job") from pipeline rollback items (tuples)
+            job_rollback_items = [i for i in pipeline_rollback_list if isinstance(i, dict) and i.get("type") == "job"]
+            pipeline_only_rollback = [
+                i for i in pipeline_rollback_list if not (isinstance(i, dict) and i.get("type") == "job")
+            ]
+
+            if pipeline_only_rollback:
+                logger.info("Rolling back pipeline changes in Databricks...")
+                try:
+                    await asyncio.wait_for(
+                        asyncio.to_thread(_rollback_pipelines, pipeline_only_rollback, workspace_url),
+                        timeout=120,
+                    )
+                    logger.info("Pipeline rollback complete.")
+                except asyncio.TimeoutError:
+                    logger.error(
+                        "Pipeline rollback timed out after 120s — some pipeline changes may not have been reverted."
+                    )
+                except Exception as rb_err:
+                    logger.error(f"Pipeline rollback failed: {rb_err}", exc_info=True)
+
+            if job_rollback_items:
+                logger.info(f"Rolling back {len(job_rollback_items)} job(s) in Databricks...")
+                for item in reversed(job_rollback_items):
+                    try:
+                        from dbrx_api.workflow.orchestrator.job_flow import _delete_databricks_job
+
+                        _delete_databricks_job(workspace_url, item["databricks_job_id"])
+                        logger.info(f"Rolled back job '{item.get('job_name', '?')}'")
+                    except Exception as job_rb_err:
+                        logger.error(f"Job rollback failed for '{item.get('job_name', '?')}': {job_rb_err}")
+                logger.info("Job rollback complete.")
 
         if share_rollback_list:
             logger.info("Rolling back share changes in Databricks...")

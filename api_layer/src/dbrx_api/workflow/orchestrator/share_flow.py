@@ -794,7 +794,8 @@ async def ensure_shares(
                 # pipeline refresh) belong in the share.  Force deferral regardless
                 # of the caller's defer_asset_additions flag.
                 share_has_pipelines = bool(share_config.get("pipelines"))
-                effective_defer = defer_asset_additions or share_has_pipelines
+                share_has_jobs = bool(share_config.get("jobs"))
+                effective_defer = defer_asset_additions or share_has_pipelines or share_has_jobs
 
                 if not effective_defer:
                     objects_dict = resolve_share_asset_types(desired_share_assets, workspace_url)
@@ -1073,7 +1074,8 @@ async def ensure_shares(
 
         # Governance guard (existing-share path): same logic as new-share path
         share_has_pipelines = bool(share_config.get("pipelines"))
-        effective_defer = defer_asset_additions or share_has_pipelines
+        share_has_jobs = bool(share_config.get("jobs"))
+        effective_defer = defer_asset_additions or share_has_pipelines or share_has_jobs
 
         # When deferring asset additions (or guarding against source assets),
         # the rollback tuple should record objects_added as empty.

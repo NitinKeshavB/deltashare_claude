@@ -941,6 +941,149 @@ async def persist_pipelines_to_db(
     return persisted_ids
 
 
+async def persist_jobs_to_db(
+    db_entries: List[Dict[str, Any]],
+    share_pack_id: UUID,
+    share_name_to_id: Dict[str, UUID],
+    share_repo: Any,
+    job_repo: Any,
+    created_by: str = "orchestrator",
+    workspace_url: Optional[str] = None,
+) -> List[UUID]:
+    """Persist job db_entries to the database. Returns list of persisted job_ids.
+
+    Mirrors persist_pipelines_to_db pattern:
+    - Resolves job_id by name + share match
+    - Resolves share_id from share_name_to_id or DB fallback
+    - For upgrade_new: creates new record with upgrade tracking fields
+    - For reuse: creates cross-share DB record
+    - For created: creates new job record
+    """
+    from uuid import uuid4
+
+    persisted_ids: List[UUID] = []
+    for entry in db_entries:
+        action = entry["action"]
+        job_name = entry["job_name"]
+        job_id = entry.get("job_id")
+        share_name = entry["share_name"]
+
+        # Resolve job_id by name + share
+        if not job_id:
+            try:
+                existing = await job_repo.list_by_job_name(job_name)
+                if existing:
+                    _target_share_id = share_name_to_id.get(share_name)
+                    same_share = (
+                        [r for r in existing if r.get("share_id") == _target_share_id] if _target_share_id else []
+                    )
+                    if same_share:
+                        job_id = same_share[0]["job_id"]
+                    elif action == "created" or action == "upgrade_new":
+                        pass  # Fresh entry
+                    else:
+                        job_id = existing[0]["job_id"]
+            except Exception:
+                pass
+
+        # Resolve share_id
+        share_id = share_name_to_id.get(share_name)
+        if not share_id:
+            try:
+                share_pack_shares = await share_repo.list_by_share_pack(share_pack_id)
+                match = next((s for s in share_pack_shares if s["share_name"] == share_name), None)
+                if match:
+                    share_id = match["share_id"]
+                else:
+                    all_share_records = await share_repo.list_by_share_name(share_name)
+                    for record in all_share_records:
+                        if record.get("share_pack_id") == share_pack_id:
+                            share_id = record["share_id"]
+                            break
+                    if not share_id and all_share_records:
+                        share_id = all_share_records[0]["share_id"]
+            except Exception:
+                pass
+
+        if not share_id:
+            logger.warning(f"Job DB write skipped for '{job_name}': no share_id found for share_name={share_name}")
+            continue
+
+        try:
+            if action in ("created", "upgrade_new", "reuse"):
+                change_reason = {
+                    "created": f"Created {entry.get('job_type', 'UNKNOWN')} job for "
+                    f"{entry.get('source_asset', '?')} → {entry.get('target_asset', '?')} "
+                    f"(share_pack: {share_pack_id})",
+                    "upgrade_new": entry.get("upgrade_reason", "Upgraded from share pack"),
+                    "reuse": f"Reused existing job '{job_name}' for share '{share_name}' "
+                    f"(share_pack: {share_pack_id})",
+                }.get(action, "Provisioned from share pack")
+
+                if action == "upgrade_new" and entry.get("source_schema"):
+                    change_reason += f" (auto-expanded from schema {entry['source_schema']})"
+
+                result_id = await job_repo.create_from_config(
+                    job_id=job_id or uuid4(),
+                    share_id=share_id,
+                    share_pack_id=share_pack_id,
+                    job_name=job_name,
+                    databricks_job_id=entry.get("databricks_job_id", ""),
+                    source_asset=entry.get("source_asset", ""),
+                    target_asset=entry.get("target_asset", ""),
+                    job_type=entry.get("job_type", "FULL_REFRESH"),
+                    load_strategy=entry.get("load_strategy", "full_refresh"),
+                    key_columns=entry.get("key_columns", ""),
+                    watermark_column=entry.get("watermark_column", ""),
+                    schedule_type=entry.get("schedule_type"),
+                    cron_expression=entry.get("cron_expression", ""),
+                    cron_timezone=entry.get("cron_timezone", "UTC"),
+                    serverless=entry.get("serverless", True),
+                    cluster_config=entry.get("cluster_config"),
+                    tags=entry.get("tags"),
+                    notification_list=entry.get("notification_list"),
+                    source_schema=entry.get("source_schema"),
+                    initial_run_status=entry.get("initial_run_status"),
+                    initial_run_at=entry.get("initial_run_at"),
+                    initial_run_error=entry.get("initial_run_error"),
+                    previous_job_name=entry.get("previous_job_name"),
+                    previous_databricks_job_id=entry.get("previous_databricks_job_id"),
+                    previous_load_strategy=entry.get("previous_load_strategy"),
+                    upgrade_reason=entry.get("upgrade_reason"),
+                    created_by=created_by,
+                    change_reason=change_reason,
+                )
+                persisted_ids.append(result_id)
+                logger.info(f"Persisted job '{job_name}' to DB ({action})")
+
+                # For upgrades: inactivate old job record and delete old Databricks job
+                if action == "upgrade_new":
+                    old_dbrx_id = entry.get("_old_databricks_job_id")
+                    old_job_name = entry.get("_old_job_name")
+                    if old_dbrx_id and old_job_name:
+                        # Soft-delete old DB records
+                        old_records = await job_repo.list_by_job_name(old_job_name, include_deleted=False)
+                        for old_rec in old_records:
+                            if old_rec.get("share_id") == share_id:
+                                await job_repo.soft_delete(
+                                    old_rec["job_id"],
+                                    created_by,
+                                    f"Inactivated: replaced by upgraded job '{job_name}'. "
+                                    f"Old databricks_job_id: {old_dbrx_id}, deleted from Databricks. "
+                                    f"Target asset preserved: {entry.get('target_asset', '?')}. "
+                                    f"(share_pack: {share_pack_id})",
+                                )
+                        # Delete old job from Databricks (LAST step)
+                        if workspace_url:
+                            from dbrx_api.workflow.orchestrator.job_flow import _delete_databricks_job
+
+                            _delete_databricks_job(workspace_url, old_dbrx_id)
+
+        except Exception as db_err:
+            logger.opt(exception=True).warning(f"Failed to persist job '{job_name}' ({action}) to DB: {db_err}")
+    return persisted_ids
+
+
 async def _sync_cross_share_pipeline_entries(
     pipeline_repo: Any,
     databricks_pipeline_id: str,

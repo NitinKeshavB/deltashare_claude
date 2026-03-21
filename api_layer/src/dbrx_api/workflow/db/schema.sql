@@ -475,6 +475,91 @@ CREATE INDEX IF NOT EXISTS idx_pipelines_databricks_job_id
 CREATE INDEX IF NOT EXISTS idx_pipelines_target_table
     ON deltashare.pipelines(target_table) WHERE is_current = true AND is_deleted = false;
 
+-- ────────────────────────────────────────────────────────────────────────────
+-- 11b. JOBS (Provisioned Databricks jobs - merge incremental / full refresh)
+-- ────────────────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS deltashare.jobs (
+    -- Surrogate key (PK)
+    record_id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+
+    -- Business key (stable across SCD2 versions)
+    job_id                  UUID NOT NULL,
+
+    -- Provenance / lineage
+    share_pack_id           UUID,                             -- Which share pack created/modified this job
+    share_id                UUID,                             -- Which share this job serves
+    request_source          VARCHAR(50) DEFAULT NULL,          -- Origin: share_pack, api, sync
+
+    -- Databricks identity
+    job_name                VARCHAR(255) NOT NULL,             -- Full job name in Databricks
+    databricks_job_id       VARCHAR(255),                      -- Set after creation in Databricks
+
+    -- Source → Target mapping (compliance: tracks what data flows where)
+    source_asset            VARCHAR(500) NOT NULL,             -- 3-tier source (catalog.schema.table)
+    target_asset            VARCHAR(500) NOT NULL,             -- 3-tier target (ext_cat.ext_sch.target_table)
+    source_schema           VARCHAR(500),                      -- 2-tier schema origin (NULL if 3-tier direct)
+
+    -- Job configuration
+    job_type                VARCHAR(30) NOT NULL,              -- MERGE_INCREMENTAL | FULL_REFRESH
+    load_strategy           VARCHAR(20) NOT NULL,              -- scd1 | scd2 | full_refresh
+    key_columns             VARCHAR(500),                      -- Comma-separated (NULL for full_refresh)
+    watermark_column        VARCHAR(255),                      -- sequence_by column (NULL for full_refresh)
+
+    -- Schedule
+    schedule_type           VARCHAR(20),                       -- CRON | NULL (no schedule)
+    cron_expression         VARCHAR(100),
+    cron_timezone           VARCHAR(100) DEFAULT 'UTC',
+
+    -- Notifications & tags
+    notification_list       JSONB DEFAULT '{}'::jsonb,         -- {on_start: [...], on_success: [...], on_failure: [...]}
+    tags                    JSONB DEFAULT '{}'::jsonb,          -- {key: value} pairs
+
+    -- Compute
+    serverless              BOOLEAN DEFAULT true,
+    cluster_config          JSONB DEFAULT NULL,                -- Cluster config when serverless=false
+
+    -- Job lifecycle tracking (compliance)
+    initial_run_status      VARCHAR(30),                       -- COMPLETED | FAILED | PENDING
+    initial_run_at          TIMESTAMPTZ,                       -- When first run was triggered
+    initial_run_error       TEXT,                              -- Error message if initial run failed
+
+    -- Upgrade tracking (compliance)
+    previous_job_name       VARCHAR(255),                      -- Set when job was upgraded from another
+    previous_databricks_job_id VARCHAR(255),                   -- Old Databricks job ID before upgrade
+    previous_load_strategy  VARCHAR(20),                       -- What the job was BEFORE upgrade
+    upgrade_reason          TEXT,                              -- e.g., "Upgraded from FULL_REFRESH to SCD2"
+
+    -- Soft delete flag
+    is_deleted              BOOLEAN NOT NULL DEFAULT false,
+
+    -- SCD Type 2 columns (full version history)
+    effective_from          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    effective_to            TIMESTAMPTZ NOT NULL DEFAULT 'infinity',
+    is_current              BOOLEAN NOT NULL DEFAULT true,
+    version                 INT NOT NULL DEFAULT 1,
+    created_by              VARCHAR(255) NOT NULL,
+    change_reason           VARCHAR(500) DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_jobs_current
+    ON deltashare.jobs(job_id) WHERE is_current = true;
+CREATE INDEX IF NOT EXISTS idx_jobs_active
+    ON deltashare.jobs(job_id) WHERE is_current = true AND is_deleted = false;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_name
+    ON deltashare.jobs(job_name) WHERE is_current = true AND is_deleted = false;
+CREATE INDEX IF NOT EXISTS idx_jobs_databricks_job_id
+    ON deltashare.jobs(databricks_job_id) WHERE is_current = true AND is_deleted = false;
+CREATE INDEX IF NOT EXISTS idx_jobs_source_asset
+    ON deltashare.jobs(source_asset) WHERE is_current = true AND is_deleted = false;
+CREATE INDEX IF NOT EXISTS idx_jobs_source_schema
+    ON deltashare.jobs(source_schema) WHERE is_current = true AND is_deleted = false AND source_schema IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_jobs_target_asset
+    ON deltashare.jobs(target_asset) WHERE is_current = true AND is_deleted = false;
+CREATE INDEX IF NOT EXISTS idx_jobs_share_pack
+    ON deltashare.jobs(share_pack_id) WHERE is_current = true AND share_pack_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_jobs_share
+    ON deltashare.jobs(share_id) WHERE is_current = true;
+
 -- ════════════════════════════════════════════════════════════════════════════
 -- APPEND-ONLY TABLES (Immutable event logs)
 -- ════════════════════════════════════════════════════════════════════════════

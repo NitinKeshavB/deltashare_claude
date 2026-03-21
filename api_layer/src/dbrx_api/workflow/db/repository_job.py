@@ -1,0 +1,378 @@
+"""
+Job Repository
+
+Repository for Databricks job CRUD operations with SCD Type 2 tracking.
+Mirrors PipelineRepository pattern for consistency.
+"""
+
+import json
+from typing import Any
+from typing import Dict
+from typing import List
+from typing import Optional
+from typing import Union
+from uuid import UUID
+from uuid import uuid4
+
+import asyncpg
+from dbrx_api.workflow.db.repository_base import BaseRepository
+from dbrx_api.workflow.db.scd2 import _normalize_row
+
+NotificationData = Union[List[str], Dict[str, List[str]], None]
+
+
+def _normalize_json_data(data: Any) -> Any:
+    """Normalize data for consistent JSON serialization."""
+    if isinstance(data, list):
+        try:
+            unique_items = list(dict.fromkeys(data))
+            return sorted(unique_items)
+        except TypeError:
+            return list(dict.fromkeys(data))
+    elif isinstance(data, dict):
+        return {k: _normalize_json_data(v) for k, v in data.items()}
+    else:
+        return data
+
+
+class JobRepository(BaseRepository):
+    """Job repository with domain-specific queries."""
+
+    def __init__(self, pool: asyncpg.Pool):
+        super().__init__(pool, "jobs", "job_id")
+
+    async def create_from_config(
+        self,
+        job_id: UUID,
+        share_id: UUID,
+        share_pack_id: UUID,
+        job_name: str,
+        databricks_job_id: str,
+        source_asset: str,
+        target_asset: str,
+        job_type: str,
+        load_strategy: str,
+        key_columns: str = "",
+        watermark_column: str = "",
+        schedule_type: Optional[str] = None,
+        cron_expression: str = "",
+        cron_timezone: str = "UTC",
+        serverless: bool = True,
+        cluster_config: Optional[Dict[str, Any]] = None,
+        tags: Optional[Dict[str, str]] = None,
+        notification_list: NotificationData = None,
+        source_schema: Optional[str] = None,
+        initial_run_status: Optional[str] = None,
+        initial_run_at: Optional[str] = None,
+        initial_run_error: Optional[str] = None,
+        previous_job_name: Optional[str] = None,
+        previous_databricks_job_id: Optional[str] = None,
+        previous_load_strategy: Optional[str] = None,
+        upgrade_reason: Optional[str] = None,
+        created_by: str = "orchestrator",
+        change_reason: str = "Provisioned from share pack",
+    ) -> UUID:
+        """Create a new job from provisioning.
+
+        When multiple shares reference the same Databricks job, each share
+        gets its own independent DB row (distinct job_id). This mirrors
+        pipeline cross-share behavior.
+        """
+        existing = await self.list_by_job_name(job_name)
+        if existing:
+            same_share = [r for r in existing if r.get("share_id") == share_id]
+            if same_share:
+                job_id = same_share[0]["job_id"]
+        else:
+            deleted = await self.list_by_job_name(job_name, include_deleted=True)
+            if deleted:
+                same_share_deleted = [r for r in deleted if r.get("share_id") == share_id]
+                if same_share_deleted:
+                    job_id = same_share_deleted[0]["job_id"]
+
+        _notif_default: Any = {} if notification_list is None else notification_list
+        fields: Dict[str, Any] = {
+            "share_id": share_id,
+            "share_pack_id": share_pack_id,
+            "job_name": job_name,
+            "databricks_job_id": databricks_job_id or "",
+            "source_asset": source_asset,
+            "target_asset": target_asset,
+            "source_schema": source_schema,
+            "job_type": job_type,
+            "load_strategy": load_strategy,
+            "key_columns": key_columns or "",
+            "watermark_column": watermark_column or "",
+            "schedule_type": schedule_type,
+            "cron_expression": cron_expression or "",
+            "cron_timezone": cron_timezone or "UTC",
+            "serverless": serverless,
+            "cluster_config": json.dumps(_normalize_json_data(cluster_config or {})) if cluster_config else None,
+            "tags": json.dumps(_normalize_json_data(tags or {})),
+            "notification_list": json.dumps(_normalize_json_data(_notif_default)),
+            "initial_run_status": initial_run_status,
+            "initial_run_at": initial_run_at,
+            "initial_run_error": initial_run_error,
+            "previous_job_name": previous_job_name,
+            "previous_databricks_job_id": previous_databricks_job_id,
+            "previous_load_strategy": previous_load_strategy,
+            "upgrade_reason": upgrade_reason,
+            "is_deleted": False,
+            "request_source": "share_pack",
+        }
+
+        return await self.create_or_update(job_id, fields, created_by, change_reason)
+
+    async def upsert_from_config(
+        self,
+        share_id: UUID,
+        share_pack_id: UUID,
+        job_name: str,
+        databricks_job_id: str,
+        source_asset: str,
+        target_asset: str,
+        job_type: str,
+        load_strategy: str,
+        key_columns: str = "",
+        watermark_column: str = "",
+        schedule_type: Optional[str] = None,
+        cron_expression: str = "",
+        cron_timezone: str = "UTC",
+        serverless: bool = True,
+        cluster_config: Optional[Dict[str, Any]] = None,
+        tags: Optional[Dict[str, str]] = None,
+        notification_list: NotificationData = None,
+        source_schema: Optional[str] = None,
+        initial_run_status: Optional[str] = None,
+        initial_run_at: Optional[str] = None,
+        initial_run_error: Optional[str] = None,
+        previous_job_name: Optional[str] = None,
+        previous_databricks_job_id: Optional[str] = None,
+        previous_load_strategy: Optional[str] = None,
+        upgrade_reason: Optional[str] = None,
+        created_by: str = "orchestrator",
+        job_id: Optional[UUID] = None,
+    ) -> UUID:
+        """Create or update a job in the data model (SCD2 + audit trail).
+
+        Resolves job_id by matching share_id so that different shares
+        referencing the same job_name get independent DB rows.
+        """
+        if job_id is None:
+            existing_list = await self.list_by_share_pack(share_pack_id)
+            match = next(
+                (
+                    r
+                    for r in existing_list
+                    if r.get("job_name") == job_name and r.get("share_id") == share_id
+                ),
+                None,
+            )
+            if not match:
+                all_records = await self.list_by_job_name(job_name)
+                same_share = [r for r in all_records if r.get("share_id") == share_id]
+                match = same_share[0] if same_share else None
+            if not match:
+                deleted_records = await self.list_by_job_name(job_name, include_deleted=True)
+                same_share_deleted = [r for r in deleted_records if r.get("share_id") == share_id]
+                match = same_share_deleted[0] if same_share_deleted else None
+            job_id = match["job_id"] if match else uuid4()
+            is_update = match is not None
+        else:
+            is_update = await self.exists(job_id)
+        change_reason = "Updated from share pack provisioning" if is_update else "Provisioned from share pack"
+        _notif_default: Any = {} if notification_list is None else notification_list
+        fields: Dict[str, Any] = {
+            "share_id": share_id,
+            "share_pack_id": share_pack_id,
+            "job_name": job_name,
+            "databricks_job_id": databricks_job_id or "",
+            "source_asset": source_asset,
+            "target_asset": target_asset,
+            "source_schema": source_schema,
+            "job_type": job_type,
+            "load_strategy": load_strategy,
+            "key_columns": key_columns or "",
+            "watermark_column": watermark_column or "",
+            "schedule_type": schedule_type,
+            "cron_expression": cron_expression or "",
+            "cron_timezone": cron_timezone or "UTC",
+            "serverless": serverless,
+            "cluster_config": json.dumps(_normalize_json_data(cluster_config or {})) if cluster_config else None,
+            "tags": json.dumps(_normalize_json_data(tags or {})),
+            "notification_list": json.dumps(_normalize_json_data(_notif_default)),
+            "initial_run_status": initial_run_status,
+            "initial_run_at": initial_run_at,
+            "initial_run_error": initial_run_error,
+            "previous_job_name": previous_job_name,
+            "previous_databricks_job_id": previous_databricks_job_id,
+            "previous_load_strategy": previous_load_strategy,
+            "upgrade_reason": upgrade_reason,
+            "is_deleted": False,
+            "request_source": "share_pack",
+        }
+        return await self.create_or_update(job_id, fields, created_by, change_reason)
+
+    # ── Query methods ────────────────────────────────────────────────────
+
+    async def list_by_job_name(
+        self,
+        job_name: str,
+        include_deleted: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """Get all current job records with this job_name."""
+        deleted_filter = "" if include_deleted else "AND is_deleted = false"
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                f"""
+                SELECT * FROM deltashare.jobs
+                WHERE job_name = $1 AND is_current = true {deleted_filter}
+                ORDER BY share_pack_id NULLS LAST
+                """,
+                job_name,
+            )
+            return [_normalize_row(dict(row)) for row in rows]
+
+    async def list_by_job_name_pattern(
+        self,
+        pattern: str,
+        include_deleted: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """Get all job records matching a LIKE pattern (for version suffix detection)."""
+        deleted_filter = "" if include_deleted else "AND is_deleted = false"
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                f"""
+                SELECT * FROM deltashare.jobs
+                WHERE job_name LIKE $1 AND is_current = true {deleted_filter}
+                ORDER BY job_name
+                """,
+                pattern,
+            )
+            return [_normalize_row(dict(row)) for row in rows]
+
+    async def list_by_source_asset(
+        self,
+        source_asset: str,
+        include_deleted: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """Get all current job records for a source asset."""
+        deleted_filter = "" if include_deleted else "AND is_deleted = false"
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                f"""
+                SELECT * FROM deltashare.jobs
+                WHERE source_asset = $1 AND is_current = true {deleted_filter}
+                ORDER BY job_name
+                """,
+                source_asset,
+            )
+            return [_normalize_row(dict(row)) for row in rows]
+
+    async def list_by_source_schema(
+        self,
+        source_schema: str,
+        include_deleted: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """Get all current job records expanded from a schema."""
+        deleted_filter = "" if include_deleted else "AND is_deleted = false"
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                f"""
+                SELECT * FROM deltashare.jobs
+                WHERE source_schema = $1 AND is_current = true {deleted_filter}
+                ORDER BY job_name
+                """,
+                source_schema,
+            )
+            return [_normalize_row(dict(row)) for row in rows]
+
+    async def list_by_target_asset(
+        self,
+        target_asset: str,
+        include_deleted: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """Get all current job records for a target asset."""
+        deleted_filter = "" if include_deleted else "AND is_deleted = false"
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                f"""
+                SELECT * FROM deltashare.jobs
+                WHERE target_asset = $1 AND is_current = true {deleted_filter}
+                ORDER BY job_name
+                """,
+                target_asset,
+            )
+            return [_normalize_row(dict(row)) for row in rows]
+
+    async def list_by_databricks_job_id(
+        self,
+        databricks_job_id: str,
+        include_deleted: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """Get all current job records for a Databricks job ID (cross-share check)."""
+        deleted_filter = "" if include_deleted else "AND is_deleted = false"
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                f"""
+                SELECT * FROM deltashare.jobs
+                WHERE databricks_job_id = $1 AND is_current = true {deleted_filter}
+                ORDER BY job_name
+                """,
+                databricks_job_id,
+            )
+            return [_normalize_row(dict(row)) for row in rows]
+
+    async def list_by_share_pack(
+        self,
+        share_pack_id: UUID,
+    ) -> List[Dict[str, Any]]:
+        """Get all jobs for a share pack."""
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT * FROM deltashare.jobs
+                WHERE share_pack_id = $1 AND is_current = true AND is_deleted = false
+                ORDER BY job_name
+                """,
+                share_pack_id,
+            )
+            return [_normalize_row(dict(row)) for row in rows]
+
+    async def list_by_share_id(
+        self,
+        share_id: UUID,
+    ) -> List[Dict[str, Any]]:
+        """Get all active jobs for a given share_id."""
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT * FROM deltashare.jobs
+                WHERE share_id = $1 AND is_current = true AND is_deleted = false
+                ORDER BY job_name
+                """,
+                share_id,
+            )
+            return [_normalize_row(dict(row)) for row in rows]
+
+    async def list_by_share_name(
+        self,
+        share_name: str,
+        include_deleted: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """Get all active jobs associated with a share, looked up by share name."""
+        deleted_filter = "" if include_deleted else "AND j.is_deleted = false"
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                f"""
+                SELECT j.* FROM deltashare.jobs j
+                WHERE j.share_id IN (
+                    SELECT DISTINCT share_id FROM deltashare.shares
+                    WHERE share_name = $1
+                )
+                AND j.is_current = true {deleted_filter}
+                ORDER BY j.job_name
+                """,
+                share_name,
+            )
+            return [_normalize_row(dict(row)) for row in rows]

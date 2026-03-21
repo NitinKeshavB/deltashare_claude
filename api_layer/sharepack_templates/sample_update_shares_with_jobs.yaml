@@ -1,0 +1,166 @@
+# ============================================================================
+# Share Pack -- UPDATE Strategy: Shares + Jobs
+# ============================================================================
+#
+# Modifies existing shares and their jobs.
+#
+# SCHEDULE UPDATES:
+#   Change cron/timezone: provide schedule: { cron: "...", timezone: "..." }
+#   Remove schedule:      schedule: { action: remove }
+#   (Job stays, just unscheduled -- can be manually triggered or re-scheduled)
+#
+# NOTIFICATION BEHAVIOR (APPEND-ONLY):
+#   notification:           merges with existing (never replaces)
+#   notification_to_add:    appends to existing recipients
+#   notification_to_remove: dict keyed by on_failure, on_start, on_success
+#   notification_type:      which events to target [start, failure, success]
+#                           default: failure, success
+#
+# TAG BEHAVIOR (APPEND-ONLY):
+#   tags: {key: value}       -- merges with existing (same key overwrites, new key added)
+#   tags_to_remove: [key]    -- explicit removal by key name
+#   Omitting tags entirely -> existing tags CARRIED FORWARD (never wiped)
+#
+# LOAD STRATEGY UPGRADE (SAFE):
+#   full_refresh -> scd1/scd2: Creates NEW versioned job (_v2, _v3)
+#     Step 1: Create new job writing to SAME target table
+#     Step 2: Run new job, verify it works
+#     Step 3: Verify target asset still in share
+#     Step 4: Inactivate old job in DB (audit trail)
+#     Step 5: Delete old job from Databricks (LAST step)
+#     Target table is NEVER dropped or detached during upgrade.
+#
+# COMPUTE SWITCHING (IN-PLACE):
+#   serverless -> cluster: jobs.update() in place (no new job)
+#   cluster -> serverless: jobs.update() in place (no new job)
+#
+# CARRY-FORWARD GUARANTEE:
+#   Any field NOT specified in UPDATE YAML is carried forward from existing config.
+#   Tags, notifications, schedule, cluster_config -- all preserved if not mentioned.
+#
+# IMMUTABLE FIELDS (cannot change via UPDATE):
+#   source_asset  -- once set, cannot be reassigned
+#   target_asset  -- compliance anchor, cannot be moved
+#
+# ADDING NEW ASSETS:
+#   share_assets_to_add + new job entry -> creates new job for new asset
+#
+# REMOVING ASSETS:
+#   share_assets_to_remove -> deletes associated job + target (see DELETE template)
+#
+# ============================================================================
+
+metadata:
+  requestor: jane.smith@jll.com
+  tenant: "Global Data Platform"
+  project_name: "JLL Enterprise Data Share"
+  strategy: "UPDATE"
+  delta_share_region: "AM"
+  workspace_url: "https://adb-1234567890123456.12.azuredatabricks.net"
+  approver_status: approved
+  servicenow: "INC0054321"
+
+share:
+  # ── Various update scenarios on the same share ─────────────────────────
+  - name: analytics_share
+
+    # Add a new asset to the share (with a new job)
+    share_assets_to_add:
+      - main_catalog.sales.new_product_metrics
+
+    jobs:
+      # ── Update schedule (in-place, no new job) ─────────────────────────
+      - job_name_prefix: orders_sync
+        source_asset: main_catalog.sales.customer_orders
+        schedule:
+          cron: "0 0 1 * * ?"                     # Changed from 2am to 1am
+          timezone: "America/New_York"
+
+      # ── Add notifications (append-only) ────────────────────────────────
+      - job_name_prefix: revenue_sync
+        source_asset: main_catalog.sales.revenue_view
+        notification_to_add:
+          - sre-team@jll.com
+          - data-quality@jll.com
+        notification_type:                        # Only add to failure events
+          - failure
+
+      # ── Remove notifications ───────────────────────────────────────────
+      - job_name_prefix: revenue_sync
+        source_asset: main_catalog.sales.revenue_view
+        notification_to_remove:
+          on_failure:
+            - old-ops@jll.com
+          on_start:
+            - noisy-alerts@jll.com
+
+      # ── Remove schedule (unschedule, keep job) ─────────────────────────
+      - job_name_prefix: adhoc_sync
+        source_asset: main_catalog.sales.adhoc_report
+        schedule:
+          action: remove                          # Job stays but no longer auto-runs
+
+      # ── Add tags (append-only, existing preserved) ─────────────────────
+      - job_name_prefix: orders_sync
+        source_asset: main_catalog.sales.customer_orders
+        tags:
+          updated_by: q2_review                   # New tag added
+          env: production                         # Existing key overwritten
+          # All other existing tags remain untouched
+
+      # ── Remove specific tags by key ────────────────────────────────────
+      - job_name_prefix: orders_sync
+        source_asset: main_catalog.sales.customer_orders
+        tags_to_remove:
+          - deprecated_tag                        # These keys removed
+          - old_env                               # Other tags stay
+
+      # ── Switch compute: serverless -> cluster (in-place update) ────────
+      - job_name_prefix: revenue_sync
+        source_asset: main_catalog.sales.revenue_view
+        serverless: false
+        cluster_config:
+          spark_version: "15.4.x-scala2.12"
+          node_type_id: Standard_D8s_v3
+          autoscale:
+            min_workers: 2
+            max_workers: 10
+
+      # ── Switch compute: cluster -> serverless (in-place update) ────────
+      # - job_name_prefix: heavy_sync
+      #   source_asset: main_catalog.sales.large_fact_table
+      #   serverless: true
+      #   # cluster_config is cleared automatically when serverless: true
+
+      # ── Upgrade load strategy: full_refresh -> scd2 (SAFE UPGRADE) ────
+      #    Creates new versioned job: revenue_sync_sales_revenue_view_v2
+      #    Old job deleted ONLY after new job confirmed working
+      #    Target table preserved throughout -- NEVER dropped
+      - job_name_prefix: revenue_sync
+        source_asset: main_catalog.sales.revenue_view
+        load_strategy: "scd2"                     # Was full_refresh
+        key_columns: "view_id,date"               # New -- required for scd2
+        watermark_column: "last_modified"          # New -- required for scd2
+        schedule:
+          cron: "0 0 3 * * ?"
+          timezone: "UTC"
+
+      # ── New job for newly added asset ──────────────────────────────────
+      - job_name_prefix: product_metrics_sync
+        source_asset: main_catalog.sales.new_product_metrics
+        load_strategy: "scd1"
+        key_columns: "product_id"
+        watermark_column: "last_updated"
+        schedule:
+          cron: "0 0 6 * * ?"
+          timezone: "UTC"
+        notification:
+          - product-team@jll.com
+        serverless: true
+
+  # ── Remove assets from a share (jobs cleaned up automatically) ─────────
+  - name: analytics_share
+    share_assets_to_remove:
+      - main_catalog.sales.old_deprecated_table   # 3-tier: job deleted silently
+    # target_assets_to_remove:                     # Alternative: precise by target name
+    #   - tgt_catalog.tgt_schema.ds_old_deprecated_table

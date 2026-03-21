@@ -1,0 +1,300 @@
+# ============================================================================
+# Share Pack -- NEW Strategy: Shares + Jobs (Databricks Merge Jobs)
+# ============================================================================
+#
+# Creates shares with Databricks jobs for automated data sync.
+# Jobs support tables, views, and entire schemas (unlike DLT pipelines which
+# require Change Data Feed on source).
+#
+# JOB TYPES:
+#   Merge Incremental (SCD1/SCD2): Requires key_columns + watermark_column
+#   Full Refresh: Drop + reload target on every run (default for schemas)
+#
+# LOAD STRATEGIES:
+#   "scd1"         -- Upsert (overwrite matching rows, no history)
+#   "scd2"         -- Slowly changing dimension (track history)
+#   "full_refresh" -- Drop + recreate target on every run
+#   (auto-detected): If no load_strategy + no key_columns/watermark -> full_refresh
+#                    If key_columns + watermark provided -> scd1
+#
+# SCHEMA DISCOVERY (2-tier source_asset):
+#   Auto-discovers all tables/views in the schema at upload + provisioning time.
+#   Each object gets its own full_refresh job unless object_overrides specify otherwise.
+#   Objects already covered by existing jobs are SKIPPED (no duplicates).
+#
+# TARGET NAMING:
+#   With prefix:    {ext_catalog}.{ext_schema}.{prefix_assetname}_{object_name}
+#   Without prefix: {ext_catalog}.{ext_schema}.{object_name}
+#   Target collision: Error if target exists externally (not managed by DeltaShare).
+#                     Reuse if target is tracked in our DB (cross-share).
+#
+# JOB NAMING:
+#   {job_name_prefix}_{schema}_{object_name}
+#   e.g. "orders_sync" + "cat.sales.orders" -> "orders_sync_sales_orders"
+#
+# COMPUTE:
+#   serverless: true  -- Databricks serverless (default)
+#   serverless: false -- Custom cluster (auto-defaults if cluster_config omitted)
+#
+# NOTIFICATIONS (APPEND-ONLY):
+#   notification: [...]      -- email/AD group list (default: failure, success)
+#   notification_type: [start, failure, success] -- which events
+#
+# TAGS (APPEND-ONLY):
+#   tags: {key: value} -- key-value pairs (dict, not list)
+#
+# REUSE:
+#   reuse: true -- attach an existing Databricks job (no modifications)
+#   Cross-share: job serves multiple shares, protected on delete.
+#
+# COEXISTENCE:
+#   A share can have BOTH pipelines AND jobs -- but each source asset
+#   must be covered by exactly one mechanism (not both).
+#
+# INITIAL RUN:
+#   Every job runs immediately after creation. If the initial run fails,
+#   the share pack completes with WARNINGS (job stays, user fixes and resubmits).
+#
+# ============================================================================
+
+metadata:
+  requestor: jane.smith@jll.com
+  tenant: "Global Data Platform"
+  project_name: "JLL Enterprise Data Share"
+  strategy: "NEW"
+  delta_share_region: "AM"
+  workspace_url: "https://adb-1234567890123456.12.azuredatabricks.net"
+  approver_status: approved
+  servicenow: "INC0012345"
+
+share:
+  # ── Share with multiple job types ──────────────────────────────────────
+  - name: analytics_share
+    description: "Analytics data share with job-based sync"
+    share_assets:
+      - main_catalog.sales.customer_orders       # 3-tier: table
+      - main_catalog.sales.revenue_view           # 3-tier: view
+      - main_catalog.finance                      # 2-tier: entire schema
+    recipients:
+      - partner_acme_d2o
+    delta_share:
+      ext_catalog_name: tgt_catalog
+      ext_schema_name: tgt_schema
+      prefix_assetname: ds_                       # Target: tgt_catalog.tgt_schema.ds_{object}
+      tags:
+        - production
+    jobs:
+      # ── 3-tier with keys + watermark = MERGE INCREMENTAL (SCD1) ──────
+      - job_name_prefix: orders_sync
+        source_asset: main_catalog.sales.customer_orders
+        load_strategy: "scd1"                     # Upsert (overwrite matches)
+        key_columns: "order_id"                   # Primary key(s), comma-separated
+        watermark_column: "updated_at"            # sequence_by column for incremental
+        schedule:
+          cron: "0 0 2 * * ?"                     # Quartz 6-field: sec min hr dom mon dow
+          timezone: "America/New_York"
+        notification:
+          - analytics-team@jll.com
+        notification_type:                        # Only failure + success (not start)
+          - failure
+          - success
+        tags:
+          team: analytics
+          env: production
+        serverless: true                          # Default: true
+
+      # ── 3-tier with keys + watermark = MERGE INCREMENTAL (SCD2) ──────
+      #    SCD2 tracks full history with effective_from/effective_to dates
+      # - job_name_prefix: orders_scd2_sync
+      #   source_asset: main_catalog.sales.customer_orders
+      #   load_strategy: "scd2"
+      #   key_columns: "order_id"
+      #   watermark_column: "updated_at"
+      #   schedule:
+      #     cron: "0 0 2 * * ?"
+      #     timezone: "America/New_York"
+      #   serverless: true
+
+      # ── 3-tier WITHOUT keys/watermark = FULL REFRESH ─────────────────
+      #    No key_columns/watermark -> auto-detected as full_refresh
+      - job_name_prefix: revenue_sync
+        source_asset: main_catalog.sales.revenue_view
+        load_strategy: "full_refresh"             # Explicit (or omit for auto-detect)
+        schedule:
+          cron: "0 0 3 * * ?"
+          timezone: "UTC"
+        serverless: true
+
+      # ── 3-tier with auto-detected load_strategy ──────────────────────
+      #    No load_strategy field + no keys/watermark = full_refresh
+      # - job_name_prefix: auto_refresh
+      #   source_asset: main_catalog.sales.some_view
+      #   schedule:
+      #     cron: "0 0 4 * * ?"
+      #     timezone: "UTC"
+      #   serverless: true
+
+      # ── 2-tier (schema) = AUTO-DISCOVER + FULL REFRESH each object ───
+      #    System queries Databricks to list all tables/views in schema.
+      #    Creates one job per object (e.g., 10 objects -> 10 jobs).
+      #    Objects already covered by other jobs are SKIPPED.
+      - job_name_prefix: finance_sync
+        source_asset: main_catalog.finance        # 2-tier = schema-level
+        # load_strategy defaults to full_refresh for all discovered objects
+        schedule:
+          cron: "0 0 4 * * ?"
+          timezone: "UTC"
+        notification:
+          - finance-team@jll.com
+        serverless: true
+
+      # ── No schedule (job exists but not scheduled) ───────────────────
+      #    Omit schedule entirely -> job created but not auto-run
+      # - job_name_prefix: manual_only
+      #   source_asset: main_catalog.sales.adhoc_report
+      #   load_strategy: "full_refresh"
+      #   serverless: true
+
+  # ── Share with schema + object_overrides ───────────────────────────────
+  #    Default: all objects get full_refresh
+  #    Override: specific objects get incremental (scd1/scd2)
+  - name: finance_detail_share
+    share_assets:
+      - main_catalog.finance
+    recipients:
+      - internal_analytics_d2d
+    delta_share:
+      ext_catalog_name: finance_tgt
+      ext_schema_name: shared_finance
+      # No prefix_assetname -> target = finance_tgt.shared_finance.{object_name}
+    jobs:
+      - job_name_prefix: finance_custom
+        source_asset: main_catalog.finance        # Schema: all objects discovered
+        object_overrides:                         # Specific objects get custom config
+          - name: main_catalog.finance.revenue_summary
+            load_strategy: "scd2"
+            key_columns: "txn_id"
+            watermark_column: "updated_at"
+          - name: main_catalog.finance.expense_report
+            load_strategy: "scd1"
+            key_columns: "report_id"
+            watermark_column: "modified_date"
+        # All other objects in main_catalog.finance -> full_refresh (default)
+        schedule:
+          cron: "0 0 5 * * ?"
+          timezone: "UTC"
+        serverless: true
+
+  # ── Share with non-serverless (cluster) job ────────────────────────────
+  - name: heavy_compute_share
+    share_assets:
+      - main_catalog.sales.large_fact_table
+    recipients:
+      - partner_acme_d2o
+    delta_share:
+      ext_catalog_name: warehouse_tgt
+      ext_schema_name: shared_analytics
+    jobs:
+      - job_name_prefix: heavy_sync
+        source_asset: main_catalog.sales.large_fact_table
+        load_strategy: "scd2"
+        key_columns: "fact_id,date_key"
+        watermark_column: "updated_at"
+        serverless: false                         # Use dedicated cluster
+        cluster_config:                           # Auto-defaults if omitted:
+          spark_version: "15.4.x-scala2.12"       #   spark_version: 15.4.x-scala2.12
+          node_type_id: Standard_D8s_v3           #   node_type_id: Standard_D4s_v3
+          driver_node_type_id: Standard_D8s_v3    #   driver_node_type_id: Standard_D4s_v3
+          autoscale:                              #   autoscale: min=1, max=5
+            min_workers: 2
+            max_workers: 10
+        schedule:
+          cron: "0 0 1 * * ?"
+          timezone: "UTC"
+        notification:
+          - data-engineering@jll.com
+        tags:
+          cost_center: heavy_compute
+          priority: high
+
+  # ── Share with ext_catalog/ext_schema override per job ─────────────────
+  - name: multi_target_share
+    share_assets:
+      - main_catalog.sales.daily_transactions
+      - main_catalog.finance.revenue_summary
+    recipients:
+      - internal_analytics_d2d
+    delta_share:
+      ext_catalog_name: default_catalog           # Default for all jobs
+      ext_schema_name: default_schema
+    jobs:
+      # Uses share-level defaults
+      - job_name_prefix: txn_default
+        source_asset: main_catalog.sales.daily_transactions
+        load_strategy: "full_refresh"
+        schedule:
+          cron: "0 0 2 * * ?"
+          timezone: "UTC"
+        serverless: true
+        # Target: default_catalog.default_schema.daily_transactions
+
+      # Overrides to different catalog/schema
+      - job_name_prefix: revenue_override
+        source_asset: main_catalog.finance.revenue_summary
+        load_strategy: "scd1"
+        key_columns: "txn_id"
+        watermark_column: "updated_at"
+        ext_catalog_name: finance_catalog         # Override target catalog
+        ext_schema_name: finance_schema           # Override target schema
+        schedule:
+          cron: "0 0 4 * * ?"
+          timezone: "UTC"
+        serverless: true
+        # Target: finance_catalog.finance_schema.revenue_summary
+
+  # ── Share with reuse (attach existing Databricks job) ──────────────────
+  - name: reuse_share
+    share_assets:
+      - main_catalog.ops.operational_metrics
+    recipients:
+      - internal_analytics_d2d
+    delta_share:
+      ext_catalog_name: ops_catalog
+      ext_schema_name: shared_ops
+    jobs:
+      - job_name_prefix: ops_metrics_existing
+        reuse: true                               # Attach existing job, no modifications
+        source_asset: main_catalog.ops.operational_metrics
+        # All other fields (schedule, notifications, tags, compute) come from
+        # the existing job -- DO NOT specify them with reuse: true
+
+  # ── Share with BOTH pipelines AND jobs (different assets) ──────────────
+  #    Each source asset must be in EITHER pipelines or jobs, not both
+  - name: mixed_share
+    share_assets:
+      - main_catalog.cdf_enabled.streaming_table  # -> pipeline (needs CDF)
+      - main_catalog.reporting.dashboard_view      # -> job (view, no CDF needed)
+    recipients:
+      - internal_analytics_d2d
+    delta_share:
+      ext_catalog_name: mixed_tgt
+      ext_schema_name: shared_data
+    pipelines:
+      # CDF-enabled table -> DLT pipeline
+      - name_prefix: cdf_stream_sync
+        source_asset: main_catalog.cdf_enabled.streaming_table
+        scd_type: "2"
+        key_columns: "id"
+        schedule:
+          cron: "0 0 7 * * ?"
+          timezone: "UTC"
+        serverless: true
+    jobs:
+      # View -> Databricks job (no CDF required)
+      - job_name_prefix: dashboard_sync
+        source_asset: main_catalog.reporting.dashboard_view
+        load_strategy: "full_refresh"
+        schedule:
+          cron: "0 0 8 * * ?"
+          timezone: "UTC"
+        serverless: true

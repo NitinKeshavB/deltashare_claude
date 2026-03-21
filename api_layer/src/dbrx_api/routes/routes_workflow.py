@@ -179,6 +179,30 @@ async def upload_and_validate_sharepack(
             logger.error(f"Strategy detection failed: {e}", exc_info=True)
             validation_warnings = [f"Could not auto-detect strategy: {str(e)}. Using '{user_strategy}' as specified."]
 
+    # 3b. Expand schema-level jobs at upload time (early validation)
+    #     2-tier source_assets in job configs are expanded to concrete objects
+    #     for naming collision checks and cross-mechanism overlap detection.
+    if user_strategy != "DELETE" and config.share:
+        has_schema_jobs = any(
+            any(j.source_asset and len(j.source_asset.split(".")) == 2 and not j.reuse for j in share.jobs)
+            for share in config.share
+        )
+        if has_schema_jobs:
+            try:
+                from dbrx_api.workflow.parsers.parser_factory import expand_schema_jobs_at_upload
+
+                schema_expansion_warnings = await expand_schema_jobs_at_upload(config, workspace_url)
+                if schema_expansion_warnings:
+                    validation_warnings.extend(schema_expansion_warnings)
+                    logger.info(f"Schema expansion warnings: {schema_expansion_warnings}")
+            except ValueError as schema_err:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Schema expansion validation failed: {str(schema_err)}",
+                )
+            except Exception as schema_err:
+                logger.warning(f"Schema expansion at upload skipped: {schema_err}")
+
     # 4. Store in database (with deduplication)
     from dbrx_api.workflow.db.repository_share_pack import SharePackRepository
 
