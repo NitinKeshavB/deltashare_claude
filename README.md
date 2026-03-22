@@ -1,6 +1,6 @@
 # DeltaShare Enterprise Application
 
-Enterprise MVP application enabling data engineering teams to share Databricks assets (tables, views, streaming tables, materialized views, and notebooks) with internal and external clients.
+Enterprise MVP application enabling data engineering teams to share Databricks assets (tables, views, streaming tables, materialized views, and notebooks) with internal and external clients. Supports automated provisioning via YAML/Excel share packs with DLT pipelines and/or Databricks merge jobs for data sync.
 
 ## Overview
 
@@ -47,10 +47,19 @@ JLLT-EDP-DeltaShare/
 │   │   ├── monitoring/            # Logging (Blob, PostgreSQL, Datadog)
 │   │   ├── metrics/               # Pipeline metrics collection
 │   │   ├── workflow/              # Workflow provisioning system
-│   │   │   ├── models/            # Pydantic models (share pack, tenant, etc.)
+│   │   │   ├── models/            # Pydantic models (share pack, tenant, job, etc.)
+│   │   │   │   ├── share_pack.py  # SharePackConfig, ShareConfig, PipelineConfig
+│   │   │   │   └── job.py         # JobConfig, ObjectOverride (Databricks jobs)
 │   │   │   ├── db/                # PostgreSQL SCD2 repositories
+│   │   │   │   ├── repository_pipeline.py  # DLT pipeline CRUD
+│   │   │   │   ├── repository_job.py       # Databricks job CRUD (+ upgrade tracking)
+│   │   │   │   └── ...            # 15+ other repositories
 │   │   │   ├── orchestrator/      # Provisioning (NEW, UPDATE, DELETE strategies)
+│   │   │   │   ├── pipeline_flow.py  # DLT pipeline provisioning
+│   │   │   │   ├── job_flow.py       # Job provisioning (schema discovery, safe upgrade)
+│   │   │   │   └── ...            # recipient_flow, share_flow, db_persist, etc.
 │   │   │   ├── parsers/           # YAML + Excel share pack parsers
+│   │   │   ├── email/             # SendGrid email notifications
 │   │   │   ├── queue/             # Azure Storage Queue client
 │   │   │   └── validators/        # Strategy detection + validation
 │   │   ├── main.py                # FastAPI app factory
@@ -208,20 +217,36 @@ When a share pack is uploaded:
 
 | Strategy | Purpose | Config Format |
 |----------|---------|---------------|
-| **NEW** | Create shares, recipients, and pipelines from scratch | Full YAML with recipients, shares, pipelines |
+| **NEW** | Create shares, recipients, pipelines, and/or jobs from scratch | Full YAML with recipients, shares, pipelines/jobs |
 | **UPDATE** | Modify existing resources selectively (add/remove assets, update configs) | Full YAML; only specified sections are changed |
-| **DELETE** | Remove shares, recipients, and their pipelines | Name-only config: recipient names, share names |
+| **DELETE** | Remove shares, recipients, and their pipelines/jobs | Name-only config: recipient names, share names |
+
+### Pipelines vs Jobs
+
+A share can use **both** pipelines and jobs — each source asset must be covered by exactly one mechanism.
+
+| Sync Mechanism | Use When | CDF Required | Asset Types |
+|---------------|----------|-------------|-------------|
+| **DLT Pipeline** | Source supports Change Data Feed | Yes | Tables with CDF enabled |
+| **Databricks Job** | Any table, view, or schema | No | Tables, views, schemas (2-tier) |
+
+**Job load strategies:**
+- `scd1` — Upsert (overwrite matching rows, requires key_columns + watermark_column)
+- `scd2` — Slowly changing dimension with history tracking (requires key_columns + watermark_column)
+- `full_refresh` — Drop and reload target on every run (default for schemas, auto-detected when no keys/watermark)
 
 ### UPDATE Strategy
 - **Selective updates**: Only modifies resources present in the YAML; unspecified sections are left unchanged
 - **Explicit share assets**: Use `share_assets_to_add` and `share_assets_to_remove` for safer incremental changes (see [Share Assets - Explicit Approach](api_layer/sharepack_templates/SHARE_ASSETS_EXPLICIT_APPROACH.md))
-- **Pipeline cleanup**: Automatically deletes pipelines for removed assets; verifies pipelines for newly added assets
+- **Pipeline/job cleanup**: Automatically deletes pipelines and jobs for removed assets; verifies coverage for newly added assets
+- **Job upgrade**: Load strategy changes (full_refresh → scd1/scd2) create versioned jobs (_v2, _v3); target table never dropped during upgrade
 - **Rollback on failure**: Databricks changes are rolled back if any step fails (DB is only written after success)
 
 ### DELETE Strategy
 - **Name-only config**: List recipient names and/or share names; optionally list explicit pipeline names per share
 - **Execution order**: Pipelines → Shares → Recipients
 - **Pipeline behavior**: All pipelines for each share are always deleted. If explicit pipeline names are listed, those are deleted first; remaining pipelines are then deleted. Listing only some pipeline names does **not** preserve the rest.
+- **Job behavior**: All jobs for each share are deleted (with cross-share protection). Schema bulk removal requires `delete_all: true` confirmation.
 - **Discovery**: Uses DB records first; falls back to Databricks search by share name when no DB records exist
 
 ## Development
@@ -249,8 +274,12 @@ pre-commit run --all-files
 ## Documentation
 
 - [API Layer README](api_layer/README.md) - Detailed setup and configuration
-- [Share Pack Authoring Guide](api_layer/sharepack_templates/SHARE_PACK_AUTHORING_GUIDE.md) - NEW, UPDATE, DELETE strategies with all options
+- [Share Pack Authoring Guide](api_layer/sharepack_templates/SHARE_PACK_AUTHORING_GUIDE.md) - NEW, UPDATE, DELETE strategies with all options (pipelines + jobs)
 - [Share Assets - Explicit Approach](api_layer/sharepack_templates/SHARE_ASSETS_EXPLICIT_APPROACH.md) - Incremental add/remove for share assets
+- **Job Templates:**
+  - [NEW with Jobs](api_layer/sharepack_templates/sample_new_shares_with_jobs.yaml) - Incremental, full refresh, schema, overrides, cluster, reuse, mixed
+  - [UPDATE with Jobs](api_layer/sharepack_templates/sample_update_shares_with_jobs.yaml) - Schedule, notifications, tags, compute switch, load strategy upgrade
+  - [DELETE with Jobs](api_layer/sharepack_templates/sample_delete_shares_with_jobs.yaml) - 3-tier, target-based, schema bulk removal
 - [Confluence](https://jlldigitalproductengineering.atlassian.net/wiki/spaces/DP/pages/20491567149/Enterprise+Delta+Share+Application)
 - [Confluence Documentation (Markdown)](documentation/docs/confluence/) - Confluence-ready docs (7 pages)
 - [API Docs (Swagger)](http://localhost:8000/) - Local development (requires running server)

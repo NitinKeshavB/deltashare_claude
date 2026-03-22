@@ -312,7 +312,7 @@ def _parse_jobs_sheet(wb) -> dict:
     """Parse Jobs sheet (grouped by share_name).
 
     Expected columns: share_name, job_name_prefix, source_asset, target_asset,
-    load_strategy, key_columns, watermark_column, schedule_cron, schedule_timezone,
+    scd_type (or load_strategy), key_columns, watermark_column, schedule_cron, schedule_timezone,
     notification, notification_type, tags, serverless, cluster_config,
     ext_catalog_name, ext_schema_name, reuse
     """
@@ -350,7 +350,7 @@ def _parse_jobs_sheet(wb) -> dict:
         job = {
             "job_name_prefix": row_dict.get("job_name_prefix", "job"),
             "source_asset": str(row_dict.get("source_asset", "")).strip(),
-            "load_strategy": str(row_dict.get("load_strategy", "")).strip().lower() or None,
+            "scd_type": str(row_dict.get("scd_type") or row_dict.get("load_strategy") or "").strip().lower() or None,
             "key_columns": str(row_dict.get("key_columns", "")).strip() or None,
             "watermark_column": str(row_dict.get("watermark_column", "")).strip() or None,
             "schedule": schedule,

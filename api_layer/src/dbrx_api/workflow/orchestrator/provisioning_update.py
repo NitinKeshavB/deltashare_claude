@@ -46,6 +46,7 @@ from dbrx_api.workflow.orchestrator.provisioning import auto_resolve_pipelines_f
 from dbrx_api.workflow.orchestrator.provisioning import propagate_shared_pipeline_configs
 from dbrx_api.workflow.orchestrator.provisioning import resolve_metadata_from_db
 from dbrx_api.workflow.orchestrator.provisioning import validate_field_values
+from dbrx_api.workflow.orchestrator.provisioning import validate_job_target_collisions
 from dbrx_api.workflow.orchestrator.provisioning import validate_metadata
 from dbrx_api.workflow.orchestrator.provisioning import validate_pipeline_source_uniqueness
 from dbrx_api.workflow.orchestrator.provisioning import validate_sharepack_config
@@ -113,6 +114,10 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
     share_repo = ShareRepository(pool)
     pipeline_repo = PipelineRepository(pool)
 
+    from dbrx_api.workflow.db.repository_job import JobRepository
+
+    job_repo_preflight = JobRepository(pool) if hasattr(pool, "acquire") else None
+
     # Track updated resources
     updated_resources = {
         "recipients": [],
@@ -171,6 +176,9 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
         validate_field_values(config)
         await validate_pipeline_source_uniqueness(config, pipeline_repo)
         validate_source_asset_access(config, workspace_url)
+        await validate_job_target_collisions(
+            config, workspace_url, job_repo=job_repo_preflight, pipeline_repo=pipeline_repo
+        )
 
         # Detect which sections are present
         has_recipients = "recipient" in config and config["recipient"]
@@ -551,12 +559,13 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
             await tracker.update("Step 6/11: Skipping pipelines (not in config)")
             await tracker.update("Step 7/11: Skipping schedules (no pipelines)")
 
-        # Step 6b: Create/update jobs in Databricks (merge incremental / full refresh)
+        # Step 6b: Create/update Databricks jobs (no initial run yet)
         job_provisioning_warnings: list = []
         job_db_entries: list = []
+        job_repo = None
         has_jobs = has_shares and any(s.get("jobs") for s in config.get("share", []))
         if has_jobs:
-            current_step = "Step 6b/11: Updating Databricks jobs"
+            current_step = "Step 6b/11: Creating/updating Databricks jobs"
             await tracker.update(current_step)
             from dbrx_api.workflow.db.repository_job import JobRepository
             from dbrx_api.workflow.orchestrator.job_flow import ensure_jobs
@@ -571,11 +580,11 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                 created_resources=updated_resources,
                 job_repo=job_repo,
             )
-            job_provisioning_warnings = job_warnings
+            job_provisioning_warnings = list(job_warnings)
             if job_errors:
                 raise ValueError(f"Job provisioning failed:\n" + "\n".join(job_errors))
 
-            # Persist jobs to DB
+            # Persist jobs to DB immediately (initial_run_status=PENDING)
             if job_db_entries:
                 from dbrx_api.workflow.orchestrator.db_persist import persist_jobs_to_db
 
@@ -588,7 +597,56 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                     created_by,
                     workspace_url=workspace_url,
                 )
-                logger.info(f"Persisted {len(_jids)} job(s) to DB after Step 6b")
+                logger.info(f"Persisted {len(_jids)} job(s) to DB after Step 6b (initial_run_status=PENDING)")
+
+        # Step 6c: Run initial jobs and poll in batches of 5
+        if has_jobs and job_db_entries:
+            current_step = "Step 6c/11: Running initial jobs and polling (batches of 5)"
+            await tracker.update(current_step)
+            from dbrx_api.workflow.orchestrator.job_flow import run_and_poll_jobs
+
+            run_warnings, failed_runs = await run_and_poll_jobs(
+                workspace_url=workspace_url,
+                job_db_entries=job_db_entries,
+                job_repo=job_repo,
+                rollback_list=pipeline_rollback_list,
+            )
+            job_provisioning_warnings.extend(run_warnings)
+            if failed_runs:
+                failed_names = [f["job_name"] for f in failed_runs]
+                logger.warning(f"Job initial run failures: {failed_names}")
+
+        # Step 6d: Attach job target assets to shares + re-persist shares
+        if has_jobs and job_db_entries:
+            current_step = "Step 6d/11: Attaching job target assets to shares"
+            await tracker.update(current_step)
+            from dbrx_api.workflow.orchestrator.job_flow import attach_job_targets_to_shares
+
+            job_attach_failures = await attach_job_targets_to_shares(
+                workspace_url=workspace_url,
+                job_db_entries=job_db_entries,
+                share_db_entries=share_db_entries,
+                share_rollback_list=share_rollback_list,
+                job_repo=job_repo,
+            )
+            if job_attach_failures:
+                _fail_names = [f["job_name"] for f in job_attach_failures]
+                logger.warning(f"Job target attachment failures: {_fail_names}")
+                job_provisioning_warnings.extend(
+                    [f"Job '{f['job_name']}': {f['message']}" for f in job_attach_failures]
+                )
+
+            # Re-persist shares to DB with updated share_assets (scrub removed targets)
+            if share_db_entries:
+                _scrub_removed_targets(share_db_entries, _removed_targets_by_share)
+                share_name_to_id = await persist_shares_to_db(
+                    share_db_entries,
+                    share_pack_id,
+                    share_repo,
+                    created_by,
+                    removed_targets_by_share=_removed_targets_by_share,
+                )
+                logger.info("Updated share assets in DB after Step 6d (job target attach)")
 
         # Step 8: Apply deferred D2O token operations (rotation, expiry).
         # These run AFTER all other Databricks ops so that rollback of

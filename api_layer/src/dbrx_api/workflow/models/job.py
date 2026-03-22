@@ -18,6 +18,18 @@ from pydantic import field_validator
 from pydantic import model_validator
 
 
+def _normalize_scd_type(v: str) -> str:
+    """Normalize scd_type value: '1' -> 'scd1', '2' -> 'scd2', 'full_refresh' -> 'full_refresh'."""
+    v = v.strip().lower()
+    if v == "1" or v == "scd1":
+        return "scd1"
+    if v == "2" or v == "scd2":
+        return "scd2"
+    if v == "full_refresh":
+        return "full_refresh"
+    raise ValueError(f"scd_type must be '1', '2', or 'full_refresh', got '{v}'")
+
+
 # ════════════════════════════════════════════════════════════════════════════
 # Object Override (per-object config within schema-level jobs)
 # ════════════════════════════════════════════════════════════════════════════
@@ -31,7 +43,11 @@ class ObjectOverride(BaseModel):
     """
 
     name: str  # 3-tier: catalog.schema.table
-    load_strategy: str  # scd1 | scd2 | full_refresh
+    scd_type: str = Field(..., alias="load_strategy")  # 1 | 2 | full_refresh (accepts load_strategy too)
+
+    class Config:
+        populate_by_name = True  # Allow both 'scd_type' and 'load_strategy'
+
     key_columns: Optional[str] = None  # Comma-separated (required for scd1/scd2)
     watermark_column: Optional[str] = None  # sequence_by column (required for scd1/scd2)
 
@@ -43,33 +59,27 @@ class ObjectOverride(BaseModel):
         parts = v.split(".")
         if len(parts) != 3:
             raise ValueError(
-                f"Object override name '{v}' must be 3-tier (catalog.schema.table), "
-                f"got {len(parts)} part(s)"
+                f"Object override name '{v}' must be 3-tier (catalog.schema.table), " f"got {len(parts)} part(s)"
             )
         if any(not p.strip() for p in parts):
             raise ValueError(f"Object override name '{v}' contains empty segment(s)")
         return v
 
-    @field_validator("load_strategy")
+    @field_validator("scd_type")
     @classmethod
-    def validate_load_strategy(cls, v: str) -> str:
-        """Validate load strategy value."""
-        v_lower = v.strip().lower()
-        if v_lower not in ("scd1", "scd2", "full_refresh"):
-            raise ValueError(f"load_strategy must be 'scd1', 'scd2', or 'full_refresh', got '{v}'")
-        return v_lower
+    def validate_scd_type(cls, v: str) -> str:
+        """Validate and normalize scd_type value."""
+        return _normalize_scd_type(v)
 
     @model_validator(mode="after")
     def validate_keys_for_incremental(self):
         """key_columns and watermark_column required for scd1/scd2."""
-        if self.load_strategy in ("scd1", "scd2"):
+        if self.scd_type in ("scd1", "scd2"):
             if not self.key_columns or not self.key_columns.strip():
-                raise ValueError(
-                    f"Object override '{self.name}': key_columns required for load_strategy='{self.load_strategy}'"
-                )
+                raise ValueError(f"Object override '{self.name}': key_columns required for scd_type='{self.scd_type}'")
             if not self.watermark_column or not self.watermark_column.strip():
                 raise ValueError(
-                    f"Object override '{self.name}': watermark_column required for load_strategy='{self.load_strategy}'"
+                    f"Object override '{self.name}': watermark_column required for scd_type='{self.scd_type}'"
                 )
         return self
 
@@ -93,9 +103,11 @@ class JobConfig(BaseModel):
     source_asset: Optional[str] = None  # 2-tier (schema) or 3-tier (table/view)
     target_asset: Optional[str] = None  # Override target table name (defaults to last part of source)
     description: Optional[str] = Field(default="", alias="comment")  # Job description (accepts both)
-    load_strategy: Optional[str] = None  # scd1 | scd2 | full_refresh (auto-detected if omitted)
-    key_columns: Optional[str] = None  # Comma-separated (required for scd1/scd2)
-    watermark_column: Optional[str] = None  # sequence_by column (required for scd1/scd2)
+    scd_type: Optional[str] = Field(
+        default=None, alias="load_strategy"
+    )  # 1 | 2 | full_refresh (accepts load_strategy too)
+    key_columns: Optional[str] = None  # Comma-separated (required for scd_type 1/2)
+    watermark_column: Optional[str] = None  # sequence_by column (required for scd_type 1/2)
     object_overrides: List[ObjectOverride] = Field(default_factory=list)  # Per-object config for schema jobs
 
     # Schedule (same format as PipelineConfig)
@@ -158,16 +170,13 @@ class JobConfig(BaseModel):
             raise ValueError(f"source_asset '{v}' contains empty segment(s)")
         return v
 
-    @field_validator("load_strategy")
+    @field_validator("scd_type")
     @classmethod
-    def validate_load_strategy(cls, v: Optional[str]) -> Optional[str]:
-        """Validate load strategy if provided."""
+    def validate_scd_type(cls, v: Optional[str]) -> Optional[str]:
+        """Validate and normalize scd_type if provided."""
         if v is None:
             return None
-        v_lower = v.strip().lower()
-        if v_lower not in ("scd1", "scd2", "full_refresh"):
-            raise ValueError(f"load_strategy must be 'scd1', 'scd2', or 'full_refresh', got '{v}'")
-        return v_lower
+        return _normalize_scd_type(v)
 
     @field_validator("notification_type")
     @classmethod
@@ -193,7 +202,9 @@ class JobConfig(BaseModel):
 
     @field_validator("schedule")
     @classmethod
-    def validate_schedule(cls, v: Optional[Union[Any, str, Dict[str, Any]]]) -> Optional[Union[Any, str, Dict[str, Any]]]:
+    def validate_schedule(
+        cls, v: Optional[Union[Any, str, Dict[str, Any]]]
+    ) -> Optional[Union[Any, str, Dict[str, Any]]]:
         """Validate schedule format — supports CronSchedule dict or action dict."""
         if v is None:
             return v
@@ -218,22 +229,22 @@ class JobConfig(BaseModel):
         if self.reuse:
             return self
 
-        # Auto-detect load_strategy
+        # Auto-detect scd_type
         if self.source_asset:
             is_schema = len(self.source_asset.split(".")) == 2
 
             if is_schema:
                 # Schema-level: default to full_refresh (object_overrides handle per-object)
-                if self.load_strategy is None:
-                    self.load_strategy = "full_refresh"
+                if self.scd_type is None:
+                    self.scd_type = "full_refresh"
             else:
                 # 3-tier: auto-detect based on keys/watermark presence
-                if self.load_strategy is None:
+                if self.scd_type is None:
                     if self.key_columns and self.watermark_column:
-                        # Has keys + watermark but no explicit strategy: default to scd1
-                        self.load_strategy = "scd1"
+                        # Has keys + watermark but no explicit scd_type: default to scd1
+                        self.scd_type = "scd1"
                     else:
-                        self.load_strategy = "full_refresh"
+                        self.scd_type = "full_refresh"
 
         return self
 
@@ -243,16 +254,12 @@ class JobConfig(BaseModel):
         if self.reuse:
             return self
 
-        if self.load_strategy in ("scd1", "scd2"):
+        if self.scd_type in ("scd1", "scd2"):
             if not self.key_columns or not self.key_columns.strip():
-                raise ValueError(
-                    f"Job '{self.job_name_prefix}': key_columns required for "
-                    f"load_strategy='{self.load_strategy}'"
-                )
+                raise ValueError(f"Job '{self.job_name_prefix}': key_columns required for scd_type='{self.scd_type}'")
             if not self.watermark_column or not self.watermark_column.strip():
                 raise ValueError(
-                    f"Job '{self.job_name_prefix}': watermark_column required for "
-                    f"load_strategy='{self.load_strategy}'"
+                    f"Job '{self.job_name_prefix}': watermark_column required for scd_type='{self.scd_type}'"
                 )
         return self
 

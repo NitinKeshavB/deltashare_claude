@@ -108,14 +108,14 @@ def validate_sharepack_config(config: Dict[str, Any]) -> None:
     """
     Validate sharepack configuration consistency for NEW/UPDATE strategies.
 
-    You can pass recipients alone, shares alone, or schedules alone (shares with pipelines).
+    You can pass recipients alone, shares alone, or schedules alone (shares with pipelines/jobs).
     At least one of recipient or share must be non-empty.
 
     Ensures:
     1. Required: metadata; recipient and share are lists; at least one of them non-empty
     2. Recipients: each has non-empty name; type D2D or D2O; D2D has recipient_databricks_org (no recipient_ips); D2O no recipient_databricks_org; contact email valid if set; token_expiry >= 0; no duplicate names
-    3. Shares: each has non-empty name; if pipelines present, delta_share with ext_catalog_name and ext_schema_name; recipients a list
-    4. When share_assets are specified: every asset must have a pipeline with that source_asset (fail with request for pipeline details if missing)
+    3. Shares: each has non-empty name; if pipelines or jobs present, delta_share with ext_catalog_name and ext_schema_name; recipients a list
+    4. When share_assets are specified: every asset must have a pipeline OR job covering it (exact 3-tier, 2-tier schema prefix, or object_overrides)
     5. Every non-continuous pipeline must have schedule info (cron/timezone or continuous)
     6. Share asset strings are non-empty qualified names (no empty segments)
 
@@ -328,13 +328,16 @@ def validate_sharepack_config(config: Dict[str, Any]) -> None:
                         "or schedule.<source_asset>.cron and timezone (v1.0), or set schedule to 'continuous'."
                     )
 
-        # share_assets / share_assets_to_add require at least one pipeline entry
+        # share_assets / share_assets_to_add require at least one pipeline or job entry
         _has_share_assets = bool(share_config.get("share_assets") or share_config.get("share_assets_to_add"))
-        if _has_share_assets and not pipelines:
+        _has_jobs = bool(share_config.get("jobs"))
+        if _has_share_assets and not pipelines and not _has_jobs:
             raise ValueError(
                 f"Share '{share_name}': share_assets or share_assets_to_add specified "
-                f"but no pipeline configuration found. Each share asset requires a "
-                f"corresponding pipeline entry."
+                f"but no pipeline or job configuration found. Each share asset requires a "
+                f"corresponding pipeline or job entry.\n\n"
+                f"Add a 'pipelines:' section (DLT, requires CDF) or a 'jobs:' section "
+                f"(merge incremental/full refresh, no CDF required)."
             )
 
         declared_share_assets = share_config.get("share_assets", []) or []
@@ -806,7 +809,7 @@ def validate_field_values(config: Dict[str, Any]) -> None:
                     )
 
     # ---- Jobs ────────────────────────────────────────────────────────
-    _VALID_LOAD_STRATEGIES = {"scd1", "scd2", "full_refresh"}
+    _VALID_SCD_TYPES_JOB = {"1", "2", "full_refresh", "scd1", "scd2"}
 
     for share_config in shares:
         share_name = (share_config.get("name") or "").strip()
@@ -853,26 +856,27 @@ def validate_field_values(config: Dict[str, Any]) -> None:
                     f"target_asset '{target_asset}' is not a valid table identifier."
                 )
 
-            # load_strategy
-            load_strategy = (job.get("load_strategy") or "").strip().lower()
-            if load_strategy and load_strategy not in _VALID_LOAD_STRATEGIES:
+            # scd_type (accepts load_strategy as alias for backwards compat)
+            raw_scd = (job.get("scd_type") or job.get("load_strategy") or "").strip().lower()
+            if raw_scd and raw_scd not in _VALID_SCD_TYPES_JOB:
                 errors.append(
                     f"Job '{job_prefix}' in share '{share_name}': "
-                    f"invalid load_strategy '{load_strategy}'. Must be one of: "
-                    f"{', '.join(sorted(_VALID_LOAD_STRATEGIES))}."
+                    f"invalid scd_type '{raw_scd}'. Must be '1', '2', or 'full_refresh' (also accepts 'scd1', 'scd2')."
                 )
+            # Normalize for subsequent checks
+            _norm_scd = {"1": "scd1", "2": "scd2", "scd1": "scd1", "scd2": "scd2"}.get(raw_scd, raw_scd)
 
             # key_columns + watermark_column required for scd1/scd2
-            if load_strategy in ("scd1", "scd2"):
+            if _norm_scd in ("scd1", "scd2"):
                 if not (job.get("key_columns") or "").strip():
                     errors.append(
                         f"Job '{job_prefix}' in share '{share_name}': "
-                        f"key_columns required for load_strategy='{load_strategy}'."
+                        f"key_columns required for scd_type='{raw_scd}'."
                     )
                 if not (job.get("watermark_column") or "").strip():
                     errors.append(
                         f"Job '{job_prefix}' in share '{share_name}': "
-                        f"watermark_column required for load_strategy='{load_strategy}'."
+                        f"watermark_column required for scd_type='{raw_scd}'."
                     )
 
             # notification_type
@@ -1038,22 +1042,23 @@ def validate_field_values(config: Dict[str, Any]) -> None:
                 if not isinstance(override, dict):
                     continue
                 ov_name = (override.get("name") or "").strip()
-                ov_strategy = (override.get("load_strategy") or "").strip().lower()
-                if ov_strategy and ov_strategy not in _VALID_LOAD_STRATEGIES:
+                ov_raw_scd = (override.get("scd_type") or override.get("load_strategy") or "").strip().lower()
+                if ov_raw_scd and ov_raw_scd not in _VALID_SCD_TYPES_JOB:
                     errors.append(
                         f"Job '{job_prefix}' object_override '{ov_name}' in share '{share_name}': "
-                        f"invalid load_strategy '{ov_strategy}'."
+                        f"invalid scd_type '{ov_raw_scd}'. Must be '1', '2', or 'full_refresh' (also accepts 'scd1', 'scd2')."
                     )
-                if ov_strategy in ("scd1", "scd2"):
+                _ov_norm = {"1": "scd1", "2": "scd2", "scd1": "scd1", "scd2": "scd2"}.get(ov_raw_scd, ov_raw_scd)
+                if _ov_norm in ("scd1", "scd2"):
                     if not (override.get("key_columns") or "").strip():
                         errors.append(
                             f"Job '{job_prefix}' object_override '{ov_name}' in share '{share_name}': "
-                            f"key_columns required for load_strategy='{ov_strategy}'."
+                            f"key_columns required for scd_type='{ov_raw_scd}'."
                         )
                     if not (override.get("watermark_column") or "").strip():
                         errors.append(
                             f"Job '{job_prefix}' object_override '{ov_name}' in share '{share_name}': "
-                            f"watermark_column required for load_strategy='{ov_strategy}'."
+                            f"watermark_column required for scd_type='{ov_raw_scd}'."
                         )
 
             # Job description length
@@ -1088,6 +1093,8 @@ async def validate_pipeline_source_uniqueness(
        name already exists in the DB (gives a clear error before Databricks rejects it).
     3. target_table must be unique — reject if an active pipeline already writes to
        the same target_table under a different pipeline_name.
+    4. Every share_asset must be covered by at least one pipeline OR job.
+       Job coverage includes: exact 3-tier match, 2-tier schema prefix, object_overrides names.
 
     This runs BEFORE any Databricks operations so there is nothing to roll back.
 
@@ -1182,11 +1189,11 @@ async def validate_pipeline_source_uniqueness(
                     )
                     break  # one conflict per pipeline is enough
 
-    # ── Check 4: every share_asset must have a corresponding pipeline ──────
+    # ── Check 4: every share_asset must have a corresponding pipeline or job ─
     # Also handles the case where the user supplied a TARGET asset name
     # instead of a source asset (lookup by target_table as fallback).
     # IMPORTANT: check BOTH share_assets AND share_assets_to_add — they are
-    # independent lists and both need pipeline coverage validation.
+    # independent lists and both need pipeline/job coverage validation.
     for share_config in shares:
         share_name = str(share_config.get("name", "")).strip()
         share_assets_raw = list(share_config.get("share_assets") or []) + list(
@@ -1207,12 +1214,36 @@ async def validate_pipeline_source_uniqueness(
             if ta and str(ta).strip():
                 yaml_target_assets.add(str(ta).strip())
 
+        # Build job coverage set (same logic as auto_resolve_pipelines_for_assets)
+        job_covered_assets: set[str] = set()
+        job_schemas: set[str] = set()
+        for j in share_config.get("jobs") or []:
+            if not isinstance(j, dict):
+                continue
+            sa = str(j.get("source_asset") or "").strip().lower()
+            if sa:
+                job_covered_assets.add(sa)
+                if len(sa.split(".")) == 2:
+                    job_schemas.add(sa)
+            # object_overrides names also count as covered
+            for ov in j.get("object_overrides") or []:
+                if isinstance(ov, dict):
+                    ov_name = str(ov.get("name") or "").strip().lower()
+                    if ov_name:
+                        job_covered_assets.add(ov_name)
+
         for asset in share_assets_raw:
             a = str(asset).strip()
             if not a or a in yaml_source_assets:
                 continue
             # Also covered if already defined as a target in this share's pipelines
             if a in yaml_target_assets:
+                continue
+            # Covered by a job (exact 3-tier match)
+            if a.lower() in job_covered_assets:
+                continue
+            # Covered by a schema-level job (2-tier prefix match)
+            if any(a.lower().startswith(schema + ".") for schema in job_schemas):
                 continue
 
             # Asset has no pipeline in YAML — look in DB by source_table first
@@ -1279,15 +1310,20 @@ async def validate_pipeline_source_uniqueness(
                     )
             else:
                 violations.append(
-                    f"  - Share '{share_name}': asset '{a}' has no pipeline defined. "
-                    f"No existing pipeline found in database for this source or target. "
-                    f"Please add full pipeline configuration to your YAML:\n"
+                    f"  - Share '{share_name}': asset '{a}' has no pipeline or job defined. "
+                    f"No existing pipeline found in database for this source or target.\n"
+                    f"    Add a pipeline OR job to your YAML:\n\n"
+                    f"    Pipeline (DLT, requires CDF):\n"
                     f"      - name_prefix: <pipeline_name>\n"
                     f"        source_asset: {a}\n"
                     f"        target_asset: <target_name>\n"
                     f"        schedule:\n"
                     f'          cron: "<cron_expression>"\n'
-                    f'          timezone: "<timezone>"'
+                    f'          timezone: "<timezone>"\n\n'
+                    f"    Job (merge incremental/full refresh, no CDF required):\n"
+                    f"      - job_name_prefix: <job_name>\n"
+                    f"        source_asset: {a}\n"
+                    f"        scd_type: full_refresh"
                 )
 
     if violations:
@@ -1297,7 +1333,7 @@ async def validate_pipeline_source_uniqueness(
             + "\n\nPlease fix the conflicts in your YAML and resubmit."
         )
 
-    logger.info("Pipeline name, target uniqueness, and source-asset coverage check passed")
+    logger.info("Pipeline/job name, target uniqueness, and source-asset coverage check passed")
 
 
 async def auto_resolve_pipelines_for_assets(
@@ -1339,15 +1375,49 @@ async def auto_resolve_pipelines_for_assets(
         if not share_assets:
             continue
 
+        # Build set of assets already covered by jobs (3-tier exact match + 2-tier schema prefix)
+        jobs = share_config.get("jobs") or []
+        job_covered_assets: set[str] = set()
+        job_schemas: set[str] = set()
+        for j in jobs:
+            if isinstance(j, dict):
+                sa = str(j.get("source_asset") or "").strip().lower()
+                if sa:
+                    job_covered_assets.add(sa)
+                    if len(sa.split(".")) == 2:
+                        job_schemas.add(sa)
+
+        # If ALL assets are covered by jobs, skip auto-resolve entirely
+        uncovered_assets = []
+        for asset in share_assets:
+            a = str(asset).strip()
+            if not a:
+                continue
+            a_lower = a.lower()
+            # Check exact match
+            if a_lower in job_covered_assets:
+                continue
+            # Check schema coverage (2-tier job covering 3-tier asset)
+            if any(a_lower.startswith(schema + ".") for schema in job_schemas):
+                continue
+            uncovered_assets.append(a)
+
+        if not uncovered_assets:
+            logger.info(
+                f"Share '{share_name}': all {len(share_assets)} asset(s) covered by jobs — "
+                "skipping pipeline auto-resolve"
+            )
+            continue
+
         logger.info(
-            f"Share '{share_name}': {len(share_assets)} asset(s) with no pipeline section — "
-            "auto-resolving from database..."
+            f"Share '{share_name}': {len(uncovered_assets)} asset(s) (of {len(share_assets)}) "
+            f"not covered by jobs or pipelines — auto-resolving from database..."
         )
 
         synthetic_pipelines: list[Dict[str, Any]] = []
         errors: list[str] = []
 
-        for asset in share_assets:
+        for asset in uncovered_assets:
             a = str(asset).strip()
             if not a:
                 continue
@@ -1433,15 +1503,25 @@ async def auto_resolve_pipelines_for_assets(
 
             # Step 3: No pipeline found anywhere
             errors.append(
-                f"Share '{share_name}': asset '{a}' has no pipeline in YAML and "
+                f"Share '{share_name}': asset '{a}' has no pipeline or job in YAML and "
                 f"no existing pipeline found in the database (searched by source and target).\n"
-                f"Please add full pipeline configuration to your YAML:\n"
-                f"    - name_prefix: <pipeline_name>\n"
-                f"      source_asset: {a}\n"
-                f"      target_asset: <target_name>\n"
-                f"      schedule:\n"
-                f'        cron: "<cron_expression>"\n'
-                f'        timezone: "<timezone>"'
+                f"Please add a pipeline OR job configuration to your YAML:\n\n"
+                f"  Option 1 — Pipeline (DLT, requires CDF on source):\n"
+                f"    pipelines:\n"
+                f"      - name_prefix: <pipeline_name>\n"
+                f"        source_asset: {a}\n"
+                f"        target_asset: <target_name>\n"
+                f"        schedule:\n"
+                f'          cron: "<cron_expression>"\n'
+                f'          timezone: "<timezone>"\n\n'
+                f"  Option 2 — Job (merge incremental/full refresh, no CDF required):\n"
+                f"    jobs:\n"
+                f"      - job_name_prefix: <job_name>\n"
+                f"        source_asset: {a}\n"
+                f"        scd_type: full_refresh  # or 1/2 with key_columns + watermark_column\n"
+                f"        schedule:\n"
+                f'          cron: "<cron_expression>"\n'
+                f'          timezone: "<timezone>"'
             )
 
         if errors:
@@ -1461,11 +1541,14 @@ def validate_source_asset_access(
     config: Dict[str, Any],
     workspace_url: str,
 ) -> None:
-    """Pre-flight check: verify every pipeline's source_asset exists in Databricks.
+    """Pre-flight check: verify every pipeline's and job's source_asset exists in Databricks.
 
-    For each pipeline's source_asset (3-tier: catalog.schema.table), calls
+    For each source_asset (3-tier: catalog.schema.table), calls
     ``w_client.tables.get(full_name=...)`` to confirm the table/view is accessible.
     For 2-tier names (catalog.schema), calls ``w_client.schemas.get(full_name=...)``.
+
+    NOTE: Jobs do NOT require CDF (Change Data Feed) on source — unlike pipelines.
+    This check only validates existence and accessibility.
 
     Runs BEFORE any Databricks mutations so there is nothing to roll back.
 
@@ -1482,19 +1565,32 @@ def validate_source_asset_access(
     if not shares:
         return
 
-    # Collect unique source assets across all pipelines
+    # Collect unique source assets across all pipelines AND jobs
     source_assets: set[str] = set()
     for share_config in shares:
         for pipe in share_config.get("pipelines") or []:
             if not isinstance(pipe, dict):
                 continue
-            # Skip reuse pipelines — the source asset was already validated
-            # when the pipeline was originally created
             if pipe.get("reuse", False):
                 continue
             sa = (pipe.get("source_asset") or "").strip()
             if sa:
                 source_assets.add(sa)
+
+        for job in share_config.get("jobs") or []:
+            if not isinstance(job, dict):
+                continue
+            if job.get("reuse", False):
+                continue
+            sa = (job.get("source_asset") or "").strip()
+            if sa:
+                source_assets.add(sa)
+            # Also validate object_overrides names (3-tier objects within schema jobs)
+            for override in job.get("object_overrides") or []:
+                if isinstance(override, dict):
+                    ov_name = (override.get("name") or "").strip()
+                    if ov_name:
+                        source_assets.add(ov_name)
 
     if not source_assets:
         return
@@ -1536,6 +1632,132 @@ def validate_source_asset_access(
         )
 
     logger.info(f"All {len(source_assets)} source asset(s) are accessible")
+
+
+async def validate_job_target_collisions(
+    config: Dict[str, Any],
+    workspace_url: str,
+    job_repo=None,
+    pipeline_repo=None,
+) -> None:
+    """Pre-flight check: detect target table collisions for jobs.
+
+    Step A: YAML-level — no two jobs in the same pack should resolve to the same target.
+    Step B: Databricks API — target table must not already exist as an unmanaged table.
+    Tracked targets (in our DB via job_repo or pipeline_repo) are OK (cross-share reuse).
+    """
+    from dbrx_api.workflow.orchestrator.job_flow import _derive_target_asset
+
+    shares = config.get("share") or []
+    errors: List[str] = []
+    # Canonical FQN (as derived) for Databricks API; lowercase key for duplicate detection
+    targets_by_lower: Dict[str, str] = {}  # lowercase -> job label
+    targets_canonical: Dict[str, str] = {}  # lowercase -> canonical FQN
+
+    for share_config in shares:
+        share_name = (share_config.get("name") or "").strip()
+        delta_share = share_config.get("delta_share") or {}
+        ext_catalog = (delta_share.get("ext_catalog_name") or "").strip()
+        ext_schema = (delta_share.get("ext_schema_name") or "").strip()
+        prefix_assetname = (delta_share.get("prefix_assetname") or "").strip()
+
+        if not ext_catalog or not ext_schema:
+            continue
+
+        for job in share_config.get("jobs") or []:
+            if not isinstance(job, dict) or job.get("reuse", False):
+                continue
+
+            job_prefix = job.get("job_name_prefix", "?")
+            source_asset = (job.get("source_asset") or "").strip()
+            target_override = (job.get("target_asset") or "").strip() or None
+
+            if not source_asset:
+                continue
+
+            is_schema = len(source_asset.split(".")) == 2
+            if is_schema:
+                continue  # Schema targets derived at provision time after expansion
+
+            # Per-job ext_catalog/ext_schema override (falls back to share-level)
+            job_ext_catalog = (job.get("ext_catalog_name") or ext_catalog).strip()
+            job_ext_schema = (job.get("ext_schema_name") or ext_schema).strip()
+
+            target = _derive_target_asset(
+                source_asset,
+                job_ext_catalog,
+                job_ext_schema,
+                prefix_assetname,
+                target_override,
+                is_schema_expanded=False,
+            )
+
+            # Step A: YAML duplicate check (case-insensitive)
+            target_lower = target.strip().lower()
+            job_label = f"{share_name}/{job_prefix}"
+            if target_lower in targets_by_lower:
+                other_label = targets_by_lower[target_lower]
+                errors.append(
+                    f"Target collision: jobs '{other_label}' and '{job_label}' "
+                    f"both resolve to target '{target}'. "
+                    f"Use 'target_asset' on one of them to specify a different name."
+                )
+            else:
+                targets_by_lower[target_lower] = job_label
+                targets_canonical[target_lower] = target  # keep original casing for API
+
+    # Step B: Databricks API collision check (use canonical FQN, not lowercased)
+    if targets_canonical and workspace_url:
+        from dbrx_api.dbrx_auth.token_gen import get_auth_token
+
+        try:
+            from databricks.sdk import WorkspaceClient
+
+            session_token = get_auth_token(datetime.now(timezone.utc))[0]
+            w_client = WorkspaceClient(host=workspace_url, token=session_token)
+
+            for target_lower, canonical_fqn in targets_canonical.items():
+                job_label = targets_by_lower[target_lower]
+                try:
+                    w_client.tables.get(full_name=canonical_fqn)
+                    # Table exists — check if tracked by us
+                    is_tracked = False
+                    if job_repo and not is_tracked:
+                        try:
+                            tracked_jobs = await job_repo.list_by_target_asset(canonical_fqn)
+                            if tracked_jobs:
+                                is_tracked = True
+                        except Exception:
+                            pass
+                    if pipeline_repo and not is_tracked:
+                        try:
+                            tracked_pipes = await pipeline_repo.list_by_target_table(canonical_fqn)
+                            if tracked_pipes:
+                                is_tracked = True
+                        except Exception:
+                            pass
+
+                    if not is_tracked:
+                        errors.append(
+                            f"Target table '{canonical_fqn}' (for job '{job_label}') already exists in Databricks "
+                            f"but is not managed by Delta Share. Use 'target_asset' on the job to specify "
+                            f"a different target name, or use 'prefix_assetname' on the share."
+                        )
+                    else:
+                        logger.debug(f"Target '{canonical_fqn}' exists but is tracked by Delta Share (OK)")
+                except Exception:
+                    # Table doesn't exist — good
+                    pass
+        except ImportError:
+            logger.debug("Databricks SDK not available for target collision check")
+        except Exception as e:
+            logger.debug(f"Target collision check skipped: {e}")
+
+    if errors:
+        raise ValueError("Job target collision check failed:\n\n" + "\n".join(f"  - {e}" for e in errors))
+
+    if targets_canonical:
+        logger.info(f"Job target collision check passed ({len(targets_canonical)} target(s) verified)")
 
 
 async def validate_metadata(metadata: Dict[str, Any]) -> None:
@@ -1878,7 +2100,7 @@ def _build_retry_yaml_message(
     # Build error detail section
     lines = [
         "Pipeline refresh/attachment failures detected.",
-        "Resources (shares, recipients, pipelines) were created successfully in Databricks",
+        "Resources (shares, recipients, pipelines, jobs) were created successfully in Databricks",
         "and persisted to the database. NO rollback was performed.",
         "",
         "Failed pipelines:",
@@ -1993,6 +2215,10 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
     share_repo = ShareRepository(pool)
     pipeline_repo = PipelineRepository(pool)
 
+    from dbrx_api.workflow.db.repository_job import JobRepository
+
+    job_repo_preflight = JobRepository(pool) if hasattr(pool, "acquire") else None
+
     # Track created resources for rollback
     created_resources = {
         "recipients": [],
@@ -2048,6 +2274,9 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
         validate_field_values(config)
         await validate_pipeline_source_uniqueness(config, pipeline_repo)
         validate_source_asset_access(config, workspace_url)
+        await validate_job_target_collisions(
+            config, workspace_url, job_repo=job_repo_preflight, pipeline_repo=pipeline_repo
+        )
 
         # Step 1: Initialize and detect scope
         current_step = "Step 1/11: Initializing provisioning"
@@ -2382,16 +2611,16 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
         else:
             await tracker.update("Step 6/11: Skipping pipelines (no shares in config)")
 
-        # Step 6b: Create/update jobs in Databricks (merge incremental / full refresh)
+        # Step 6b: Create Databricks jobs (no initial run yet)
         job_provisioning_warnings: list[str] = []
         has_jobs = has_shares and any(s.get("jobs") for s in config.get("share", []))
         job_db_entries: list[Dict[str, Any]] = []
+        job_repo = None
         if has_jobs:
-            current_step = "Step 6b/11: Creating/updating Databricks jobs"
+            current_step = "Step 6b/11: Creating Databricks jobs"
             await tracker.update(current_step)
             from dbrx_api.workflow.orchestrator.job_flow import ensure_jobs
 
-            job_repo = None
             if hasattr(pool, "acquire"):
                 from dbrx_api.workflow.db.repository_job import JobRepository
 
@@ -2400,16 +2629,17 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
             job_warnings, job_errors = await ensure_jobs(
                 workspace_url=workspace_url,
                 shares_config=config["share"],
-                rollback_list=pipeline_rollback_list,  # Jobs share rollback list with pipelines
+                rollback_list=pipeline_rollback_list,
                 db_entries=job_db_entries,
                 created_resources=created_resources,
                 job_repo=job_repo,
             )
-            job_provisioning_warnings = job_warnings  # Collected for all_warnings later
+            job_provisioning_warnings = list(job_warnings)
             if job_errors:
                 raise ValueError(f"Job provisioning failed:\n" + "\n".join(job_errors))
 
-            # Persist jobs to DB
+            # Persist jobs to DB immediately (like pipelines at Step 6)
+            # Jobs get DB records with initial_run_status=PENDING
             if job_db_entries:
                 from dbrx_api.workflow.orchestrator.db_persist import persist_jobs_to_db
 
@@ -2422,7 +2652,57 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                     created_by,
                     workspace_url=workspace_url,
                 )
-                logger.info(f"Persisted {len(_jids)} job(s) to DB after Step 6b")
+                logger.info(f"Persisted {len(_jids)} job(s) to DB after Step 6b (initial_run_status=PENDING)")
+
+        # Step 6c: Run initial jobs and poll in batches of 5
+        # Like pipeline refresh (Step 7): trigger + poll + update DB per batch
+        if has_jobs and job_db_entries:
+            current_step = "Step 6c/11: Running initial jobs and polling (batches of 5)"
+            await tracker.update(current_step)
+            from dbrx_api.workflow.orchestrator.job_flow import run_and_poll_jobs
+
+            run_warnings, failed_runs = await run_and_poll_jobs(
+                workspace_url=workspace_url,
+                job_db_entries=job_db_entries,
+                job_repo=job_repo,
+                rollback_list=pipeline_rollback_list,
+            )
+            job_provisioning_warnings.extend(run_warnings)
+            if failed_runs:
+                failed_names = [f["job_name"] for f in failed_runs]
+                logger.warning(f"Job initial run failures: {failed_names}")
+
+        # Step 6d: Attach job target assets to shares + re-persist shares to DB
+        if has_jobs and job_db_entries:
+            current_step = "Step 6d/11: Attaching job target assets to shares"
+            await tracker.update(current_step)
+            from dbrx_api.workflow.orchestrator.job_flow import attach_job_targets_to_shares
+
+            job_attach_failures = await attach_job_targets_to_shares(
+                workspace_url=workspace_url,
+                job_db_entries=job_db_entries,
+                share_db_entries=share_db_entries,
+                share_rollback_list=share_rollback_list,
+                job_repo=job_repo,
+            )
+            if job_attach_failures:
+                _fail_names = [f["job_name"] for f in job_attach_failures]
+                logger.warning(f"Job target attachment failures: {_fail_names}")
+                job_provisioning_warnings.extend(
+                    [f"Job '{f['job_name']}': {f['message']}" for f in job_attach_failures]
+                )
+
+            # Re-persist shares to DB with updated share_assets (includes job targets)
+            if share_db_entries:
+                _scrub_removed_targets(share_db_entries, _removed_targets_by_share)
+                share_name_to_id = await persist_shares_to_db(
+                    share_db_entries,
+                    share_pack_id,
+                    share_repo,
+                    created_by,
+                    removed_targets_by_share=_removed_targets_by_share,
+                )
+                logger.info("Updated share assets in DB after Step 6d (job target attach)")
 
         # Step 8: Apply deferred D2O token operations (rotation, expiry).
         # These run AFTER all other Databricks ops so that rollback of
@@ -2486,6 +2766,15 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                 total_updated += 1
                 all_unchanged = False
 
+        for entry in job_db_entries:
+            action = entry.get("action", "")
+            if action in ("created", "upgrade_new", "reuse"):
+                total_created += 1
+                all_unchanged = False
+            elif action == "updated":
+                total_updated += 1
+                all_unchanged = False
+
         # Collect all warnings from provisioning steps
         job_warns = job_provisioning_warnings if has_jobs else []
         all_warnings = list(recipient_warnings) + token_warnings + job_warns
@@ -2504,7 +2793,8 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
             logger.info(
                 f"Created {len(created_resources['recipients'])} recipients, "
                 f"{len(created_resources['shares'])} shares, "
-                f"{len(created_resources['pipelines'])} pipelines"
+                f"{len(created_resources['pipelines'])} pipelines, "
+                f"{len(created_resources.get('jobs', []))} jobs"
             )
 
         # Mark as completed (with warnings if any)
@@ -2521,7 +2811,8 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
             logger.info(
                 f"Created {len(created_resources['recipients'])} recipients, "
                 f"{len(created_resources['shares'])} shares, "
-                f"{len(created_resources['pipelines'])} pipelines"
+                f"{len(created_resources['pipelines'])} pipelines, "
+                f"{len(created_resources.get('jobs', []))} jobs"
             )
             if all_warnings:
                 await tracker.complete_with_warnings(completion_message, all_warnings)

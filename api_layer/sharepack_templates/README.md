@@ -6,9 +6,11 @@ Full reference templates for share pack configuration (YAML and Excel). Both for
 
 | Strategy | Use Case | Config Format |
 |----------|----------|---------------|
-| **NEW** | Create shares, recipients, pipelines from scratch | Full YAML with recipients, shares, pipelines |
+| **NEW** | Create shares, recipients, pipelines, and/or jobs from scratch | Full YAML with recipients, shares, pipelines/jobs |
 | **UPDATE** | Modify existing resources (add/remove assets, update configs) | Full YAML; only specified sections changed |
-| **DELETE** | Remove shares, recipients, and their pipelines | Name-only: `recipient: [names]`, `share: [names]` |
+| **DELETE** | Remove shares, recipients, and their pipelines/jobs | Name-only: `recipient: [names]`, `share: [names]` |
+
+> **Pipelines vs Jobs:** Pipelines use DLT (require CDF on source). Jobs use merge incremental/full refresh (work with any table, view, or schema). A share can use both — each source asset must be in one or the other, not both.
 
 For UPDATE strategy, use the **explicit approach** (`share_assets_to_add`, `share_assets_to_remove`, `target_assets_to_remove`) for safer incremental changes — see [SHARE_ASSETS_EXPLICIT_APPROACH.md](SHARE_ASSETS_EXPLICIT_APPROACH.md).
 
@@ -19,6 +21,14 @@ For UPDATE strategy, use the **explicit approach** (`share_assets_to_add`, `shar
 | `sample_sharepack_new.yaml` | NEW | All recipient, share, and pipeline combinations including `reuse: true`, continuous, cluster/serverless |
 | `sample_sharepack_update.yaml` | UPDATE | Explicit add/remove, `target_assets_to_remove`, schedule transitions, notification management, `reuse: true` |
 | `sample_sharepack_delete.yaml` | DELETE | Name-only teardown with cross-share protection documentation |
+
+### Job Templates (Databricks Merge Jobs)
+
+| File | Strategy | Description |
+|------|----------|-------------|
+| `sample_new_shares_with_jobs.yaml` | NEW | Incremental (SCD1/SCD2), full refresh, schema discovery, object_overrides, cluster, reuse, mixed pipelines+jobs |
+| `sample_update_shares_with_jobs.yaml` | UPDATE | Schedule, notifications, tags, compute switch, load strategy upgrade (_v2), asset add/remove |
+| `sample_delete_shares_with_jobs.yaml` | DELETE | 3-tier removal, target-based, schema bulk with `delete_all: true`, cross-share protection |
 
 ## Excel Templates
 
@@ -39,6 +49,18 @@ For UPDATE strategy, use the **explicit approach** (`share_assets_to_add`, `shar
 - **`notification_type`**: Selective alerts (`start`, `failure`, `success`)
 - **Schedule actions**: `schedule: continuous`, `schedule: {action: remove}`, cron transitions
 
+### Job Features (Databricks Merge Jobs)
+- **`scd_type`**: `1` (upsert/SCD1), `2` (history/SCD2), `full_refresh` (drop+reload). Auto-detected if omitted.
+- **Schema discovery**: 2-tier `source_asset` auto-discovers all objects; one job per object (full_refresh default)
+- **`object_overrides`**: Per-object incremental config within schema jobs (specific objects get scd1/scd2)
+- **`reuse: true`**: Attach existing Databricks job to a share (cross-share reuse, no modifications)
+- **Safe upgrade**: Load strategy changes create versioned job (_v2, _v3); target table NEVER dropped
+- **Compute switching**: `serverless` ↔ `cluster_config` updated in-place (no new job)
+- **`tags_to_remove`**: Explicit tag key removal (tags are append-only otherwise)
+- **`delete_all: true`**: Required for schema bulk removal (2-tier `share_assets_to_remove`)
+- **Naming**: Job = `{prefix}_{schema}_{object}`, Target = `{ext_cat}.{ext_sch}.{prefix_asset}_{object}`
+- **Collision**: Reuse if target tracked in our DB; error if external table exists
+
 ### Share Features
 - **`share_assets_to_remove`**: Remove by SOURCE asset name (no pipeline entry needed unless source has multiple pipelines)
 - **`target_assets_to_remove`**: Remove by 3-tier TARGET name (surgical removal when source feeds multiple pipelines)
@@ -48,8 +70,9 @@ For UPDATE strategy, use the **explicit approach** (`share_assets_to_add`, `shar
 ### Design Principles
 - **Append-only**: `share_assets`, `recipients`, `notification` never remove existing values — only add. Use explicit `*_to_remove` fields for removal.
 - **Governance**: Only TARGET assets are attached to shares (never source). Source assets are used for pipeline creation/lookup only.
-- **Cross-share safe**: Databricks pipeline deleted only when last share reference is removed.
-- **Pipeline-per-share**: Every share asset gets its own pipeline DB record; Databricks pipeline is shared across shares.
+- **Cross-share safe**: Databricks pipeline/job deleted only when last share reference is removed.
+- **Pipeline-per-share**: Every share asset gets its own pipeline/job DB record; Databricks resource is shared across shares.
+- **Compliance**: Target tables never dropped during upgrades; full SCD2 audit trail with `change_reason` on every DB version.
 
 ## Regenerating Excel Templates
 
@@ -59,14 +82,14 @@ From the `api_layer` directory (requires `openpyxl`):
 python scripts/create_sample_excel.py
 ```
 
-This creates all 3 `.xlsx` files with sheets: **Metadata**, **Recipients**, **Shares**, **Pipelines** (DELETE only has Metadata, Recipients, Shares).
+This creates all 3 `.xlsx` files with sheets: **Metadata**, **Recipients**, **Shares**, **Pipelines**, **Jobs** (DELETE only has Metadata, Recipients, Shares).
 
 ## Validation (YAML and Excel)
 
 - **Parser**: Both YAML and Excel are parsed into `SharePackConfig` (Pydantic).
 - **NEW/UPDATE**: Strict validation runs:
   - `validate_metadata(config["metadata"])` — workspace_url, servicenow, approver_status, etc.
-  - `validate_sharepack_config(config)` — recipients, shares, pipelines, share_assets vs `source_asset`, schedule for non-continuous pipelines.
+  - `validate_sharepack_config(config)` — recipients, shares, pipelines/jobs, share_assets vs pipeline/job `source_asset` coverage, schedule for non-continuous pipelines.
 - **DELETE**: Uses name-only config; `metadata.workspace_url` is required. Full share/pipeline validation is skipped.
 
 Upload and provisioning use this validation; invalid files return 400 with a clear error.

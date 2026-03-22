@@ -309,6 +309,10 @@ class DeltaShareConfig(BaseModel):
 
     ext_catalog_name: str  # Target catalog name
     ext_schema_name: str  # Target schema name
+    prefix_assetname: str = Field(
+        default="",
+        description="Optional prefix for derived job/pipeline target table names (e.g. ds_)",
+    )
     tags: List[str] = Field(default_factory=list)  # Tags for target tables
 
     @field_validator("ext_catalog_name", "ext_schema_name")
@@ -318,6 +322,14 @@ class DeltaShareConfig(BaseModel):
         if not v or not v.strip():
             raise ValueError("Catalog and schema names cannot be empty")
         return v.strip()
+
+    @field_validator("prefix_assetname")
+    @classmethod
+    def validate_prefix_assetname(cls, v: str) -> str:
+        """Normalize prefix (strip); empty string means no prefix."""
+        if v is None:
+            return ""
+        return str(v).strip()
 
 
 class CronSchedule(BaseModel):

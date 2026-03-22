@@ -161,11 +161,7 @@ class JobRepository(BaseRepository):
         if job_id is None:
             existing_list = await self.list_by_share_pack(share_pack_id)
             match = next(
-                (
-                    r
-                    for r in existing_list
-                    if r.get("job_name") == job_name and r.get("share_id") == share_id
-                ),
+                (r for r in existing_list if r.get("job_name") == job_name and r.get("share_id") == share_id),
                 None,
             )
             if not match:

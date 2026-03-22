@@ -138,7 +138,7 @@ share:
       #    Target table preserved throughout -- NEVER dropped
       - job_name_prefix: revenue_sync
         source_asset: main_catalog.sales.revenue_view
-        load_strategy: "scd2"                     # Was full_refresh
+        scd_type: "2"                     # Was full_refresh
         key_columns: "view_id,date"               # New -- required for scd2
         watermark_column: "last_modified"          # New -- required for scd2
         schedule:
@@ -148,7 +148,7 @@ share:
       # ── New job for newly added asset ──────────────────────────────────
       - job_name_prefix: product_metrics_sync
         source_asset: main_catalog.sales.new_product_metrics
-        load_strategy: "scd1"
+        scd_type: "1"
         key_columns: "product_id"
         watermark_column: "last_updated"
         schedule:
