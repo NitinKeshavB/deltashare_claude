@@ -116,13 +116,13 @@ class JobConfig(BaseModel):
     # Notifications — APPEND-ONLY: merges with existing, never replaces
     notification: List[str] = Field(default_factory=list)  # Email/AD group list
     notification_type: List[str] = Field(default_factory=lambda: ["failure", "success"])
-    notification_to_add: Optional[List[str]] = Field(
+    notification_to_add: Optional[Union[List[str], Dict[str, List[str]]]] = Field(
         default=None,
-        description="Emails/AD groups to append to existing notification recipients (UPDATE strategy)",
+        description="Emails to append. List (uses notification_type) or dict: {on_success: [...]}",
     )
-    notification_to_remove: Optional[Dict[str, List[str]]] = Field(
+    notification_to_remove: Optional[Union[List[str], Dict[str, List[str]]]] = Field(
         default=None,
-        description="Emails/AD groups to remove, keyed by type: {on_failure: [...], on_start: [...], on_success: [...]}",
+        description="Emails to remove. List (uses notification_type) or dict: {on_failure: [...]}",
     )
 
     # Tags — APPEND-ONLY: merges with existing, never replaces
@@ -188,16 +188,34 @@ class JobConfig(BaseModel):
             raise ValueError(f"Invalid notification_type(s): {invalid}. Allowed: {sorted(allowed)}")
         return v
 
-    @field_validator("notification_to_remove")
+    @field_validator("notification_to_add")
     @classmethod
-    def validate_notification_to_remove(cls, v: Optional[Dict[str, List[str]]]) -> Optional[Dict[str, List[str]]]:
-        """Validate notification_to_remove keys are valid event types."""
+    def validate_notification_to_add(
+        cls, v: Optional[Union[List[str], Dict[str, List[str]]]]
+    ) -> Optional[Union[List[str], Dict[str, List[str]]]]:
+        """Validate notification_to_add. Accepts list or dict keyed by event type."""
         if v is None:
             return v
-        allowed_keys = {"on_failure", "on_start", "on_success"}
-        invalid = [k for k in v if k not in allowed_keys]
-        if invalid:
-            raise ValueError(f"Invalid notification_to_remove key(s): {invalid}. Allowed: {sorted(allowed_keys)}")
+        if isinstance(v, dict):
+            allowed_keys = {"on_failure", "on_start", "on_success"}
+            invalid = [k for k in v if k not in allowed_keys]
+            if invalid:
+                raise ValueError(f"Invalid notification_to_add key(s): {invalid}. Allowed: {sorted(allowed_keys)}")
+        return v
+
+    @field_validator("notification_to_remove")
+    @classmethod
+    def validate_notification_to_remove(
+        cls, v: Optional[Union[List[str], Dict[str, List[str]]]]
+    ) -> Optional[Union[List[str], Dict[str, List[str]]]]:
+        """Validate notification_to_remove. Accepts list or dict keyed by event type."""
+        if v is None:
+            return v
+        if isinstance(v, dict):
+            allowed_keys = {"on_failure", "on_start", "on_success"}
+            invalid = [k for k in v if k not in allowed_keys]
+            if invalid:
+                raise ValueError(f"Invalid notification_to_remove key(s): {invalid}. Allowed: {sorted(allowed_keys)}")
         return v
 
     @field_validator("schedule")

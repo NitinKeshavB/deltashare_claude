@@ -1058,6 +1058,9 @@ async def persist_jobs_to_db(
                             initial_run_error=entry.get("initial_run_error"),
                             created_by=created_by,
                             job_id=job_id,
+                            # Always version on share-pack UPDATE so DB reflects the run even when
+                            # JSON-normalized values match the prior row (operators expect a new version).
+                            skip_if_unchanged=False,
                         )
                         persisted_ids.append(result_id)
                         logger.info(f"Persisted job '{job_name}' to DB (updated in-place)")

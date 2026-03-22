@@ -23,6 +23,7 @@ from dbrx_api.dltshr.share import get_shares
 from dbrx_api.dltshr.share import remove_recipients_from_share
 from dbrx_api.dltshr.share import revoke_data_object_from_share
 from dbrx_api.dltshr.share import update_share_description
+from dbrx_api.workflow.orchestrator.job_flow import _derive_target_asset
 from loguru import logger
 
 
@@ -294,6 +295,7 @@ async def ensure_shares(
     defer_asset_additions: bool = False,
     pending_asset_additions: Optional[List[Dict[str, Any]]] = None,
     pipeline_repo: Optional[Any] = None,
+    job_repo: Optional[Any] = None,
 ) -> None:
     """
     Ensure all shares exist with desired objects and recipients (strategy-agnostic).
@@ -333,14 +335,15 @@ async def ensure_shares(
         # The resolution waterfall uses pipeline identity (from YAML and DB)
         # as the primary disambiguation tool:
         #
-        #   Tier 1 — YAML pipeline match by source_asset
-        #       If a pipeline in the YAML has source_asset == entry AND
-        #       the pipeline has a target_asset, resolve immediately.
-        #       If >1 YAML pipeline shares the source, require the user
-        #       to supply a pipeline name_prefix alongside the entry.
+        #   Tier 1 — YAML pipeline or job match by source_asset
+        #       If a pipeline or job in the YAML has source_asset == entry AND
+        #       a target can be derived, resolve immediately.
+        #       If >1 YAML pipeline/job shares the source, require the user
+        #       to supply a name_prefix (pipeline or job_name_prefix) alongside the entry.
         #
-        #   Tier 2 — DB pipeline match by source_table
-        #       Query DB for pipelines whose source_table == entry.
+        #   Tier 2 — DB pipeline match by source_table, or jobs by source_asset
+        #       Query DB for pipelines whose source_table == entry, and jobs whose
+        #       source_asset == entry (merged into the same resolution indexes).
         #       If 1 unique target → resolved.
         #       If >1 unique targets → ask user for pipeline name_prefix
         #       with source_asset and target_asset in the YAML so we can
@@ -395,6 +398,59 @@ async def ensure_shares(
                     _yaml_name_to_info[_pname] = (_sa, _full_tgt)
                 _yaml_tgt_to_pipes.setdefault(_full_tgt, []).append(_label)
 
+        # ── Merge YAML jobs into same indexes (source → target) ─────────
+        # Jobs use job_name_prefix / source_asset / target_asset like pipelines;
+        # share_assets_to_remove must resolve job-backed tables without a pipelines: section.
+        _jobs_yaml = share_config.get("jobs") or []
+        for _jc in _jobs_yaml:
+            if not isinstance(_jc, dict):
+                continue
+            _jname = (_jc.get("job_name_prefix") or "").strip()
+            _jsa = (_jc.get("source_asset") or "").strip()
+            if not _jsa:
+                continue
+            _jc_cat = (_jc.get("ext_catalog_name") or _ext_cat_common).strip()
+            _jc_sch = (_jc.get("ext_schema_name") or _ext_sch_common).strip()
+            _jprefix = (_delta_meta_common.get("prefix_assetname") or "").strip()
+            _jta_override = (_jc.get("target_asset") or "").strip() or None
+            if not _jc_cat or not _jc_sch:
+                continue
+            _jsa_parts = _jsa.split(".")
+            if len(_jsa_parts) == 3:
+                _j_full_tgt = _derive_target_asset(
+                    _jsa,
+                    _jc_cat,
+                    _jc_sch,
+                    _jprefix,
+                    _jta_override,
+                    is_schema_expanded=False,
+                )
+                _jlabel = _jname or f"<unnamed-job:{_jsa}>"
+                _yaml_src_to_pipes.setdefault(_jsa, []).append((_jlabel, _j_full_tgt))
+                if _jname:
+                    _yaml_name_to_info[_jname] = (_jsa, _j_full_tgt)
+                _yaml_tgt_to_pipes.setdefault(_j_full_tgt, []).append(_jlabel)
+            elif len(_jsa_parts) == 2:
+                for _ov in _jc.get("object_overrides") or []:
+                    if not isinstance(_ov, dict):
+                        continue
+                    _ov_name = (_ov.get("name") or "").strip()
+                    if not _ov_name or len(_ov_name.split(".")) != 3:
+                        continue
+                    _ov_tgt = _derive_target_asset(
+                        _ov_name,
+                        _jc_cat,
+                        _jc_sch,
+                        _jprefix,
+                        None,
+                        is_schema_expanded=True,
+                    )
+                    _ov_label = _jname or f"<unnamed-job:{_ov_name}>"
+                    _yaml_src_to_pipes.setdefault(_ov_name, []).append((_ov_label, _ov_tgt))
+                    if _jname:
+                        _yaml_name_to_info[_jname] = (_ov_name, _ov_tgt)
+                    _yaml_tgt_to_pipes.setdefault(_ov_tgt, []).append(_ov_label)
+
         # ── Build DB pipeline indexes ───────────────────────────────────
         _db_src_to_pipes: dict[str, list[tuple[str, str]]] = {}
         _db_tgt_to_pipes: dict[str, list[str]] = {}
@@ -413,6 +469,20 @@ async def ensure_shares(
                         _db_name_to_info[_db_pname] = (_db_src, _db_tgt)
             except Exception as _db_err:
                 logger.warning(f"DB lookup for pipeline mapping failed: {_db_err}")
+
+        if job_repo is not None:
+            try:
+                _db_jobs_all = await job_repo.list_by_share_name(share_name)
+                for _jrow in _db_jobs_all:
+                    _jn = (_jrow.get("job_name") or "").strip()
+                    _j_src = (_jrow.get("source_asset") or "").strip()
+                    _j_tgt = (_jrow.get("target_asset") or "").strip()
+                    if _jn and _j_src and _j_tgt:
+                        _db_src_to_pipes.setdefault(_j_src, []).append((_jn, _j_tgt))
+                        _db_tgt_to_pipes.setdefault(_j_tgt, []).append(_jn)
+                        _db_name_to_info[_jn] = (_j_src, _j_tgt)
+            except Exception as _jdb_err:
+                logger.warning(f"DB lookup for job mapping failed: {_jdb_err}")
 
         # ── Fetch current Databricks share objects for cross-validation ─
         _current_share_objects: set[str] = set()
@@ -442,15 +512,23 @@ async def ensure_shares(
             return ValueError(
                 f"COMPLIANCE BLOCK: Cannot remove source asset '{asset}' from "
                 f"share '{share_name}'.\n\n"
-                f"{len(pipe_target_pairs)} pipeline(s) ({source_label}) use this "
+                f"{len(pipe_target_pairs)} pipeline(s) or job(s) ({source_label}) use this "
                 f"source with different targets:\n{details}\n\n"
-                f"To resolve, add the pipeline details in your YAML so we can "
+                f"To resolve, add the pipeline or job details in your YAML so we can "
                 f"identify the exact target to remove:\n\n"
                 f"  share_assets_to_remove:\n"
                 f"    - {asset}\n"
                 f"  pipelines:\n"
                 + "".join(
                     f"    - name_prefix: {p}\n"
+                    f"      source_asset: {asset}\n"
+                    f"      target_asset: <confirm_target>\n"
+                    for p, _ in pipe_target_pairs
+                )
+                + f"  # or for Databricks Jobs sync:\n"
+                f"  jobs:\n"
+                + "".join(
+                    f"    - job_name_prefix: {p}\n"
                     f"      source_asset: {asset}\n"
                     f"      target_asset: <confirm_target>\n"
                     for p, _ in pipe_target_pairs
@@ -525,9 +603,15 @@ async def ensure_shares(
                         continue
                     # Multiple unique targets — check if YAML has a pipeline
                     # name_prefix that narrows it down.
-                    _yaml_pipe_names = {n for n, _ in _yaml_src_to_pipes.get(asset, [])} | {
-                        p.get("name_prefix", "").strip() or p.get("name", "").strip() for p in _pipelines_yaml
-                    }
+                    _yaml_pipe_names = (
+                        {n for n, _ in _yaml_src_to_pipes.get(asset, [])}
+                        | {p.get("name_prefix", "").strip() or p.get("name", "").strip() for p in _pipelines_yaml}
+                        | {
+                            j.get("job_name_prefix", "").strip()
+                            for j in (share_config.get("jobs") or [])
+                            if isinstance(j, dict) and (j.get("job_name_prefix") or "").strip()
+                        }
+                    )
                     _narrowed = [(pn, tgt) for pn, tgt in _db_matches if pn in _yaml_pipe_names]
                     if len(_narrowed) == 1:
                         resolved = _narrowed[0][1]
@@ -620,15 +704,20 @@ async def ensure_shares(
                     f"share '{share_name}' — unable to determine the target "
                     f"asset name.\n\n"
                     f"'{asset}' is not found as:\n"
-                    f"  - a source_asset in any YAML pipeline config\n"
-                    f"  - a source_table in any DB pipeline record\n"
+                    f"  - a source_asset in any YAML pipeline or jobs config\n"
+                    f"  - a source_table / source_asset in any DB pipeline or job record\n"
                     f"  - a target in the current Databricks share\n"
                     f"  - a target_table in the database\n\n"
-                    f"Please provide the pipeline details in your YAML:\n\n"
+                    f"Please provide the pipeline or job details in your YAML:\n\n"
                     f"  share_assets_to_remove:\n"
                     f"    - {asset}\n"
                     f"  pipelines:\n"
                     f"    - name_prefix: <pipeline_name>\n"
+                    f"      source_asset: {asset}\n"
+                    f"      target_asset: <target_table_name>\n"
+                    f"  # or for Databricks Jobs:\n"
+                    f"  jobs:\n"
+                    f"    - job_name_prefix: <job_name_prefix>\n"
                     f"      source_asset: {asset}\n"
                     f"      target_asset: <target_table_name>\n\n"
                     f"Or use 'target_assets_to_remove' with the exact 3-tier "

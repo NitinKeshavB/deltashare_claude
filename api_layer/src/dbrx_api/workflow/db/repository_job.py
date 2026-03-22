@@ -152,11 +152,16 @@ class JobRepository(BaseRepository):
         upgrade_reason: Optional[str] = None,
         created_by: str = "orchestrator",
         job_id: Optional[UUID] = None,
+        skip_if_unchanged: bool = True,
     ) -> UUID:
         """Create or update a job in the data model (SCD2 + audit trail).
 
         Resolves job_id by matching share_id so that different shares
         referencing the same job_name get independent DB rows.
+
+        Args:
+            skip_if_unchanged: When False, always insert a new SCD2 version even if
+                field values match the current row (used after share-pack UPDATE runs).
         """
         if job_id is None:
             existing_list = await self.list_by_share_pack(share_pack_id)
@@ -207,7 +212,13 @@ class JobRepository(BaseRepository):
             "is_deleted": False,
             "request_source": "share_pack",
         }
-        return await self.create_or_update(job_id, fields, created_by, change_reason)
+        return await self.create_or_update(
+            job_id,
+            fields,
+            created_by,
+            change_reason,
+            skip_if_unchanged=skip_if_unchanged,
+        )
 
     # ── Query methods ────────────────────────────────────────────────────
 

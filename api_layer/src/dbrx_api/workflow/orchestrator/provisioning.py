@@ -790,13 +790,21 @@ def validate_field_values(config: Dict[str, Any]) -> None:
                             "will be prepended for seconds."
                         )
 
-            # Notification emails
+            # Notification emails (notification_to_add/remove can be List or Dict)
             all_notif_emails: list[str] = []
             all_notif_emails.extend(pipe.get("notification") or [])
-            all_notif_emails.extend(pipe.get("notification_to_add") or [])
-            notif_remove = pipe.get("notification_to_remove") or {}
-            for _type_key in ("on_failure", "on_start", "on_success"):
-                all_notif_emails.extend(notif_remove.get(_type_key) or [])
+            _pipe_nta = pipe.get("notification_to_add") or []
+            if isinstance(_pipe_nta, dict):
+                for _v in _pipe_nta.values():
+                    all_notif_emails.extend(_v or [])
+            else:
+                all_notif_emails.extend(_pipe_nta)
+            _pipe_ntr = pipe.get("notification_to_remove") or {}
+            if isinstance(_pipe_ntr, dict):
+                for _v in _pipe_ntr.values():
+                    all_notif_emails.extend(_v or [])
+            elif isinstance(_pipe_ntr, list):
+                all_notif_emails.extend(_pipe_ntr)
 
             for email in all_notif_emails:
                 e = str(email).strip()
@@ -1022,13 +1030,21 @@ def validate_field_values(config: Dict[str, Any]) -> None:
                     "Use a cron schedule dict: {{cron: '...', timezone: '...'}}."
                 )
 
-            # Notification emails
+            # Notification emails (notification_to_add/remove can be List or Dict)
             all_notif_emails: list[str] = []
             all_notif_emails.extend(job.get("notification") or [])
-            all_notif_emails.extend(job.get("notification_to_add") or [])
-            notif_remove = job.get("notification_to_remove") or {}
-            for _type_key in ("on_failure", "on_start", "on_success"):
-                all_notif_emails.extend(notif_remove.get(_type_key) or [])
+            _job_nta = job.get("notification_to_add") or []
+            if isinstance(_job_nta, dict):
+                for _v in _job_nta.values():
+                    all_notif_emails.extend(_v or [])
+            else:
+                all_notif_emails.extend(_job_nta)
+            _job_ntr = job.get("notification_to_remove") or {}
+            if isinstance(_job_ntr, dict):
+                for _v in _job_ntr.values():
+                    all_notif_emails.extend(_v or [])
+            elif isinstance(_job_ntr, list):
+                all_notif_emails.extend(_job_ntr)
 
             for email in all_notif_emails:
                 e = str(email).strip()
@@ -2460,6 +2476,7 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                 defer_asset_additions=True,
                 pending_asset_additions=pending_asset_additions,
                 pipeline_repo=pipeline_repo,
+                job_repo=job_repo_preflight,
             )
 
             # Step 5.5: Delete pipelines for removed assets (DB-first, Databricks fallback)

@@ -13,6 +13,7 @@ import asyncio
 from typing import Any
 from typing import Dict
 from typing import List
+from typing import Set
 from uuid import UUID
 from uuid import uuid4
 
@@ -362,6 +363,7 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                 defer_asset_additions=True,
                 pending_asset_additions=pending_asset_additions,
                 pipeline_repo=pipeline_repo,
+                job_repo=job_repo_preflight,
             )
 
             # Step 5.5: Delete pipelines AND jobs for removed assets (DB-first, Databricks fallback)
@@ -572,6 +574,17 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
 
             job_repo = JobRepository(pool) if hasattr(pool, "acquire") else None
 
+            # Sources in share_assets_to_remove must not be reprovisioned in Step 6b when the
+            # jobs: block still lists them (same UPDATE run would otherwise recreate deleted jobs).
+            skipped_job_sources_by_share: Dict[str, Set[str]] = {}
+            for _sc in config.get("share", []):
+                _sname = (_sc.get("name") or "").strip()
+                if not _sname:
+                    continue
+                _sar = _sc.get("share_assets_to_remove") or []
+                if _sar:
+                    skipped_job_sources_by_share[_sname] = {str(x).strip() for x in _sar if str(x).strip()}
+
             job_warnings, job_errors = await ensure_jobs(
                 workspace_url=workspace_url,
                 shares_config=config["share"],
@@ -579,6 +592,7 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                 db_entries=job_db_entries,
                 created_resources=updated_resources,
                 job_repo=job_repo,
+                skipped_sources_by_share=skipped_job_sources_by_share or None,
             )
             job_provisioning_warnings = list(job_warnings)
             if job_errors:

@@ -31,6 +31,62 @@ from loguru import logger
 JOB_BATCH_SIZE = 5
 
 
+def _coerce_job_serverless(value: Any) -> bool:
+    """Normalize serverless flag from YAML/JSON/Excel (bool, str, int) to bool."""
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return True
+    s = str(value).strip().lower()
+    if s in ("true", "1", "yes", "y"):
+        return True
+    if s in ("false", "0", "no", "n"):
+        return False
+    return bool(value)
+
+
+def _infer_serverless_from_job_settings_dict(job_dict: Dict[str, Any]) -> Optional[bool]:
+    """Infer whether current Databricks job settings use serverless compute.
+
+    Compares **actual** job JSON (e.g. ``settings.as_dict()``), not our DB row.
+    DB can show ``serverless: true`` while the remote job still uses ``job_clusters``;
+    without this, in-place updates would skip the compute migration.
+
+    Returns:
+        True if tasks use serverless (``environment_key``) and no job cluster.
+        False if any task or job uses classic clusters.
+        None if there are no tasks or the shape cannot be inferred.
+    """
+    tasks = job_dict.get("tasks") or []
+    if not tasks:
+        return None
+    clusters = job_dict.get("job_clusters")
+    if isinstance(clusters, list) and len(clusters) > 0:
+        return False
+    for t in tasks:
+        if not isinstance(t, dict):
+            continue
+        if t.get("job_cluster_key") or t.get("new_cluster"):
+            return False
+    for t in tasks:
+        if isinstance(t, dict) and t.get("environment_key"):
+            return True
+    return None
+
+
+def _notification_dict_from_api_result(payload: Dict[str, Any]) -> Dict[str, List[str]]:
+    """Keep only Databricks email notification lists (drop job_id, job_name, message)."""
+    out: Dict[str, List[str]] = {}
+    for k in ("on_start", "on_success", "on_failure"):
+        if k not in payload:
+            continue
+        v = payload.get(k)
+        if v is None:
+            continue
+        out[k] = list(v)
+    return out
+
+
 # ════════════════════════════════════════════════════════════════════════════
 # Schema Auto-Discovery
 # ════════════════════════════════════════════════════════════════════════════
@@ -197,7 +253,7 @@ def _build_notifications_dict(
 
 
 def _build_schedule_dict(schedule_config: Any) -> Optional[Dict[str, Any]]:
-    """Build schedule dict from YAML config."""
+    """Build schedule dict from YAML config. Accepts dict or Pydantic model."""
     if schedule_config is None:
         return None
     if isinstance(schedule_config, dict):
@@ -205,6 +261,17 @@ def _build_schedule_dict(schedule_config: Any) -> Optional[Dict[str, Any]]:
             return None  # action: remove handled separately
         cron = schedule_config.get("cron", "")
         tz = schedule_config.get("timezone", "UTC")
+        if not cron:
+            return None
+        return {
+            "cron_expression": cron,
+            "time_zone": tz,
+            "paused": False,
+        }
+    # Handle Pydantic model or object with attributes
+    if hasattr(schedule_config, "cron"):
+        cron = getattr(schedule_config, "cron", "")
+        tz = getattr(schedule_config, "timezone", "UTC")
         if not cron:
             return None
         return {
@@ -392,12 +459,18 @@ async def ensure_jobs(
     db_entries: List[Dict[str, Any]],
     created_resources: Optional[Dict[str, List]] = None,
     job_repo=None,
+    skipped_sources_by_share: Optional[Dict[str, Set[str]]] = None,
 ) -> Tuple[List[str], List[str]]:
     """Create all Databricks jobs (no initial run). Called by provisioning.py.
 
     Phase 1 only: prepare specs, create Databricks jobs, build db_entries.
     DB persistence happens immediately after this returns (like pipelines).
     Initial runs are triggered separately via run_and_poll_jobs().
+
+    Args:
+        skipped_sources_by_share: Per share name, source FQNs listed in ``share_assets_to_remove``
+            for this run. Jobs whose ``source_asset`` matches are skipped so a removed line is not
+            recreated because the ``jobs:`` block still exists in YAML (UPDATE strategy).
 
     Returns (warnings, errors).
     """
@@ -412,6 +485,18 @@ async def ensure_jobs(
         jobs = share_cfg.get("jobs") or []
         if not jobs:
             continue
+
+        _removed_sources: Set[str] = set()
+        _removed_sources_lower: Set[str] = set()
+        if skipped_sources_by_share and share_name:
+            _removed_sources = {s.strip() for s in skipped_sources_by_share.get(share_name, set()) if s.strip()}
+            _removed_sources_lower = {s.lower() for s in _removed_sources}
+
+        def _job_source_removed_in_yaml(src: str) -> bool:
+            st = (src or "").strip()
+            if not st or not _removed_sources_lower:
+                return False
+            return st in _removed_sources or st.lower() in _removed_sources_lower
 
         delta_share = share_cfg.get("delta_share") or {}
         ext_catalog_global = (delta_share.get("ext_catalog_name") or "").strip()
@@ -435,6 +520,13 @@ async def ensure_jobs(
             errors.extend(spec_errors)
 
             for spec in specs:
+                _spec_src = (spec.get("source_asset") or spec.get("_db_entry", {}).get("source_asset") or "").strip()
+                if _spec_src and _job_source_removed_in_yaml(_spec_src):
+                    logger.info(
+                        f"Share '{share_name}': skipping job '{spec.get('job_name', spec.get('_db_entry', {}).get('job_name', '?'))}' "
+                        f"— source_asset '{_spec_src}' is listed in share_assets_to_remove (not reprovisioning)"
+                    )
+                    continue
                 if spec.get("_skip"):
                     if spec.get("_db_entry"):
                         db_entries.append(spec["_db_entry"])
@@ -483,11 +575,11 @@ async def ensure_jobs(
         load_strategy = spec["load_strategy"]
         key_columns = spec.get("key_columns", "")
         watermark_column = spec.get("watermark_column", "")
-        serverless = spec.get("serverless", True)
+        serverless = _coerce_job_serverless(spec.get("serverless", True))
         cluster_config = spec.get("cluster_config")
         tags = spec.get("tags", {})
         notification = spec.get("notification", [])
-        notification_type = spec.get("notification_type", ["failure", "success"])
+        notification_type = [t.lower() for t in (spec.get("notification_type") or ["failure", "success"])]
         schedule_config = spec.get("schedule_config")
         is_upgrade = spec.get("_is_upgrade", False)
 
@@ -599,10 +691,10 @@ async def _update_existing_job(
     tags = spec.get("tags", {})
     tags_to_remove = spec.get("tags_to_remove", [])
     notification = spec.get("notification", [])
-    notification_type = spec.get("notification_type", ["failure", "success"])
+    notification_type = [t.lower() for t in (spec.get("notification_type") or ["failure", "success"])]
     notification_to_add = spec.get("notification_to_add")
     notification_to_remove = spec.get("notification_to_remove")
-    serverless = spec.get("serverless", True)
+    serverless = _coerce_job_serverless(spec.get("serverless", True))
     cluster_config = spec.get("cluster_config")
 
     try:
@@ -626,13 +718,24 @@ async def _update_existing_job(
             warnings.append(_msg)
             return warnings
 
+        import copy
         import json as _json_mod
 
-        _job_dict = current_job.settings.as_dict()
+        # Deep copy: as_dict() may share nested refs with SDK objects; we mutate tasks/clusters in place.
+        _job_dict = copy.deepcopy(current_job.settings.as_dict())
         _needs_reset = False
 
         # ── Compute switch (serverless ↔ cluster) ────────────────────
-        _old_serverless = existing_rec.get("serverless", True)
+        # Prefer **Databricks** state over DB: share_pack / jobs row can already say serverless
+        # while the remote job still has job_clusters (e.g. after a failed reset or manual drift).
+        _db_serverless = _coerce_job_serverless(existing_rec.get("serverless", True))
+        _actual_dbx_serverless = _infer_serverless_from_job_settings_dict(_job_dict)
+        _old_serverless = _actual_dbx_serverless if _actual_dbx_serverless is not None else _db_serverless
+        if _actual_dbx_serverless is not None and _actual_dbx_serverless != _db_serverless:
+            logger.debug(
+                f"Job '{job_name}': compute mode drift — DB serverless={_db_serverless}, "
+                f"Databricks inferred serverless={_actual_dbx_serverless}; using Databricks for in-place update"
+            )
         if serverless != _old_serverless:
             if serverless:
                 for _t in _job_dict.get("tasks", []):
@@ -696,26 +799,72 @@ async def _update_existing_job(
             changes_made.append("tags updated")
 
         # ── Single reset with all mutations applied ──────────────────
+        # SDK jobs.reset() requires JobSettings (it calls new_settings.as_dict()); plain dict raises.
         if _needs_reset:
-            w_client.jobs.reset(job_id=int(dbrx_job_id), new_settings=_job_dict)
+            from databricks.sdk.service.jobs import JobSettings
+
+            try:
+                _new_settings = JobSettings.from_dict(_job_dict)
+                w_client.jobs.reset(job_id=int(dbrx_job_id), new_settings=_new_settings)
+            except Exception as reset_err:
+                _msg = (
+                    f"Job '{job_name}': jobs.reset failed (JobSettings.from_dict or API): {reset_err}. "
+                    "If you see 'dict' object has no attribute as_dict', ensure new_settings is JobSettings, not dict."
+                )
+                logger.opt(exception=True).warning(_msg)
+                warnings.append(_msg)
+                return warnings
         else:
             logger.info(f"Job '{job_name}': no Databricks settings changes needed")
 
         # ── Notifications (separate API — not part of jobs.reset) ────
+        # Base `notification` is APPEND-ONLY (same as pipelines):
+        # merge with existing, never replace. Use notification_to_add/remove for explicit ops.
+        _notif_changed = False
+        _last_api_notif: Optional[Dict[str, Any]] = None  # Last successful API return
+
+        # Treat base `notification` as notification_to_add (append-only)
+        # notification_to_add can be List[str] or Dict[str, List[str]]
+        _effective_add: List[str] = []
+        _add_type_override: Optional[List[str]] = None  # If dict format, use per-type adding
+
         if notification_to_add:
+            if isinstance(notification_to_add, dict):
+                # Dict format: {on_success: [...], on_failure: [...]}
+                # Flatten emails and derive types
+                _type_map_add = {"on_failure": "failure", "on_start": "start", "on_success": "success"}
+                _add_types_set: set = set()
+                for _event_key, _emails in notification_to_add.items():
+                    if _emails:
+                        _effective_add.extend(_emails)
+                        _mapped = _type_map_add.get(_event_key)
+                        if _mapped:
+                            _add_types_set.add(_mapped)
+                _effective_add = list(dict.fromkeys(_effective_add))
+                if _add_types_set:
+                    _add_type_override = list(_add_types_set)
+            elif isinstance(notification_to_add, list):
+                _effective_add = list(notification_to_add)
+
+        if notification:
+            _effective_add = list(dict.fromkeys(_effective_add + notification))
+
+        if _effective_add:
             try:
                 from dbrx_api.jobs.dbrx_jobs import add_job_notifications
 
                 add_result = add_job_notifications(
                     dltshr_workspace_url=workspace_url,
                     job_name=job_name,
-                    email_notifications=notification_to_add,
-                    email_notification_type=notification_type,
+                    email_notifications=_effective_add,
+                    email_notification_type=_add_type_override or notification_type,
                 )
                 if isinstance(add_result, str):
                     logger.warning(f"Job '{job_name}': notification add issue: {add_result}")
-                else:
-                    changes_made.append(f"notifications added: {notification_to_add}")
+                elif isinstance(add_result, dict):
+                    _notif_changed = True
+                    _last_api_notif = add_result
+                    changes_made.append(f"notifications added: {_effective_add}")
             except Exception as notif_err:
                 logger.warning(f"Job '{job_name}': failed to add notifications: {notif_err}")
 
@@ -723,15 +872,40 @@ async def _update_existing_job(
             try:
                 from dbrx_api.jobs.dbrx_jobs import remove_job_notifications
 
-                remove_result = remove_job_notifications(
-                    dltshr_workspace_url=workspace_url,
-                    job_name=job_name,
-                    email_notifications_to_remove=notification_to_remove,
-                )
-                if isinstance(remove_result, str):
-                    logger.warning(f"Job '{job_name}': notification remove issue: {remove_result}")
-                else:
-                    changes_made.append(f"notifications removed")
+                if isinstance(notification_to_remove, dict):
+                    # Dict format: {on_failure: [...], on_start: [...]}
+                    _type_map = {"on_failure": "failure", "on_start": "start", "on_success": "success"}
+                    for _event_key, _emails in notification_to_remove.items():
+                        if _emails:
+                            _notif_type = _type_map.get(_event_key)
+                            remove_result = remove_job_notifications(
+                                dltshr_workspace_url=workspace_url,
+                                job_name=job_name,
+                                email_notifications=_emails,
+                                email_notification_type=[_notif_type] if _notif_type else None,
+                            )
+                            if isinstance(remove_result, str):
+                                logger.warning(
+                                    f"Job '{job_name}': notification remove ({_event_key}): {remove_result}"
+                                )
+                            elif isinstance(remove_result, dict):
+                                _notif_changed = True
+                                _last_api_notif = remove_result
+                elif isinstance(notification_to_remove, list):
+                    # List format: flat email list, uses notification_type
+                    remove_result = remove_job_notifications(
+                        dltshr_workspace_url=workspace_url,
+                        job_name=job_name,
+                        email_notifications=notification_to_remove,
+                        email_notification_type=notification_type,
+                    )
+                    if isinstance(remove_result, str):
+                        logger.warning(f"Job '{job_name}': notification remove: {remove_result}")
+                    elif isinstance(remove_result, dict):
+                        _notif_changed = True
+                        _last_api_notif = remove_result
+                if _notif_changed:
+                    changes_made.append("notifications updated")
             except Exception as notif_err:
                 logger.warning(f"Job '{job_name}': failed to remove notifications: {notif_err}")
 
@@ -740,10 +914,42 @@ async def _update_existing_job(
         else:
             logger.info(f"Job '{job_name}': no Databricks changes needed")
 
-        # Build DB entry for the update
-        _notif_struct = _build_notification_struct(notification, notification_type)
+        # Build effective notification state for DB:
+        # Priority: API return → re-read from Databricks → existing DB record
+        _effective_notif = existing_rec.get("notification_list") or {}
+        if _notif_changed:
+            _from_api: Dict[str, List[str]] = {}
+            if isinstance(_last_api_notif, dict):
+                _from_api = _notification_dict_from_api_result(_last_api_notif)
+            if _from_api:
+                _effective_notif = _from_api
+            else:
+                # Fallback: re-read from Databricks
+                try:
+                    _refreshed_job = w_client.jobs.get(job_id=int(dbrx_job_id))
+                    if _refreshed_job and _refreshed_job.settings:
+                        _en = _refreshed_job.settings.email_notifications
+                        if _en:
+                            _effective_notif = {}
+                            if getattr(_en, "on_start", None):
+                                _effective_notif["on_start"] = list(_en.on_start)
+                            if getattr(_en, "on_success", None):
+                                _effective_notif["on_success"] = list(_en.on_success)
+                            if getattr(_en, "on_failure", None):
+                                _effective_notif["on_failure"] = list(_en.on_failure)
+                        else:
+                            _effective_notif = {}
+                except Exception as _refresh_err:
+                    logger.warning(
+                        f"Job '{job_name}': failed to re-read notifications from Databricks: {_refresh_err}. "
+                        f"DB will use existing notification state."
+                    )
+
+        # Build DB entry for the update — include job_id from existing record
+        # so persist_jobs_to_db doesn't need to resolve it
         entry = {
             "action": "updated",
+            "job_id": existing_rec.get("job_id"),
             "share_name": spec["share_name"],
             "job_name": job_name,
             "databricks_job_id": dbrx_job_id,
@@ -752,8 +958,8 @@ async def _update_existing_job(
             "source_schema": spec.get("source_schema"),
             "job_type": spec.get("job_type", existing_rec.get("job_type", "FULL_REFRESH")),
             "load_strategy": spec.get("load_strategy", existing_rec.get("load_strategy", "full_refresh")),
-            "key_columns": spec.get("key_columns", existing_rec.get("key_columns", "")),
-            "watermark_column": spec.get("watermark_column", existing_rec.get("watermark_column", "")),
+            "key_columns": spec.get("key_columns") or existing_rec.get("key_columns", ""),
+            "watermark_column": spec.get("watermark_column") or existing_rec.get("watermark_column", ""),
             "schedule_type": "CRON" if schedule_dict else existing_rec.get("schedule_type"),
             "cron_expression": (
                 schedule_dict.get("cron_expression", "") if schedule_dict else existing_rec.get("cron_expression", "")
@@ -762,9 +968,19 @@ async def _update_existing_job(
                 schedule_dict.get("time_zone", "UTC") if schedule_dict else existing_rec.get("cron_timezone", "UTC")
             ),
             "serverless": serverless,
-            "cluster_config": cluster_config if not serverless else None,
+            "cluster_config": (
+                cluster_config
+                or {
+                    "spark_version": "15.4.x-scala2.12",
+                    "node_type_id": "Standard_D4s_v3",
+                    "driver_node_type_id": "Standard_D4s_v3",
+                    "autoscale": {"min_workers": 1, "max_workers": 5},
+                }
+            )
+            if not serverless
+            else None,
             "tags": effective_tags,
-            "notification_list": _notif_struct if notification else existing_rec.get("notification_list"),
+            "notification_list": _effective_notif,
             "initial_run_status": existing_rec.get("initial_run_status"),
             "initial_run_at": existing_rec.get("initial_run_at"),
             "initial_run_error": existing_rec.get("initial_run_error"),
@@ -1227,7 +1443,7 @@ async def _prepare_job_specs(
     target_asset_override = (job_config.get("target_asset") or "").strip() or None
     ext_catalog = (job_config.get("ext_catalog_name") or ext_catalog_global).strip()
     ext_schema = (job_config.get("ext_schema_name") or ext_schema_global).strip()
-    serverless = job_config.get("serverless", True)
+    serverless = _coerce_job_serverless(job_config.get("serverless", True))
     cluster_config = job_config.get("cluster_config")
     tags = job_config.get("tags") or {}
     notification = job_config.get("notification") or []
@@ -1300,11 +1516,22 @@ async def _prepare_job_specs(
                 if existing_jobs:
                     existing_name = existing_jobs[0].get("job_name", "?")
                     existing_type = existing_jobs[0].get("job_type", "?")
+                    # If the existing job is from this same schema prefix, allow it
+                    # through so field changes (schedule/tags/notifications/compute)
+                    # can be detected and applied as in-place updates.
+                    _is_own_schema_job = str(existing_name).lower().startswith(job_prefix.lower())
+                    if not _is_own_schema_job:
+                        # Different prefix — truly covered by another standalone job
+                        logger.debug(
+                            f"Job '{job_prefix}': '{obj_full_name}' skipped — already covered by "
+                            f"job '{existing_name}' ({existing_type})"
+                        )
+                        continue
+                    # Own schema job — let it flow through to update detection
                     logger.debug(
-                        f"Job '{job_prefix}': '{obj_full_name}' skipped — already covered by "
-                        f"job '{existing_name}' ({existing_type})"
+                        f"Job '{job_prefix}': '{obj_full_name}' — existing job '{existing_name}' "
+                        f"from same prefix, checking for field updates"
                     )
-                    continue
 
             ov = override_map.get(obj_lower)
             if ov:
@@ -1421,10 +1648,17 @@ async def _prepare_job_specs(
                 )
             continue
 
-        # Upgrade detection
+        # Upgrade detection: load_strategy change OR key_columns/watermark change
         if existing_db_record:
             existing_strategy = existing_db_record.get("load_strategy", "")
-            if existing_strategy != obj_load:
+            existing_keys = (existing_db_record.get("key_columns") or "").strip()
+            existing_wm = (existing_db_record.get("watermark_column") or "").strip()
+            _needs_upgrade = (
+                existing_strategy != obj_load
+                or (obj_keys and obj_keys != existing_keys)
+                or (obj_wm and obj_wm != existing_wm)
+            )
+            if _needs_upgrade:
                 new_job_name = await _derive_upgrade_job_name(job_name, job_repo)
                 target_asset = existing_db_record.get("target_asset", target_asset)
                 existing_dbrx_id = existing_db_record.get("databricks_job_id", "")
@@ -1437,8 +1671,8 @@ async def _prepare_job_specs(
                         "target_asset": target_asset,
                         "source_schema": source_schema_origin,
                         "load_strategy": obj_load,
-                        "key_columns": obj_keys,
-                        "watermark_column": obj_wm,
+                        "key_columns": obj_keys or existing_keys,
+                        "watermark_column": obj_wm or existing_wm,
                         "job_type": job_type,
                         "_is_upgrade": True,
                         "_old_job_name": existing_db_record.get("job_name", job_name),
@@ -1452,8 +1686,10 @@ async def _prepare_job_specs(
                 _existing_job_name = existing_db_record.get("job_name", job_name)
                 _has_changes = False
 
-                # Compute change
-                if serverless != existing_db_record.get("serverless", True):
+                # Compute change (coerce DB value — asyncpg/JSON may return non-bool)
+                if _coerce_job_serverless(serverless) != _coerce_job_serverless(
+                    existing_db_record.get("serverless", True)
+                ):
                     _has_changes = True
                 # Schedule change
                 _yaml_sched = _build_schedule_dict(schedule_config)
@@ -1486,7 +1722,7 @@ async def _prepare_job_specs(
                             _db_notif = {}
                     if _yaml_notif != _db_notif:
                         _has_changes = True
-                # Tag changes
+                # Tag changes — same merge semantics as _update_existing_job (avoid false "no change")
                 _db_tags = existing_db_record.get("tags") or {}
                 if isinstance(_db_tags, str):
                     import json as _json
@@ -1495,9 +1731,14 @@ async def _prepare_job_specs(
                         _db_tags = _json.loads(_db_tags)
                     except Exception:
                         _db_tags = {}
-                if tags and tags != _db_tags:
-                    _has_changes = True
-                if tags_to_remove:
+                if not isinstance(_db_tags, dict):
+                    _db_tags = {}
+                _merged_tags_check = {**_db_tags}
+                if tags:
+                    _merged_tags_check.update(tags)
+                for _tr in tags_to_remove or []:
+                    _merged_tags_check.pop(_tr, None)
+                if _merged_tags_check != _db_tags:
                     _has_changes = True
                 # Cluster config change
                 _db_cc = existing_db_record.get("cluster_config") or {}
@@ -1531,7 +1772,10 @@ async def _prepare_job_specs(
                         }
                     )
                 else:
-                    logger.info(f"Job '{_existing_job_name}': no changes detected, skipping")
+                    logger.info(
+                        f"Job '{_existing_job_name}': no changes detected vs DB (schedule/notif/tags/"
+                        f"compute unchanged); skipping in-place update — check source_asset match and YAML keys"
+                    )
                     specs.append({"_skip": True})
             continue
 
@@ -1583,6 +1827,8 @@ async def delete_jobs_for_removed_assets(
 
     deleted: List[str] = []
     db_jobs = await job_repo.list_by_share_name(share_name)
+    # Same job can match Phase 0 (target) and Phase 1 (source / resolved target) — process once.
+    processed_job_ids: Set[Any] = set()
 
     # ── Phase 0: target_assets_to_remove (precise) ────────────────────
     for tgt in target_assets or []:
@@ -1592,7 +1838,9 @@ async def delete_jobs_for_removed_assets(
             logger.warning(f"target_assets_to_remove: no job with target '{tgt}' in share '{share_name}'")
             continue
         for row in matches:
-            await _delete_single_job(workspace_url, row, share_name, deleted, job_repo)
+            await _delete_single_job(
+                workspace_url, row, share_name, deleted, job_repo, processed_job_ids=processed_job_ids
+            )
 
     # ── Phase 1: removed_assets (source match) ────────────────────────
     for asset in removed_assets or []:
@@ -1620,7 +1868,9 @@ async def delete_jobs_for_removed_assets(
 
             logger.info(f"Schema bulk removal '{asset}': {len(schema_matches)} job(s)")
             for row in schema_matches:
-                await _delete_single_job(workspace_url, row, share_name, deleted, job_repo)
+                await _delete_single_job(
+                    workspace_url, row, share_name, deleted, job_repo, processed_job_ids=processed_job_ids
+                )
 
         else:
             source_matches = [j for j in db_jobs if (j.get("source_asset") or "").strip().lower() == asset_lower]
@@ -1646,7 +1896,9 @@ async def delete_jobs_for_removed_assets(
                 )
 
             for row in source_matches:
-                await _delete_single_job(workspace_url, row, share_name, deleted, job_repo)
+                await _delete_single_job(
+                    workspace_url, row, share_name, deleted, job_repo, processed_job_ids=processed_job_ids
+                )
 
     return deleted
 
@@ -1658,6 +1910,7 @@ async def _delete_single_job(
     deleted: List[str],
     job_repo,
     share_ids_being_deleted: Optional[Set[UUID]] = None,
+    processed_job_ids: Optional[Set[Any]] = None,
 ) -> None:
     """Delete a single job with cross-share protection.
 
@@ -1671,11 +1924,22 @@ async def _delete_single_job(
             ``share_id`` is in this set are ignored for cross-share protection so that
             multiple shares removed in one pack still allow full Databricks cleanup once
             no outside share needs the job.
+        processed_job_ids: When set, skip if this ``job_id`` was already deleted in the same
+            ``delete_jobs_for_removed_assets`` run (avoids duplicate API calls when the same job
+            matches both target and source lists).
     """
     job_name = db_record.get("job_name", "")
     job_id = db_record.get("job_id")
     databricks_job_id = db_record.get("databricks_job_id", "")
     target_asset = db_record.get("target_asset", "")
+
+    if processed_job_ids is not None and job_id is not None:
+        if job_id in processed_job_ids:
+            logger.debug(
+                f"Skipping duplicate delete for job '{job_name}' (job_id={job_id}) — already processed this run"
+            )
+            return
+        processed_job_ids.add(job_id)
 
     if not databricks_job_id:
         logger.warning(f"Job '{job_name}' has no databricks_job_id — skipping Databricks deletion")

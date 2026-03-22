@@ -378,6 +378,11 @@ def _extract_cron_timezone(
                     cron = nested.get("cron", "")
                     tz = nested.get("timezone", "UTC") or "UTC"
         return (cron.strip(), tz)
+    # Handle Pydantic model or object with attributes
+    if hasattr(schedule, "cron"):
+        cron = getattr(schedule, "cron", "") or ""
+        tz = getattr(schedule, "timezone", "UTC") or "UTC"
+        return (cron.strip(), tz)
     return "", "UTC"
 
 
@@ -539,8 +544,18 @@ def _create_pipeline_and_schedule(
     }
 
     # Merge notification + notification_to_add into a single deduplicated list.
+    # notification_to_add accepts List[str] or Dict[str, List[str]]
     base_notifications = pipeline_config.get("notification", [])
-    to_add = pipeline_config.get("notification_to_add") or []
+    _raw_to_add = pipeline_config.get("notification_to_add") or []
+    if isinstance(_raw_to_add, dict):
+        # Dict format: flatten emails from all event type keys
+        to_add = []
+        for _emails in _raw_to_add.values():
+            if _emails:
+                to_add.extend(_emails)
+        to_add = list(dict.fromkeys(to_add))
+    else:
+        to_add = list(_raw_to_add)
     merged_notifications = list(dict.fromkeys(base_notifications + to_add))
 
     # When a schedule will be created, notifications go to the schedule/job
@@ -549,7 +564,9 @@ def _create_pipeline_and_schedule(
     pipeline_notifications = [] if cron_expr_preview else merged_notifications
 
     desired_continuous = pipeline_config.get("continuous", False)
-    notification_types = pipeline_config.get("notification_type", ["start", "failure", "success"])
+    notification_types = [
+        t.lower() for t in (pipeline_config.get("notification_type") or ["start", "failure", "success"])
+    ]
 
     if pipeline_config.get("serverless", True):
         result = create_dlt_pipeline_serverless(
@@ -823,11 +840,21 @@ async def _update_pipeline_and_schedule(
     #
     # Priority:
     #   notification       → replaces existing recipients entirely
-    #   notification_to_add → appends to existing recipients (merge)
+    #   notification_to_add → appends to existing recipients (append-only merge)
     #   notification_to_remove → subtracts from the effective list
     notifications_list = pipeline_config.get("notification", [])
-    notification_to_add = pipeline_config.get("notification_to_add") or []
-    notification_types = pipeline_config.get("notification_type", ["start", "failure", "success"])
+    _raw_notif_to_add = pipeline_config.get("notification_to_add") or []
+    if isinstance(_raw_notif_to_add, dict):
+        notification_to_add = []
+        for _emails in _raw_notif_to_add.values():
+            if _emails:
+                notification_to_add.extend(_emails)
+        notification_to_add = list(dict.fromkeys(notification_to_add))
+    else:
+        notification_to_add = list(_raw_notif_to_add)
+    notification_types = [
+        t.lower() for t in (pipeline_config.get("notification_type") or ["start", "failure", "success"])
+    ]
     notification_to_remove = pipeline_config.get("notification_to_remove")
 
     cron_expr, timezone = _extract_cron_timezone(pipeline_config, pipeline_name)
@@ -936,8 +963,11 @@ async def _update_pipeline_and_schedule(
 
         if notification_to_remove and effective_recipients:
             emails_to_drop: set[str] = set()
-            for emails in notification_to_remove.values():
-                emails_to_drop.update(emails or [])
+            if isinstance(notification_to_remove, dict):
+                for emails in notification_to_remove.values():
+                    emails_to_drop.update(emails or [])
+            elif isinstance(notification_to_remove, list):
+                emails_to_drop.update(notification_to_remove)
             effective_recipients = [e for e in effective_recipients if e not in emails_to_drop]
 
         if effective_recipients:
