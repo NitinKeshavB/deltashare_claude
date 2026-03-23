@@ -17,10 +17,22 @@ For production, consider implementing versioned migrations (e.g., Alembic, Flywa
 instead of this simple "all or nothing" approach.
 """
 
+import json
 from typing import Optional
 
 import asyncpg
 from loguru import logger
+
+
+async def _init_connection(conn: asyncpg.Connection) -> None:
+    """Register JSONB codec so Python dicts/lists encode natively as JSONB."""
+    await conn.set_type_codec(
+        "jsonb",
+        encoder=lambda v: json.dumps(v, default=str),
+        decoder=json.loads,
+        schema="pg_catalog",
+        format="text",
+    )
 
 
 class DomainDBPool:
@@ -81,6 +93,7 @@ class DomainDBPool:
                 command_timeout=60,  # Query timeout (60 seconds)
                 timeout=15,  # Connection timeout (15 seconds)
                 max_cached_statement_lifetime=0,  # Disable prepared statement caching (safer for DDL)
+                init=_init_connection,  # Register JSONB codec on every connection
             )
 
             logger.info("Domain DB pool created successfully")

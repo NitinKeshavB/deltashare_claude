@@ -4,7 +4,6 @@ Pipeline Repository
 Repository for Databricks pipeline CRUD operations with SCD Type 2 tracking.
 """
 
-import json
 from typing import Any
 from typing import Dict
 from typing import List
@@ -111,9 +110,9 @@ class PipelineRepository(BaseRepository):
             "cron_expression": cron_expression,
             "cron_timezone": timezone,
             "serverless": serverless,
-            "cluster_config": json.dumps(_normalize_json_data(cluster_config or {})) if cluster_config else None,
-            "tags": json.dumps(_normalize_json_data(tags or {})),
-            "notification_list": json.dumps(_normalize_json_data(_notif_default)),
+            "cluster_config": _normalize_json_data(cluster_config) if cluster_config else None,
+            "tags": _normalize_json_data(tags or {}),
+            "notification_list": _normalize_json_data(_notif_default),
             "is_deleted": False,
             "request_source": "share_pack",
         }
@@ -185,9 +184,9 @@ class PipelineRepository(BaseRepository):
             "cron_expression": cron_expression,
             "cron_timezone": timezone,
             "serverless": serverless,
-            "cluster_config": json.dumps(_normalize_json_data(cluster_config or {})) if cluster_config else None,
-            "tags": json.dumps(_normalize_json_data(tags or {})),
-            "notification_list": json.dumps(_normalize_json_data(_notif_default)),
+            "cluster_config": _normalize_json_data(cluster_config) if cluster_config else None,
+            "tags": _normalize_json_data(tags or {}),
+            "notification_list": _normalize_json_data(_notif_default),
             "is_deleted": False,
             "request_source": "share_pack",
         }
@@ -268,9 +267,9 @@ class PipelineRepository(BaseRepository):
             "cron_expression": cron_expression or existing_cron,
             "cron_timezone": timezone or existing_tz,
             "serverless": serverless,
-            "cluster_config": json.dumps(_normalize_json_data(cluster_config or {})) if cluster_config else None,
-            "tags": json.dumps(_normalize_json_data(tags or {})),
-            "notification_list": json.dumps(_normalize_json_data(_notif_default)),
+            "cluster_config": _normalize_json_data(cluster_config) if cluster_config else None,
+            "tags": _normalize_json_data(tags or {}),
+            "notification_list": _normalize_json_data(_notif_default),
             "is_deleted": False,
             "request_source": "api",
         }

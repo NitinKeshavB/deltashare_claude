@@ -108,6 +108,7 @@ class ScheduleType(str, Enum):
 
     CRON = "CRON"  # Scheduled via cron expression
     CONTINUOUS = "CONTINUOUS"  # Streaming (always running)
+    PAUSED = "PAUSED"  # Schedule removed (action: remove)
 
 
 # ════════════════════════════════════════════════════════════════════════════

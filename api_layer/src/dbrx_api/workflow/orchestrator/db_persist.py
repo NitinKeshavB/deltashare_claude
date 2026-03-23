@@ -335,7 +335,15 @@ async def persist_activation_tokens_to_db(
 
             # Send D2O activation URL email if token has an activation_url
             _act_url = token_entry.get("activation_url")
-            if _act_url and recipient_type == "D2O":
+            _recipient_type = next(
+                (
+                    r.get("recipient_type", "")
+                    for r in recipient_db_entries
+                    if r.get("recipient_name") == recipient_name
+                ),
+                "",
+            )
+            if _act_url and _recipient_type == "D2O":
                 try:
                     from dbrx_api.workflow.email.d2o_notifier import notify_d2o_activation
 
@@ -992,8 +1000,8 @@ async def persist_jobs_to_db(
                         )
                         if same_share:
                             job_id = same_share[0]["job_id"]
-                        elif action == "created" or action == "upgrade_new":
-                            pass  # Fresh entry
+                        elif action in ("created", "upgrade_new", "reuse"):
+                            pass  # Fresh entry — reuse pre-sets job_id in _db_entry
                         else:
                             job_id = existing[0]["job_id"]
                 except Exception:
@@ -1022,6 +1030,7 @@ async def persist_jobs_to_db(
                 logger.warning(f"Job DB write skipped for '{job_name}': no share_id found for share_name={share_name}")
                 continue
 
+            job_persist_succeeded = False
             try:
                 if action == "updated":
                     if not job_id:
@@ -1064,6 +1073,7 @@ async def persist_jobs_to_db(
                         )
                         persisted_ids.append(result_id)
                         logger.info(f"Persisted job '{job_name}' to DB (updated in-place)")
+                        job_persist_succeeded = True
 
                 elif action in ("created", "upgrade_new", "reuse"):
                     change_reason = {
@@ -1110,6 +1120,7 @@ async def persist_jobs_to_db(
                     )
                     persisted_ids.append(result_id)
                     logger.info(f"Persisted job '{job_name}' to DB ({action})")
+                    job_persist_succeeded = True
 
                     # For upgrades: inactivate old job record and delete old Databricks job
                     if action == "upgrade_new":
@@ -1135,11 +1146,114 @@ async def persist_jobs_to_db(
             except Exception as db_err:
                 logger.opt(exception=True).warning(f"Failed to persist job '{job_name}' ({action}) to DB: {db_err}")
 
+            # Cross-share sync only after a successful persist (avoids pushing stale entry on failure).
+            _dbrx_id = entry.get("databricks_job_id", "")
+            # Skip upgrade_new: databricks_job_id changes on upgrade; siblings point to old id.
+            # Cross-share upgrade is blocked, so no siblings should exist for the new id.
+            if job_persist_succeeded and _dbrx_id and action in ("created", "updated", "reuse"):
+                _sync_source_job_id = job_id
+                if action == "updated":
+                    _canonical = await job_repo.find_job_row_for_share_and_name(
+                        share_id,
+                        share_pack_id,
+                        job_name,
+                    )
+                    if _canonical:
+                        _sync_source_job_id = _canonical["job_id"]
+                try:
+                    await _sync_cross_share_job_entries(
+                        job_repo=job_repo,
+                        databricks_job_id=_dbrx_id,
+                        source_job_id=_sync_source_job_id,
+                        entry=entry,
+                        created_by=created_by,
+                    )
+                except Exception as sync_err:
+                    logger.debug(f"Cross-share job sync skipped for '{job_name}': {sync_err}")
+
         # Yield between batches to avoid DB connection saturation
         if batch_start + PERSIST_BATCH_SIZE < total:
             await asyncio.sleep(0.1)
 
     return persisted_ids
+
+
+async def _sync_cross_share_job_entries(
+    job_repo,
+    databricks_job_id: str,
+    source_job_id: Optional[UUID],
+    entry: Dict[str, Any],
+    created_by: str = "orchestrator",
+) -> None:
+    """Sync mutable job fields to all other shares referencing the same Databricks job.
+
+    Mirrors _sync_cross_share_pipeline_entries: one Databricks job → N domain rows.
+    After any persist, push mutable state to all sibling rows with that databricks_job_id.
+
+    Synced (mutable): schedule_type, cron_expression, cron_timezone, serverless,
+    cluster_config, tags, notification_list, initial_run_status/at/error.
+
+    Preserved (per-share): source_asset, target_asset, source_schema, load_strategy,
+    key_columns, watermark_column, job_type, job_name, share_id, share_pack_id, job_id.
+    """
+    try:
+        all_records = await job_repo.list_by_databricks_job_id(databricks_job_id, include_deleted=False)
+    except Exception as err:
+        logger.debug(f"Cross-share job sync skipped (DB lookup failed): {err}")
+        return
+
+    other_records = [r for r in all_records if r.get("job_id") != source_job_id]
+    if not other_records:
+        return
+
+    logger.info(
+        f"Cross-share job sync: databricks_job_id={databricks_job_id} has "
+        f"{len(other_records)} sibling record(s) in other share(s). Syncing..."
+    )
+
+    for rec in other_records:
+        try:
+            await job_repo.upsert_from_config(
+                share_id=rec["share_id"],
+                share_pack_id=rec.get("share_pack_id"),
+                job_name=rec["job_name"],
+                databricks_job_id=databricks_job_id,
+                # Per-share identity — preserved from sibling's own record
+                source_asset=rec.get("source_asset", ""),
+                target_asset=rec.get("target_asset", ""),
+                source_schema=rec.get("source_schema"),
+                # Databricks truth — all mutable fields from the entry just persisted
+                job_type=entry.get("job_type") or rec.get("job_type", "FULL_REFRESH"),
+                load_strategy=entry.get("load_strategy") or rec.get("load_strategy", "full_refresh"),
+                key_columns=entry.get("key_columns")
+                if entry.get("key_columns") is not None
+                else rec.get("key_columns", ""),
+                watermark_column=entry.get("watermark_column")
+                if entry.get("watermark_column") is not None
+                else rec.get("watermark_column", ""),
+                schedule_type=entry.get("schedule_type"),
+                cron_expression=entry.get("cron_expression", ""),
+                cron_timezone=entry.get("cron_timezone", "UTC"),
+                serverless=entry.get("serverless", True),
+                cluster_config=entry.get("cluster_config"),
+                tags=entry.get("tags"),
+                notification_list=entry.get("notification_list"),
+                initial_run_status=entry.get("initial_run_status") or rec.get("initial_run_status"),
+                initial_run_at=entry.get("initial_run_at") or rec.get("initial_run_at"),
+                initial_run_error=entry.get("initial_run_error") or rec.get("initial_run_error"),
+                created_by=created_by,
+                job_id=rec["job_id"],
+                skip_if_unchanged=False,
+            )
+            logger.info(
+                f"Cross-share job sync: updated sibling '{rec['job_name']}' "
+                f"(job_id={rec['job_id']}, share_id={rec.get('share_id')})"
+            )
+        except Exception as sync_err:
+            logger.warning(
+                f"Cross-share job sync failed for sibling '{rec.get('job_name')}' "
+                f"(job_id={rec.get('job_id')}): {sync_err}"
+            )
 
 
 async def _sync_cross_share_pipeline_entries(

@@ -10,11 +10,19 @@ Key behaviors:
 - Safe upgrade: load strategy changes create new job, verify, then delete old
 - In-place update: schedule/notification/tag/compute changes use jobs.update()
 - Cross-share reuse: existing jobs shared between shares via DB records
+- Removed-share guard: a soft-deleted job row cannot be revived unless the source is listed
+  in ``share_assets`` or ``share_assets_to_add``; updates must go through a share with an
+  active row (mutable fields still sync to sibling rows via persist)
+- Job removal on UPDATE: prefer ``share_id``-scoped listing so asset removals only match rows
+  for that domain share; sibling rows and the Databricks job stay protected (re-check before
+  full cleanup if the first peer query missed siblings)
 - COMPLETED_WITH_WARNINGS: initial run failures don't trigger rollback
 - Compliance: target assets never dropped during upgrades, full DB audit trail
 """
 
 import asyncio
+import json
+import re
 from datetime import datetime
 from datetime import timezone
 from typing import Any
@@ -24,6 +32,7 @@ from typing import Optional
 from typing import Set
 from typing import Tuple
 from uuid import UUID
+from uuid import uuid4
 
 from loguru import logger
 
@@ -43,6 +52,80 @@ def _coerce_job_serverless(value: Any) -> bool:
     if s in ("false", "0", "no", "n"):
         return False
     return bool(value)
+
+
+def _job_row_is_deleted(row: Dict[str, Any]) -> bool:
+    """Check whether a normalized jobs table row is soft-deleted."""
+    val = row.get("is_deleted")
+    if isinstance(val, bool):
+        return val
+    if val is None:
+        return False
+    s = str(val).strip().lower()
+    return s in ("true", "1", "t", "yes")
+
+
+def _share_yaml_resubscribes_source_asset(share_cfg: Dict[str, Any], source_asset: str) -> bool:
+    """Check if share YAML lists the source (``share_assets`` or ``share_assets_to_add``, case-insensitive).
+
+    A 2-tier ``catalog.schema`` entry matches any 3-tier table under that schema (schema-expanded jobs).
+    """
+    src = (source_asset or "").strip()
+    if not src:
+        return False
+    src_lower = src.lower()
+    src_parts = src_lower.split(".")
+    for key in ("share_assets", "share_assets_to_add"):
+        for item in share_cfg.get(key) or []:
+            if not isinstance(item, str):
+                continue
+            raw = item.strip()
+            if not raw:
+                continue
+            item_lower = raw.lower()
+            if item_lower == src_lower:
+                return True
+            if len(item_lower.split(".")) == 2 and len(src_parts) >= 3 and src_lower.startswith(f"{item_lower}."):
+                return True
+    return False
+
+
+async def _collect_deleted_job_names_for_share(job_repo: Any, share_name: str) -> Set[str]:
+    """Collect current soft-deleted ``job_name`` values for the share."""
+    if not job_repo or not (share_name or "").strip():
+        return set()
+    rows = await job_repo.list_by_share_name(share_name, include_deleted=True)
+    out: Set[str] = set()
+    for row in rows:
+        if not _job_row_is_deleted(row):
+            continue
+        jn = (row.get("job_name") or "").strip()
+        if jn:
+            out.add(jn)
+    return out
+
+
+def _error_if_deleted_job_blocked(
+    share_name: str,
+    share_cfg: Dict[str, Any],
+    spec: Dict[str, Any],
+    deleted_job_names_for_share: Set[str],
+) -> Optional[str]:
+    """Return an error message when a removed job would be revived without YAML resubscription."""
+    if spec.get("_is_update") or spec.get("_is_upgrade"):
+        return None
+    job_name = (spec.get("job_name") or "").strip()
+    if not job_name or job_name not in deleted_job_names_for_share:
+        return None
+    source_asset = (spec.get("source_asset") or "").strip()
+    if _share_yaml_resubscribes_source_asset(share_cfg, source_asset):
+        return None
+    return (
+        f"Share '{share_name}', job '{job_name}': this job was removed for this share. "
+        f"Add source '{source_asset}' to 'share_assets' or 'share_assets_to_add' to reactivate, "
+        f"or submit job changes from a share that still has an active job row "
+        f"(one Databricks job may have one domain row per share; updates sync across active rows)."
+    )
 
 
 def _infer_serverless_from_job_settings_dict(job_dict: Dict[str, Any]) -> Optional[bool]:
@@ -160,8 +243,8 @@ def _derive_target_asset(
     Derive 3-tier target asset name.
 
     - If target_asset_override is set: use it AS-IS (no prefix applied)
-    - 3-tier direct: {ext_catalog}.{ext_schema}.{prefix}{source_schema}_{object}
-    - Schema-expanded: {ext_catalog}.{ext_schema}.{prefix}{object} (object only)
+    - 3-tier direct: {ext_catalog}.{ext_schema}.{prefix}{object}
+    - Schema-expanded: {ext_catalog}.{ext_schema}.{prefix}{object}
     """
     ext_catalog = ext_catalog.strip()
     ext_schema = ext_schema.strip()
@@ -171,12 +254,8 @@ def _derive_target_asset(
         return f"{ext_catalog}.{ext_schema}.{target_asset_override.strip()}"
 
     parts = source_asset.split(".")
-    if len(parts) == 3 and not is_schema_expanded:
-        # 3-tier direct: include source schema in target name for disambiguation
-        table_name = f"{parts[1].strip()}_{parts[2].strip()}"
-    else:
-        # Schema-expanded or fallback: object name only
-        table_name = parts[-1].strip()
+    # Always use object name only (last part) — no source schema in target
+    table_name = parts[-1].strip()
 
     if prefix_assetname:
         table_name = f"{prefix_assetname}{table_name}"
@@ -184,21 +263,32 @@ def _derive_target_asset(
     return f"{ext_catalog}.{ext_schema}.{table_name}"
 
 
+def _job_name_version_root(name: str) -> tuple[str, int]:
+    """Split ``job_v2`` → (``job``, 2); plain ``job`` → (``job``, 1)."""
+    m = re.match(r"^(.*)_v(\d+)$", name)
+    if m:
+        return m.group(1), int(m.group(2))
+    return name, 1
+
+
 async def _derive_upgrade_job_name(base_name: str, job_repo) -> str:
-    """Derive versioned job name for safe upgrade (e.g., _v2, _v3)."""
-    all_records = await job_repo.list_by_job_name_pattern(f"{base_name}%", include_deleted=True)
-    max_version = 1  # Original is implicitly v1
+    """Derive next versioned job name: ``job`` → ``job_v2``, ``job_v2`` → ``job_v3`` (never ``job_v2_v2``)."""
+    root, parsed_n = _job_name_version_root(base_name)
+    all_records = await job_repo.list_by_job_name_pattern(f"{root}%", include_deleted=True)
+    max_n = parsed_n
+    root_re = re.escape(root)
     for rec in all_records:
         name = rec.get("job_name", "")
-        if name == base_name:
+        if name == root:
+            max_n = max(max_n, 1)
             continue
-        if name.startswith(base_name + "_v"):
+        m = re.match(rf"^{root_re}_v(\d+)$", name)
+        if m:
             try:
-                v = int(name[len(base_name) + 2 :])
-                max_version = max(max_version, v)
+                max_n = max(max_n, int(m.group(1)))
             except ValueError:
                 pass
-    return f"{base_name}_v{max_version + 1}"
+    return f"{root}_v{max_n + 1}"
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -250,6 +340,38 @@ def _build_notifications_dict(
         "email_notifications": notification_list,
         "email_notification_type": notification_type,
     }
+
+
+def _notification_struct_to_create_payload(nl: Any) -> Optional[Dict[str, Any]]:
+    """Map DB ``notification_list`` shape to dbrx_jobs create payload (per-channel lists).
+
+    Args:
+        nl: Dict with optional on_start / on_success / on_failure list[str], or JSON string.
+
+    Returns:
+        Dict with non-empty channel keys only, or None if no recipients.
+    """
+    if nl is None:
+        return None
+    if isinstance(nl, str):
+        try:
+            nl = json.loads(nl)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            return None
+    if not isinstance(nl, dict):
+        return None
+    out: Dict[str, Any] = {}
+    for key in ("on_start", "on_success", "on_failure"):
+        raw = nl.get(key)
+        if raw is None:
+            continue
+        if isinstance(raw, list):
+            cleaned = [str(x) for x in raw if x]
+            if cleaned:
+                out[key] = cleaned
+        elif str(raw).strip():
+            out[key] = [str(raw).strip()]
+    return out or None
 
 
 def _build_schedule_dict(schedule_config: Any) -> Optional[Dict[str, Any]]:
@@ -431,6 +553,60 @@ def _delete_databricks_job(workspace_url: str, databricks_job_id: str) -> None:
         logger.error("Failed to delete Databricks job", databricks_job_id=databricks_job_id, error=str(e))
 
 
+def _clean_sync_state(workspace_url: str, entry: Dict[str, Any]) -> None:
+    """Clean _sync_state entry for a job before (re)run.
+
+    Works for all load strategies — removes stale tracking state
+    that could prevent target table creation.
+    Requires a running (or auto-startable) SQL warehouse in the workspace.
+    """
+    from dbrx_api.dbrx_auth.token_gen import get_auth_token
+
+    job_name = entry.get("job_name", "")
+    if not job_name:
+        return
+    try:
+        from databricks.sdk import WorkspaceClient
+
+        session_token = get_auth_token(datetime.now(timezone.utc))[0]
+        w_client = WorkspaceClient(host=workspace_url, token=session_token)
+
+        # Find a SQL warehouse (prefer running, fall back to smallest stopped)
+        warehouses = list(w_client.warehouses.list())
+        if not warehouses:
+            logger.debug(f"Job '{job_name}': no SQL warehouse available for _sync_state cleanup")
+            return
+
+        running = [w for w in warehouses if w.state and w.state.value == "RUNNING"]
+        if running:
+            wh_id = running[0].id
+        else:
+            size_order = {
+                "2X-Small": 1,
+                "X-Small": 2,
+                "Small": 3,
+                "Medium": 4,
+                "Large": 5,
+                "X-Large": 6,
+                "2X-Large": 7,
+                "3X-Large": 8,
+                "4X-Large": 9,
+            }
+            sorted_wh = sorted(warehouses, key=lambda w: size_order.get(w.cluster_size, 99) if w.cluster_size else 99)
+            wh_id = sorted_wh[0].id
+
+        w_client.statement_execution.execute_statement(
+            warehouse_id=wh_id,
+            statement=f"DELETE FROM dltshr.operations._sync_state WHERE job_name = '{job_name}'",
+            catalog="dltshr",
+            schema="operations",
+        )
+        logger.info(f"Job '{job_name}': cleaned dltshr.operations._sync_state")
+    except Exception as e:
+        # _sync_state may not exist yet (first run) or table not found — that's fine
+        logger.debug(f"Job '{job_name}': _sync_state cleanup skipped: {e}")
+
+
 def _build_notification_struct(
     notification_list: List[str],
     notification_type: List[str],
@@ -460,6 +636,7 @@ async def ensure_jobs(
     created_resources: Optional[Dict[str, List]] = None,
     job_repo=None,
     skipped_sources_by_share: Optional[Dict[str, Set[str]]] = None,
+    share_name_to_id: Optional[Dict[str, Any]] = None,
 ) -> Tuple[List[str], List[str]]:
     """Create all Databricks jobs (no initial run). Called by provisioning.py.
 
@@ -471,6 +648,8 @@ async def ensure_jobs(
         skipped_sources_by_share: Per share name, source FQNs listed in ``share_assets_to_remove``
             for this run. Jobs whose ``source_asset`` matches are skipped so a removed line is not
             recreated because the ``jobs:`` block still exists in YAML (UPDATE strategy).
+        share_name_to_id: Maps share name to domain ``share_id`` so job prep does not pick another
+            share's row when ``list_by_source_asset`` returns multiple shares (cross-share reuse).
 
     Returns (warnings, errors).
     """
@@ -503,6 +682,14 @@ async def ensure_jobs(
         ext_schema_global = (delta_share.get("ext_schema_name") or "").strip()
         prefix_assetname = (delta_share.get("prefix_assetname") or "").strip()
 
+        deleted_job_names_for_share = await _collect_deleted_job_names_for_share(job_repo, share_name)
+
+        _share_scope_id: Optional[UUID] = None
+        if share_name_to_id and share_name:
+            _raw_sid = share_name_to_id.get(share_name)
+            if _raw_sid is not None:
+                _share_scope_id = _raw_sid if isinstance(_raw_sid, UUID) else UUID(str(_raw_sid))
+
         for job_config in jobs:
             if not isinstance(job_config, dict):
                 continue
@@ -515,6 +702,7 @@ async def ensure_jobs(
                 ext_schema_global=ext_schema_global,
                 prefix_assetname=prefix_assetname,
                 job_repo=job_repo,
+                share_id=_share_scope_id,
             )
             warnings.extend(spec_warnings)
             errors.extend(spec_errors)
@@ -533,7 +721,68 @@ async def ensure_jobs(
                     if created_resources is not None and spec.get("_resource_label"):
                         created_resources.setdefault("jobs", []).append(spec["_resource_label"])
                 else:
+                    if deleted_job_names_for_share:
+                        _blocked = _error_if_deleted_job_blocked(
+                            share_name,
+                            share_cfg,
+                            spec,
+                            deleted_job_names_for_share,
+                        )
+                        if _blocked:
+                            errors.append(_blocked)
+                            continue
                     pending_specs.append(spec)
+
+    # ── Dedup specs by (share, target) — 3-tier wins over schema-expanded ──
+    # Key includes share_name: two shares may legitimately target the same table (cross-share).
+    # Only dedup new-creation specs; _is_update/_is_upgrade specs are never dropped.
+    _seen_targets: Dict[Tuple[str, str], int] = {}  # (share_lower, target_lower) -> index
+    _to_remove: Set[int] = set()
+    for idx, spec in enumerate(pending_specs):
+        tgt = (spec.get("target_asset") or "").strip().lower()
+        shr = (spec.get("share_name") or "").strip().lower()
+        if not tgt:
+            continue
+        _key = (shr, tgt)
+        if _key in _seen_targets:
+            prev_idx = _seen_targets[_key]
+            prev_spec = pending_specs[prev_idx]
+
+            # Skip dedup if either spec is an update/upgrade (preserve existing job mutations)
+            if (
+                spec.get("_is_update")
+                or spec.get("_is_upgrade")
+                or prev_spec.get("_is_update")
+                or prev_spec.get("_is_upgrade")
+            ):
+                continue
+
+            prev_from_schema = bool(prev_spec.get("source_schema"))
+            curr_from_schema = bool(spec.get("source_schema"))
+            if prev_from_schema and not curr_from_schema:
+                _to_remove.add(prev_idx)
+                _seen_targets[_key] = idx
+                logger.info(
+                    f"Dedup: target '{tgt}' in share '{shr}' — keeping 3-tier job "
+                    f"'{spec.get('job_name')}', dropping schema-expanded '{prev_spec.get('job_name')}'"
+                )
+            elif not prev_from_schema and curr_from_schema:
+                _to_remove.add(idx)
+                logger.info(
+                    f"Dedup: target '{tgt}' in share '{shr}' — keeping 3-tier job "
+                    f"'{prev_spec.get('job_name')}', dropping schema-expanded '{spec.get('job_name')}'"
+                )
+            else:
+                errors.append(
+                    f"Target collision within YAML: jobs '{prev_spec.get('job_name')}' and "
+                    f"'{spec.get('job_name')}' both target '{tgt}' in share '{shr}'. "
+                    f"Use 'target_asset' on one to disambiguate."
+                )
+        else:
+            _seen_targets[_key] = idx
+
+    if _to_remove:
+        pending_specs = [s for idx, s in enumerate(pending_specs) if idx not in _to_remove]
 
     if errors:
         return warnings, errors
@@ -575,18 +824,24 @@ async def ensure_jobs(
         load_strategy = spec["load_strategy"]
         key_columns = spec.get("key_columns", "")
         watermark_column = spec.get("watermark_column", "")
+        is_upgrade = spec.get("_is_upgrade", False)
         serverless = _coerce_job_serverless(spec.get("serverless", True))
         cluster_config = spec.get("cluster_config")
-        tags = spec.get("tags", {})
+        _raw_tags = spec.get("tags")
+        tags = _raw_tags if isinstance(_raw_tags, dict) else {}
         notification = spec.get("notification", [])
         notification_type = [t.lower() for t in (spec.get("notification_type") or ["failure", "success"])]
         schedule_config = spec.get("schedule_config")
-        is_upgrade = spec.get("_is_upgrade", False)
 
         configuration = _build_job_configuration(
             source_asset, target_asset, load_strategy, key_columns, watermark_column
         )
-        notifications_dict = _build_notifications_dict(notification, notification_type)
+        # Upgrade: carry merged notification_list to Databricks (YAML may omit flat ``notification``).
+        notifications_dict: Optional[Dict[str, Any]] = None
+        if is_upgrade and spec.get("notification_list") is not None:
+            notifications_dict = _notification_struct_to_create_payload(spec.get("notification_list"))
+        if notifications_dict is None:
+            notifications_dict = _build_notifications_dict(notification, notification_type)
         schedule_dict = _build_schedule_dict(schedule_config)
 
         logger.info(
@@ -634,7 +889,11 @@ async def ensure_jobs(
             "serverless": serverless,
             "cluster_config": cluster_config,
             "tags": tags,
-            "notification_list": _build_notification_struct(notification, notification_type),
+            "notification_list": (
+                spec.get("notification_list", _build_notification_struct(notification, notification_type))
+                if is_upgrade
+                else _build_notification_struct(notification, notification_type)
+            ),
             "initial_run_status": "PENDING",
             "initial_run_at": None,
             "initial_run_error": None,
@@ -960,25 +1219,49 @@ async def _update_existing_job(
             "load_strategy": spec.get("load_strategy", existing_rec.get("load_strategy", "full_refresh")),
             "key_columns": spec.get("key_columns") or existing_rec.get("key_columns", ""),
             "watermark_column": spec.get("watermark_column") or existing_rec.get("watermark_column", ""),
-            "schedule_type": "CRON" if schedule_dict else existing_rec.get("schedule_type"),
+            "schedule_type": (
+                "PAUSED"
+                if (
+                    schedule_config and isinstance(schedule_config, dict) and schedule_config.get("action") == "remove"
+                )
+                else ("CRON" if schedule_dict else existing_rec.get("schedule_type"))
+            ),
             "cron_expression": (
-                schedule_dict.get("cron_expression", "") if schedule_dict else existing_rec.get("cron_expression", "")
+                ""
+                if (
+                    schedule_config and isinstance(schedule_config, dict) and schedule_config.get("action") == "remove"
+                )
+                else (
+                    schedule_dict.get("cron_expression", "")
+                    if schedule_dict
+                    else existing_rec.get("cron_expression", "")
+                )
             ),
             "cron_timezone": (
-                schedule_dict.get("time_zone", "UTC") if schedule_dict else existing_rec.get("cron_timezone", "UTC")
+                ""
+                if (
+                    schedule_config and isinstance(schedule_config, dict) and schedule_config.get("action") == "remove"
+                )
+                else (
+                    schedule_dict.get("time_zone", "UTC")
+                    if schedule_dict
+                    else existing_rec.get("cron_timezone", "UTC")
+                )
             ),
             "serverless": serverless,
             "cluster_config": (
-                cluster_config
-                or {
-                    "spark_version": "15.4.x-scala2.12",
-                    "node_type_id": "Standard_D4s_v3",
-                    "driver_node_type_id": "Standard_D4s_v3",
-                    "autoscale": {"min_workers": 1, "max_workers": 5},
-                }
-            )
-            if not serverless
-            else None,
+                (
+                    cluster_config
+                    or {
+                        "spark_version": "15.4.x-scala2.12",
+                        "node_type_id": "Standard_D4s_v3",
+                        "driver_node_type_id": "Standard_D4s_v3",
+                        "autoscale": {"min_workers": 1, "max_workers": 5},
+                    }
+                )
+                if not serverless
+                else None
+            ),
             "tags": effective_tags,
             "notification_list": _effective_notif,
             "initial_run_status": existing_rec.get("initial_run_status"),
@@ -1050,6 +1333,10 @@ async def run_and_poll_jobs(
         batch_num = (batch_start // JOB_BATCH_SIZE) + 1
         total_batches = (total + JOB_BATCH_SIZE - 1) // JOB_BATCH_SIZE
         logger.info(f"Job run batch {batch_num}/{total_batches}: Triggering {len(batch)} job(s)")
+
+        # ── Clean _sync_state before first run ──────────────────────
+        for entry in batch:
+            _clean_sync_state(workspace_url, entry)
 
         # ── Trigger all runs in this batch ────────────────────────────
         run_map: Dict[int, Dict[str, Any]] = {}  # batch-index -> entry with run_id
@@ -1132,7 +1419,12 @@ async def run_and_poll_jobs(
                 try:
                     existing = await job_repo.list_by_job_name(job_name)
                     if existing:
-                        rec = existing[0]
+                        # Prefer row matching this entry's job_id (set during persist)
+                        _entry_jid = entry.get("job_id")
+                        rec = next(
+                            (r for r in existing if _entry_jid and r.get("job_id") == _entry_jid),
+                            existing[0],
+                        )
                         await job_repo.upsert_from_config(
                             share_id=rec["share_id"],
                             share_pack_id=rec["share_pack_id"],
@@ -1211,19 +1503,36 @@ async def attach_job_targets_to_shares(
 
     for entry in job_db_entries:
         action = entry.get("action", "")
-        if action not in ("created", "upgrade_new", "updated"):
+        if action not in ("created", "upgrade_new", "updated", "reuse"):
             continue
 
         target_asset = entry.get("target_asset", "").strip()
         share_name = entry.get("share_name", "").strip()
         job_name = entry.get("job_name", "")
         run_status = entry.get("initial_run_status", "PENDING")
+        dbrx_job_id = entry.get("databricks_job_id", "")
 
         if not target_asset or not share_name:
             continue
 
-        # Only attach if the target table likely exists (run completed or failed but job stayed)
-        if run_status == "PENDING":
+        # Reuse: target already exists from original job — skip run status check
+        # but only attach if original job ran successfully
+        if action == "reuse":
+            _orig_run_status = entry.get("initial_run_status", "")
+            if _orig_run_status == "FAILED":
+                logger.warning(
+                    f"Job '{job_name}': reuse skipped — original job's initial run FAILED. "
+                    f"Fix and rerun the original job first."
+                )
+                continue
+            if _orig_run_status == "PENDING" or not _orig_run_status:
+                logger.warning(
+                    f"Job '{job_name}': reuse skipped — original job's initial run "
+                    f"{'still PENDING' if _orig_run_status == 'PENDING' else 'status unknown'}. "
+                    f"Wait for the original job to complete, then resubmit."
+                )
+                continue
+        elif run_status == "PENDING":
             logger.debug(f"Job '{job_name}': skipping target attach — initial run not yet complete")
             continue
 
@@ -1242,30 +1551,12 @@ async def attach_job_targets_to_shares(
 
         # Target missing — retry: re-trigger the job once, poll, then check again
         if not _target_exists:
-            dbrx_job_id = entry.get("databricks_job_id", "")
             if dbrx_job_id:
-                load_strategy = entry.get("load_strategy", "")
                 logger.info(
-                    f"Job '{job_name}': target '{target_asset}' not found — " f"re-triggering job (retry once)"
+                    f"Job '{job_name}': target '{target_asset}' not found — "
+                    f"cleaning _sync_state and re-triggering (retry 1)"
                 )
-
-                # Clean __sync_state for incremental jobs so re-run starts fresh
-                if load_strategy in ("scd1", "scd2"):
-                    _target_parts = target_asset.split(".")
-                    if len(_target_parts) == 3:
-                        try:
-                            w_client.statement_execution.execute_statement(
-                                warehouse_id="",
-                                statement=(
-                                    f"DELETE FROM {_target_parts[0]}.{_target_parts[1]}.__sync_state "
-                                    f"WHERE job_name = '{job_name}'"
-                                ),
-                                catalog=_target_parts[0],
-                                schema=_target_parts[1],
-                            )
-                            logger.info(f"Job '{job_name}': cleaned __sync_state before retry")
-                        except Exception:
-                            pass
+                _clean_sync_state(workspace_url, entry)
 
                 # Re-trigger and poll
                 retry_result = await _poll_single_run(
@@ -1283,16 +1574,37 @@ async def attach_job_targets_to_shares(
                     except Exception:
                         pass
 
+        # ── Second retry: clean _sync_state again and retrigger ─────
+        if not _target_exists and dbrx_job_id:
+            logger.info(
+                f"Job '{job_name}': target still missing after retry 1 — "
+                f"cleaning _sync_state and retrying once more (retry 2)"
+            )
+            _clean_sync_state(workspace_url, entry)
+            retry2_result = await _poll_single_run(
+                workspace_url,
+                _trigger_job_run(workspace_url, int(dbrx_job_id)).get("run_id", 0),
+            )
+            if retry2_result.get("status") == "COMPLETED":
+                try:
+                    session_token = get_auth_token(datetime.now(timezone.utc))[0]
+                    w_client = WorkspaceClient(host=workspace_url, token=session_token)
+                    w_client.tables.get(full_name=target_asset)
+                    _target_exists = True
+                    logger.info(f"Job '{job_name}': target '{target_asset}' created on retry 2")
+                except Exception:
+                    pass
+
         if not _target_exists:
             load_strategy = entry.get("load_strategy", "")
             is_incremental = load_strategy in ("scd1", "scd2")
             logger.warning(
-                f"Job '{job_name}': target '{target_asset}' still missing after retry. "
+                f"Job '{job_name}': target '{target_asset}' still missing after 2 retries. "
                 + (
                     f"Source likely has no data for {load_strategy.upper()} merge. "
                     f"Ensure source has data and resubmit YAML."
                     if is_incremental
-                    else "Target not found after job run + retry."
+                    else "Target not found after job run + 2 retries."
                 )
             )
             failures.append(
@@ -1300,7 +1612,7 @@ async def attach_job_targets_to_shares(
                     "job_name": job_name,
                     "share_name": share_name,
                     "message": (
-                        f"Target '{target_asset}' not created after retry. "
+                        f"Target '{target_asset}' not created after 2 retries. "
                         + (
                             f"Source has no data for {load_strategy.upper()} merge."
                             if is_incremental
@@ -1363,12 +1675,26 @@ async def attach_job_targets_to_shares(
                     for obj in share_info.objects:
                         if hasattr(obj, "name") and obj.name:
                             current_share_objects.add(obj.name)
+                            # Also add data_object_full_name for 3-tier matching
+                            if hasattr(obj, "data_object") and obj.data_object:
+                                _do = obj.data_object
+                                if hasattr(_do, "name") and _do.name:
+                                    current_share_objects.add(_do.name)
+                                if hasattr(_do, "shared_as") and _do.shared_as and hasattr(_do, "name") and _do.name:
+                                    current_share_objects.add(_do.shared_as)
 
                 db_jobs = await job_repo.list_by_share_name(sname, include_deleted=False)
                 for job_rec in db_jobs:
                     _tgt = (job_rec.get("target_asset") or "").strip()
                     _jname = job_rec.get("job_name", "?")
-                    if not _tgt or _tgt in current_share_objects or _tgt in attached.get(sname, []):
+                    # Check both full 3-tier name and short schema.table name (Databricks returns short)
+                    _tgt_short = ".".join(_tgt.split(".")[-2:]) if "." in _tgt else _tgt
+                    if (
+                        not _tgt
+                        or _tgt in current_share_objects
+                        or _tgt_short in current_share_objects
+                        or _tgt in attached.get(sname, [])
+                    ):
                         continue
 
                     # Target not in share — check if it exists in Databricks
@@ -1421,6 +1747,7 @@ async def _prepare_job_specs(
     ext_schema_global: str,
     prefix_assetname: str,
     job_repo,
+    share_id: Optional[UUID] = None,
 ) -> Tuple[List[Dict[str, Any]], List[str], List[str]]:
     """
     Prepare job specs from a single job_config entry.
@@ -1513,6 +1840,8 @@ async def _prepare_job_specs(
 
             if job_repo:
                 existing_jobs = await job_repo.list_by_source_asset(obj_full_name)
+                if share_id is not None:
+                    existing_jobs = [r for r in existing_jobs if r.get("share_id") == share_id]
                 if existing_jobs:
                     existing_name = existing_jobs[0].get("job_name", "?")
                     existing_type = existing_jobs[0].get("job_type", "?")
@@ -1605,8 +1934,24 @@ async def _prepare_job_specs(
         existing_db_record = None
         if job_repo and obj_source:
             existing_by_source = await job_repo.list_by_source_asset(obj_source)
+            if share_id is not None:
+                existing_by_source = [r for r in existing_by_source if r.get("share_id") == share_id]
             if existing_by_source:
-                existing_db_record = existing_by_source[0]
+                # Prefer exact job_name match, then prefix match, then any row
+                _exact = [r for r in existing_by_source if r.get("job_name") == job_name]
+                if _exact:
+                    existing_db_record = _exact[0]
+                else:
+                    _prefix_match = [r for r in existing_by_source if r.get("job_name", "").startswith(job_prefix)]
+                    _candidate = _prefix_match[0] if _prefix_match else existing_by_source[0]
+                    # If candidate is a DIFFERENT job with a different target,
+                    # this is a new job for the same source — not an update
+                    _cand_target = (_candidate.get("target_asset") or "").strip().lower()
+                    _this_target = target_asset.strip().lower()
+                    if _candidate.get("job_name") != job_name and _cand_target != _this_target:
+                        existing_db_record = None  # New job creation
+                    else:
+                        existing_db_record = _candidate
 
         # Reuse path
         if obj_reuse:
@@ -1620,6 +1965,7 @@ async def _prepare_job_specs(
                         "_skip": True,
                         "_db_entry": {
                             "action": "reuse",
+                            "job_id": uuid4(),
                             "share_name": share_name,
                             "job_name": existing_db_record.get("job_name", job_name),
                             "databricks_job_id": existing_db_record.get("databricks_job_id", ""),
@@ -1637,6 +1983,7 @@ async def _prepare_job_specs(
                             "cluster_config": existing_db_record.get("cluster_config"),
                             "tags": existing_db_record.get("tags", {}),
                             "notification_list": existing_db_record.get("notification_list", {}),
+                            "initial_run_status": existing_db_record.get("initial_run_status"),
                         },
                         "_resource_label": f"{job_name} (reused)",
                     }
@@ -1659,9 +2006,87 @@ async def _prepare_job_specs(
                 or (obj_wm and obj_wm != existing_wm)
             )
             if _needs_upgrade:
+                existing_dbrx_id = existing_db_record.get("databricks_job_id", "")
+
+                # ── Block upgrade if job is reused by other shares (compliance) ──
+                if existing_dbrx_id and job_repo:
+                    _cross_rows = await job_repo.list_by_databricks_job_id(existing_dbrx_id, include_deleted=False)
+                    _other_rows = [r for r in _cross_rows if r.get("job_id") != existing_db_record.get("job_id")]
+                    if _other_rows:
+                        _target = existing_db_record.get("target_asset", "?")
+                        _other_ids = [str(r.get("share_id", "?")) for r in _other_rows]
+                        errors.append(
+                            f"Job '{job_name}': cannot upgrade (load strategy change) — "
+                            f"target '{_target}' is reused by {len(_other_rows)} other share(s) "
+                            f"(share_ids: {', '.join(_other_ids)}). "
+                            f"Upgrading would delete the Databricks job and orphan those shares "
+                            f"(compliance: shared target assets must not be disrupted). "
+                            f"To proceed, create a new job with a different target_asset instead."
+                        )
+                        continue
+                elif existing_dbrx_id and not job_repo:
+                    errors.append(
+                        f"Job '{job_name}': cannot verify cross-share safety for upgrade "
+                        f"(no job repository available). Retry via share pack workflow."
+                    )
+                    continue
+
                 new_job_name = await _derive_upgrade_job_name(job_name, job_repo)
                 target_asset = existing_db_record.get("target_asset", target_asset)
-                existing_dbrx_id = existing_db_record.get("databricks_job_id", "")
+
+                # ── Tags: DB base + YAML overlay + removals ──
+                _db_tags = existing_db_record.get("tags") or {}
+                if isinstance(_db_tags, str):
+                    import json as _json
+
+                    try:
+                        _db_tags = _json.loads(_db_tags)
+                    except Exception:
+                        _db_tags = {}
+                if not isinstance(_db_tags, dict):
+                    _db_tags = {}
+                _merged_tags = {**_db_tags}
+                if tags:
+                    _merged_tags.update(tags)
+                for _tr in tags_to_remove:
+                    _merged_tags.pop(_tr, None)
+
+                # ── Notifications: DB base + YAML override/add/remove ──
+                _db_notif = existing_db_record.get("notification_list") or {}
+                if isinstance(_db_notif, str):
+                    import json as _json
+
+                    try:
+                        _db_notif = _json.loads(_db_notif)
+                    except Exception:
+                        _db_notif = {}
+                _merged_notif = _db_notif
+                if notification:
+                    _merged_notif = _build_notification_struct(notification, notification_type)
+
+                # ── Schedule: carry forward if YAML doesn't specify ──
+                _upgrade_schedule = schedule_config
+                if _upgrade_schedule is None:
+                    _existing_cron = existing_db_record.get("cron_expression", "")
+                    _existing_tz = existing_db_record.get("cron_timezone", "UTC")
+                    if _existing_cron:
+                        _upgrade_schedule = {"cron": _existing_cron, "timezone": _existing_tz}
+
+                # ── Cluster: carry forward if YAML doesn't specify ──
+                _existing_cc = existing_db_record.get("cluster_config")
+                if isinstance(_existing_cc, str):
+                    try:
+                        _existing_cc = json.loads(_existing_cc)
+                    except (json.JSONDecodeError, TypeError, ValueError):
+                        _existing_cc = None
+                _upgrade_cluster = cluster_config if cluster_config is not None else _existing_cc
+
+                # ── Serverless: carry forward if YAML omits serverless ──
+                _upgrade_serverless = (
+                    _coerce_job_serverless(job_config["serverless"])
+                    if "serverless" in job_config
+                    else _coerce_job_serverless(existing_db_record.get("serverless", True))
+                )
 
                 specs.append(
                     {
@@ -1674,6 +2099,11 @@ async def _prepare_job_specs(
                         "key_columns": obj_keys or existing_keys,
                         "watermark_column": obj_wm or existing_wm,
                         "job_type": job_type,
+                        "tags": _merged_tags,
+                        "notification_list": _merged_notif,
+                        "schedule_config": _upgrade_schedule,
+                        "cluster_config": _upgrade_cluster,
+                        "serverless": _upgrade_serverless,
                         "_is_upgrade": True,
                         "_old_job_name": existing_db_record.get("job_name", job_name),
                         "_old_databricks_job_id": existing_dbrx_id,
@@ -1810,6 +2240,7 @@ async def delete_jobs_for_removed_assets(
     target_assets: Optional[List[str]],
     job_repo,
     delete_all: bool = False,
+    share_id: Optional[UUID] = None,
 ) -> List[str]:
     """
     Delete jobs associated with removed share assets.
@@ -1820,13 +2251,24 @@ async def delete_jobs_for_removed_assets(
     - target_assets_to_remove -> precise target match (always unambiguous)
     - Cross-share protection on each job
 
+    Args:
+        share_id: When set, only jobs for this domain ``share_id`` are candidates
+            (avoids name-based ambiguity). Falls back to ``list_by_share_name`` when omitted.
+
     Returns list of deleted job names.
     """
     if not removed_assets and not target_assets:
         return []
 
     deleted: List[str] = []
-    db_jobs = await job_repo.list_by_share_name(share_name)
+    if share_id:
+        db_jobs = await job_repo.list_by_share_id(share_id)
+        logger.debug(
+            f"delete_jobs_for_removed_assets: scoped to share_id={share_id} "
+            f"({len(db_jobs)} job row(s)) for share '{share_name}'"
+        )
+    else:
+        db_jobs = await job_repo.list_by_share_name(share_name)
     # Same job can match Phase 0 (target) and Phase 1 (source / resolved target) — process once.
     processed_job_ids: Set[Any] = set()
 
@@ -1988,8 +2430,11 @@ async def _delete_single_job(
 
     if other_active:
         other_shares = {r.get("share_name", "?") for r in other_active if r.get("share_name")}
+        _hint = ", ".join(sorted(other_shares)) if any(x and x != "?" for x in other_shares) else ""
+        if not _hint:
+            _hint = ", ".join(str(r.get("share_id", "?")) for r in other_active)
         logger.info(
-            f"Job '{job_name}' preserved — still used by share(s): {other_shares}. "
+            f"Job '{job_name}' preserved — still used by share(s): {_hint or '?'}. "
             f"Soft-deleting DB record for share '{share_name}' only."
         )
         if job_id:
@@ -1997,33 +2442,52 @@ async def _delete_single_job(
                 job_id,
                 "orchestrator",
                 f"Soft-deleted: revoked from share '{share_name}' only. "
-                f"Job preserved for share(s): {', '.join(other_shares)}. Target table intact.",
+                f"Job preserved for sibling row(s): {_hint}. Target table intact.",
             )
     else:
-        logger.info(f"Job '{job_name}': No cross-share protection. Full cleanup.")
-
-        # Drop target table from Databricks
-        if target_asset:
-            try:
-                from databricks.sdk import WorkspaceClient
-                from dbrx_api.dbrx_auth.token_gen import get_auth_token
-
-                session_token = get_auth_token(datetime.now(timezone.utc))[0]
-                w_client = WorkspaceClient(host=workspace_url, token=session_token)
-                w_client.tables.delete(full_name=target_asset)
-                logger.info(f"Deleted target table '{target_asset}' from Databricks")
-            except Exception as e:
-                logger.warning(f"Failed to delete target table '{target_asset}': {e}")
-
-        # Delete Databricks job
-        _delete_databricks_job(workspace_url, databricks_job_id)
-
-        if job_id:
-            await job_repo.soft_delete(
-                job_id,
-                "orchestrator",
-                f"Removed: target '{target_asset}' revoked from share, dropped from Databricks, "
-                f"job deleted from Databricks. (share: '{share_name}')",
+        _recheck = await job_repo.list_by_databricks_job_id(databricks_job_id, include_deleted=False)
+        _recheck_others = [r for r in _recheck if r.get("job_id") != job_id]
+        if share_ids_being_deleted:
+            _recheck_others = [r for r in _recheck_others if r.get("share_id") not in share_ids_being_deleted]
+        if _recheck_others:
+            _sibling_ids = ", ".join(str(r.get("share_id", "?")) for r in _recheck_others)
+            logger.warning(
+                f"Job '{job_name}': initial sibling query found no peers; re-check found "
+                f"{len(_recheck_others)} other row(s) for databricks_job_id={databricks_job_id} "
+                f"(share_id(s): {_sibling_ids}). Skipping Databricks job/table deletion."
             )
+            if job_id:
+                await job_repo.soft_delete(
+                    job_id,
+                    "orchestrator",
+                    f"Soft-deleted: revoked from share '{share_name}' only (re-check found sibling rows). "
+                    f"Sibling share_id(s): {_sibling_ids}. Target table intact.",
+                )
+        else:
+            logger.info(f"Job '{job_name}': No cross-share protection. Full cleanup.")
+
+            # Drop target table from Databricks
+            if target_asset:
+                try:
+                    from databricks.sdk import WorkspaceClient
+                    from dbrx_api.dbrx_auth.token_gen import get_auth_token
+
+                    session_token = get_auth_token(datetime.now(timezone.utc))[0]
+                    w_client = WorkspaceClient(host=workspace_url, token=session_token)
+                    w_client.tables.delete(full_name=target_asset)
+                    logger.info(f"Deleted target table '{target_asset}' from Databricks")
+                except Exception as e:
+                    logger.warning(f"Failed to delete target table '{target_asset}': {e}")
+
+            # Delete Databricks job
+            _delete_databricks_job(workspace_url, databricks_job_id)
+
+            if job_id:
+                await job_repo.soft_delete(
+                    job_id,
+                    "orchestrator",
+                    f"Removed: target '{target_asset}' revoked from share, dropped from Databricks, "
+                    f"job deleted from Databricks. (share: '{share_name}')",
+                )
 
     deleted.append(job_name)

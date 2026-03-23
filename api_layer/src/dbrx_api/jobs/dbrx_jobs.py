@@ -2,6 +2,7 @@
 
 from datetime import datetime
 from datetime import timezone
+from typing import Any
 
 try:
     from databricks.sdk import WorkspaceClient
@@ -224,10 +225,45 @@ def _build_schedule(schedule_dict: dict | None) -> "CronSchedule | None":
     )
 
 
+def _collect_notification_recipients_for_validation(notifications_dict: dict | None) -> list[str]:
+    """Union all recipient strings for AD-group validation (per-channel or legacy list)."""
+    if not notifications_dict:
+        return []
+    if any(k in notifications_dict for k in ("on_start", "on_success", "on_failure")):
+        emails: list[str] = []
+        for key in ("on_start", "on_success", "on_failure"):
+            vals = notifications_dict.get(key)
+            if isinstance(vals, list):
+                emails.extend(str(x) for x in vals if x)
+            elif vals:
+                emails.append(str(vals))
+        return list(dict.fromkeys(emails))
+    raw = notifications_dict.get("email_notifications") or []
+    if isinstance(raw, list):
+        return list(dict.fromkeys(str(x) for x in raw if x))
+    return [str(raw)] if raw else []
+
+
 def _build_email_notifications(notifications_dict: dict | None) -> "JobEmailNotifications | None":
     """Build JobEmailNotifications from the notifications dict, or None if not provided."""
     if not notifications_dict:
         return None
+
+    # Per-channel shape (DB notification_list / upgrade carry-forward)
+    if any(notifications_dict.get(k) not in (None, []) for k in ("on_start", "on_success", "on_failure")):
+
+        def _norm_channel(v: Any) -> list[str] | None:
+            if v is None:
+                return None
+            if isinstance(v, list):
+                return v if v else None
+            return [str(v)]
+
+        return JobEmailNotifications(
+            on_start=_norm_channel(notifications_dict.get("on_start")),
+            on_success=_norm_channel(notifications_dict.get("on_success")),
+            on_failure=_norm_channel(notifications_dict.get("on_failure")),
+        )
 
     emails = notifications_dict.get("email_notifications", [])
     types = notifications_dict.get("email_notification_type", ["failure"])
@@ -435,7 +471,7 @@ def create_merge_incremental_serverless(
 
         if notifications:
             recipient_validation = validate_notification_recipients(
-                w_client, notifications.get("email_notifications", [])
+                w_client, _collect_notification_recipients_for_validation(notifications)
             )
             if not recipient_validation["success"]:
                 logger.error("Notification recipient validation failed", job_name=job_name)
@@ -546,7 +582,7 @@ def create_merge_incremental_cluster(
 
         if notifications:
             recipient_validation = validate_notification_recipients(
-                w_client, notifications.get("email_notifications", [])
+                w_client, _collect_notification_recipients_for_validation(notifications)
             )
             if not recipient_validation["success"]:
                 logger.error("Notification recipient validation failed", job_name=job_name)
@@ -812,7 +848,7 @@ def create_merge_full_refresh_serverless(
 
         if notifications:
             recipient_validation = validate_notification_recipients(
-                w_client, notifications.get("email_notifications", [])
+                w_client, _collect_notification_recipients_for_validation(notifications)
             )
             if not recipient_validation["success"]:
                 logger.error("Notification recipient validation failed", job_name=job_name)
@@ -921,7 +957,7 @@ def create_merge_full_refresh_cluster(
 
         if notifications:
             recipient_validation = validate_notification_recipients(
-                w_client, notifications.get("email_notifications", [])
+                w_client, _collect_notification_recipients_for_validation(notifications)
             )
             if not recipient_validation["success"]:
                 logger.error("Notification recipient validation failed", job_name=job_name)

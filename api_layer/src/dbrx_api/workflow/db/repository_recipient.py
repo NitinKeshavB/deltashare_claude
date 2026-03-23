@@ -90,7 +90,6 @@ class RecipientRepository(BaseRepository):
         Returns:
             record_id (UUID) of created version
         """
-        import json
 
         existing = await self.list_by_recipient_name(recipient_name)
         if existing:
@@ -107,7 +106,7 @@ class RecipientRepository(BaseRepository):
             "recipient_contact_email": recipient_contact_email,
             "recipient_type": recipient_type,
             "recipient_databricks_org": recipient_databricks_org,
-            "client_ip_addresses": json.dumps(_normalize_json_data(ip_access_list or [])),
+            "client_ip_addresses": _normalize_json_data(ip_access_list or []),
             "token_expiry_days": token_expiry_days,
             "token_rotation": token_rotation_enabled,
             "token_expires_on": token_expires_on,
@@ -155,7 +154,6 @@ class RecipientRepository(BaseRepository):
         Returns:
             recipient_id (business key) used for the record
         """
-        import json
 
         if recipient_id is None:
             existing_list = await self.list_by_share_pack(share_pack_id)
@@ -180,7 +178,7 @@ class RecipientRepository(BaseRepository):
             "recipient_contact_email": recipient_contact_email,
             "recipient_type": recipient_type,
             "recipient_databricks_org": recipient_databricks_org,
-            "client_ip_addresses": json.dumps(_normalize_json_data(ip_access_list or [])),
+            "client_ip_addresses": _normalize_json_data(ip_access_list or []),
             "token_expiry_days": token_expiry_days,
             "token_rotation": token_rotation_enabled,
             "token_expires_on": token_expires_on,
@@ -283,7 +281,7 @@ class RecipientRepository(BaseRepository):
             "recipient_contact_email": _contact_email,
             "recipient_type": recipient_type,
             "recipient_databricks_org": _dbrx_org,
-            "client_ip_addresses": json.dumps(_normalize_json_data(_ip_list)),
+            "client_ip_addresses": _normalize_json_data(_ip_list),
             "token_expiry_days": _expiry,
             "token_rotation": _rotation,
             "token_expires_on": _expires_on,

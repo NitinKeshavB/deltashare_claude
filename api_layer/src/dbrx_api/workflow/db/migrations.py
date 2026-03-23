@@ -473,6 +473,103 @@ async def _run_incremental_migrations_impl(conn: asyncpg.Connection) -> None:
         except Exception as alt_err:
             logger.warning(f"ALTER {table}.{col} (may already be nullable): {alt_err}")
 
+    # ── Backfill: unwrap double-encoded JSONB string scalars ──────────
+    # When json.dumps() was used before asyncpg JSONB codec registration,
+    # JSONB columns were stored as JSON string scalars (jsonb_typeof = 'string')
+    # instead of native objects/arrays. This unwraps them in-place.
+    # Gated by advisory lock (concurrency-safe) + fast exit when nothing to fix.
+    _jsonb_backfill = [
+        ("jobs", "tags"),
+        ("jobs", "notification_list"),
+        ("jobs", "cluster_config"),
+        ("pipelines", "tags"),
+        ("pipelines", "notification_list"),
+        ("pipelines", "cluster_config"),
+        ("shares", "share_assets"),
+        ("shares", "recipients"),
+        ("shares", "share_tags"),
+        ("recipients", "client_ip_addresses"),
+        ("tenants", "executive_team"),
+        ("tenants", "configurator_team"),
+        ("tenants", "source_workspace_urls"),
+        ("tenants", "source_workspace_ids"),
+        ("projects", "approver"),
+        ("projects", "configurator"),
+        ("share_packs", "config"),
+        ("tenant_packs", "config"),
+    ]
+    try:
+        # Advisory lock (shared across instances) — key 0xD5BACF11 ("ds backfill")
+        acquired = await conn.fetchval("SELECT pg_try_advisory_lock(3585273617)")
+        if not acquired:
+            logger.debug("JSONB backfill: another instance holds the lock, skipping")
+        else:
+            try:
+                # Quick check: any double-encoded rows at all?
+                has_work = False
+                for table, col in _jsonb_backfill:
+                    check = await conn.fetchval(
+                        f"""
+                        SELECT EXISTS (
+                            SELECT 1 FROM deltashare.{table}
+                            WHERE {col} IS NOT NULL AND jsonb_typeof({col}) = 'string'
+                            LIMIT 1
+                        )
+                        """
+                    )
+                    if check:
+                        has_work = True
+                        break
+
+                if has_work:
+                    for table, col in _jsonb_backfill:
+                        try:
+                            # Fix ALL versions (current + historical) for query consistency
+                            updated = await conn.execute(
+                                f"""
+                                UPDATE deltashare.{table}
+                                SET {col} = {col}::text::jsonb
+                                WHERE {col} IS NOT NULL
+                                  AND jsonb_typeof({col}) = 'string'
+                                """
+                            )
+                            if updated and updated != "UPDATE 0":
+                                logger.info(f"JSONB backfill: unwrapped {table}.{col} ({updated})")
+                        except Exception as bf_err:
+                            logger.debug(f"JSONB backfill {table}.{col} skipped: {bf_err}")
+                else:
+                    logger.debug("JSONB backfill: no double-encoded rows found, skipping")
+            finally:
+                await conn.execute("SELECT pg_advisory_unlock(3585273617)")
+    except Exception as lock_err:
+        logger.debug(f"JSONB backfill lock/check failed: {lock_err}")
+
+    # ── Migrate idx_jobs_name: UNIQUE(job_name) → UNIQUE(share_id, job_name) ──
+    # Allows cross-share job reuse (same job_name on different shares).
+    try:
+        _has_old = await conn.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'idx_jobs_name' AND indexdef LIKE '%UNIQUE%')"
+        )
+        if _has_old:
+            await conn.execute("DROP INDEX IF EXISTS deltashare.idx_jobs_name")
+            await conn.execute(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_share_name
+                ON deltashare.jobs(share_id, job_name)
+                WHERE is_current = true AND is_deleted = false AND share_id IS NOT NULL
+                """
+            )
+            await conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_jobs_name
+                ON deltashare.jobs(job_name)
+                WHERE is_current = true AND is_deleted = false
+                """
+            )
+            logger.info("Migrated idx_jobs_name: UNIQUE(job_name) → UNIQUE(share_id, job_name)")
+    except Exception as idx_err:
+        logger.debug(f"Job index migration skipped (may already be migrated): {idx_err}")
+
 
 async def verify_schema(pool: asyncpg.Pool) -> dict:
     """Verify that all required tables exist.

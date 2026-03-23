@@ -13,6 +13,7 @@ import asyncio
 from typing import Any
 from typing import Dict
 from typing import List
+from typing import Optional
 from typing import Set
 from uuid import UUID
 from uuid import uuid4
@@ -60,6 +61,61 @@ from dbrx_api.workflow.orchestrator.share_flow import apply_share_tags
 from dbrx_api.workflow.orchestrator.share_flow import ensure_shares
 from dbrx_api.workflow.orchestrator.status_tracker import StatusTracker
 from loguru import logger
+
+
+def _uuid_or_none(val: Any) -> Optional[UUID]:
+    """Coerce DB/asyncpg values to ``UUID`` for type-safe returns."""
+    if val is None:
+        return None
+    if isinstance(val, UUID):
+        return val
+    return UUID(str(val))
+
+
+async def _resolve_share_id_for_job_removal(
+    share_repo: ShareRepository,
+    share_pack_id: UUID,
+    share_name: str,
+    share_db_entries: List[Dict[str, Any]],
+) -> Optional[UUID]:
+    """Resolve domain ``share_id`` so job deletion only touches this pack's share row.
+
+    Order:
+        1. Current share row for this ``share_pack_id`` with matching name (case-insensitive).
+        2. ``share_db_entries`` when the share was created this run (entry includes ``share_id``).
+        3. ``list_by_share_name``, preferring ``share_pack_id`` when multiple rows exist.
+    """
+    if not (share_name or "").strip():
+        return None
+    wanted = share_name.strip().lower()
+    try:
+        pack_shares = await share_repo.list_by_share_pack(share_pack_id)
+        for row in pack_shares:
+            if (row.get("share_name") or "").strip().lower() == wanted:
+                return _uuid_or_none(row.get("share_id"))
+    except Exception as err:
+        logger.debug(f"list_by_share_pack for job deletion scope skipped: {err}")
+
+    for sde in share_db_entries:
+        if (sde.get("share_name") or "").strip().lower() != wanted:
+            continue
+        sid = _uuid_or_none(sde.get("share_id"))
+        if sid is not None:
+            return sid
+
+    try:
+        by_name = await share_repo.list_by_share_name(share_name)
+        if not by_name:
+            return None
+        if len(by_name) == 1:
+            return _uuid_or_none(by_name[0].get("share_id"))
+        for row in by_name:
+            if row.get("share_pack_id") == share_pack_id:
+                return _uuid_or_none(row.get("share_id"))
+        return _uuid_or_none(by_name[0].get("share_id"))
+    except Exception as err:
+        logger.warning(f"Could not resolve share_id for '{share_name}': {err}")
+        return None
 
 
 def _scrub_removed_targets(
@@ -405,6 +461,12 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
 
                     job_repo = JobRepository(pool) if hasattr(pool, "acquire") else None
                     if job_repo:
+                        _job_removal_share_id = await _resolve_share_id_for_job_removal(
+                            share_repo,
+                            share_pack_id,
+                            item["share_name"],
+                            share_db_entries,
+                        )
                         deleted_jobs = await delete_jobs_for_removed_assets(
                             workspace_url=workspace_url,
                             share_name=item["share_name"],
@@ -412,6 +474,7 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                             target_assets=_resolved_targets_jobs or None,
                             job_repo=job_repo,
                             delete_all=_share_delete_all,
+                            share_id=_job_removal_share_id,
                         )
                         if deleted_jobs:
                             updated_resources.setdefault("deleted_jobs", []).extend(deleted_jobs)
@@ -593,6 +656,7 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                 created_resources=updated_resources,
                 job_repo=job_repo,
                 skipped_sources_by_share=skipped_job_sources_by_share or None,
+                share_name_to_id=share_name_to_id or None,
             )
             job_provisioning_warnings = list(job_warnings)
             if job_errors:
@@ -672,6 +736,15 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
             token_warnings = apply_deferred_token_operations(
                 deferred_token_ops, workspace_url, activation_token_entries, recipient_db_entries
             )
+
+        # Inject configurator_emails into recipient_db_entries for D2O activation email
+        _configurator_str = config.get("metadata", {}).get("configurator", "")
+        if _configurator_str and recipient_db_entries:
+            _config_emails = [e.strip() for e in _configurator_str.split(",") if e.strip() and "@" in e]
+            if _config_emails:
+                for _re in recipient_db_entries:
+                    if not _re.get("configurator_emails"):
+                        _re["configurator_emails"] = _config_emails
 
         # Persist activation tokens to DB after token ops
         if activation_token_entries:

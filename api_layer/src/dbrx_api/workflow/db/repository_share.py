@@ -4,7 +4,6 @@ Share Repository
 Repository for Delta Share CRUD operations with SCD Type 2 tracking.
 """
 
-import json
 from typing import Any
 from typing import Dict
 from typing import List
@@ -89,12 +88,12 @@ class ShareRepository(BaseRepository):
             "share_name": share_name,
             "databricks_share_id": databricks_share_id,
             "description": description or "",
-            "share_assets": json.dumps(_normalize_json_data(share_assets or [])),
-            "recipients": json.dumps(_normalize_json_data(recipients_attached or [])),
+            "share_assets": _normalize_json_data(share_assets or []),
+            "recipients": _normalize_json_data(recipients_attached or []),
             "ext_catalog_name": ext_catalog_name or "",
             "ext_schema_name": ext_schema_name or "",
             "prefix_assetname": prefix_assetname or "",
-            "share_tags": json.dumps(_normalize_json_data(share_tags or [])),
+            "share_tags": _normalize_json_data(share_tags or []),
             "is_deleted": False,
             "request_source": "share_pack",
         }
@@ -147,12 +146,12 @@ class ShareRepository(BaseRepository):
             "share_name": share_name,
             "databricks_share_id": databricks_share_id,
             "description": description or "",
-            "share_assets": json.dumps(_normalize_json_data(share_assets or [])),
-            "recipients": json.dumps(_normalize_json_data(recipients_attached or [])),
+            "share_assets": _normalize_json_data(share_assets or []),
+            "recipients": _normalize_json_data(recipients_attached or []),
             "ext_catalog_name": ext_catalog_name or "",
             "ext_schema_name": ext_schema_name or "",
             "prefix_assetname": prefix_assetname or "",
-            "share_tags": json.dumps(_normalize_json_data(share_tags or [])),
+            "share_tags": _normalize_json_data(share_tags or []),
             "is_deleted": False,
             "request_source": "share_pack",
         }
@@ -214,8 +213,8 @@ class ShareRepository(BaseRepository):
             "share_pack_id": existing_share_pack_id,
             "share_name": share_name,
             "databricks_share_id": databricks_share_id,
-            "share_assets": json.dumps(_normalize_json_data(share_assets or [])),
-            "recipients": json.dumps(_normalize_json_data(recipients_attached or [])),
+            "share_assets": _normalize_json_data(share_assets or []),
+            "recipients": _normalize_json_data(recipients_attached or []),
             "description": description or "",
             "ext_catalog_name": existing_ext_catalog,
             "ext_schema_name": existing_ext_schema,

@@ -51,7 +51,6 @@ class SharePackRepository(BaseRepository):
         Returns:
             record_id (UUID) of created version
         """
-        import json
 
         fields = {
             "share_pack_name": share_pack_name,
@@ -60,7 +59,7 @@ class SharePackRepository(BaseRepository):
             "share_pack_status": SharePackStatus.IN_PROGRESS.value,
             "provisioning_status": "Uploaded - queued for validation",
             "error_message": "",
-            "config": json.dumps(config),  # JSONB
+            "config": config,  # JSONB — codec handles serialization
             "file_format": file_format,
             "original_filename": original_filename,
             "tenant_id": tenant_id,

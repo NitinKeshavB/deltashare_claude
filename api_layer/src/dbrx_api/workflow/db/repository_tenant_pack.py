@@ -4,7 +4,6 @@ Tenant Pack Repository.
 Repository for tenant onboarding pack tracking with SCD Type 2.
 """
 
-import json
 from typing import Optional
 from uuid import UUID
 
@@ -32,7 +31,7 @@ class TenantPackRepository(BaseRepository):
         fields = {
             "requested_by": requested_by,
             "tenant_pack_status": "IN_PROGRESS",
-            "config": json.dumps(config, default=str),
+            "config": config,  # JSONB — codec encoder uses default=str
             "file_format": file_format,
             "original_filename": original_filename,
             "is_deleted": False,

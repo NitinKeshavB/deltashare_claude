@@ -545,7 +545,9 @@ CREATE INDEX IF NOT EXISTS idx_jobs_current
     ON deltashare.jobs(job_id) WHERE is_current = true;
 CREATE INDEX IF NOT EXISTS idx_jobs_active
     ON deltashare.jobs(job_id) WHERE is_current = true AND is_deleted = false;
-CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_name
+CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_share_name
+    ON deltashare.jobs(share_id, job_name) WHERE is_current = true AND is_deleted = false AND share_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_jobs_name
     ON deltashare.jobs(job_name) WHERE is_current = true AND is_deleted = false;
 CREATE INDEX IF NOT EXISTS idx_jobs_databricks_job_id
     ON deltashare.jobs(databricks_job_id) WHERE is_current = true AND is_deleted = false;

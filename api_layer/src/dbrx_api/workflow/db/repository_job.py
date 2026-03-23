@@ -5,7 +5,6 @@ Repository for Databricks job CRUD operations with SCD Type 2 tracking.
 Mirrors PipelineRepository pattern for consistency.
 """
 
-import json
 from typing import Any
 from typing import Dict
 from typing import List
@@ -107,9 +106,9 @@ class JobRepository(BaseRepository):
             "cron_expression": cron_expression or "",
             "cron_timezone": cron_timezone or "UTC",
             "serverless": serverless,
-            "cluster_config": json.dumps(_normalize_json_data(cluster_config or {})) if cluster_config else None,
-            "tags": json.dumps(_normalize_json_data(tags or {})),
-            "notification_list": json.dumps(_normalize_json_data(_notif_default)),
+            "cluster_config": _normalize_json_data(cluster_config) if cluster_config else None,
+            "tags": _normalize_json_data(tags or {}),
+            "notification_list": _normalize_json_data(_notif_default),
             "initial_run_status": initial_run_status,
             "initial_run_at": initial_run_at,
             "initial_run_error": initial_run_error,
@@ -122,6 +121,31 @@ class JobRepository(BaseRepository):
         }
 
         return await self.create_or_update(job_id, fields, created_by, change_reason)
+
+    async def find_job_row_for_share_and_name(
+        self,
+        share_id: UUID,
+        share_pack_id: UUID,
+        job_name: str,
+    ) -> Optional[Dict[str, Any]]:
+        """Return current job row for this ``share_id`` + ``job_name``, or soft-deleted for revive.
+
+        Used so upserts never use another share's ``job_id`` when several rows share the same
+        ``source_asset`` (cross-share reuse).
+        """
+        if not job_name:
+            return None
+        pack_rows = await self.list_by_share_pack(share_pack_id)
+        for row in pack_rows:
+            if row.get("job_name") == job_name and row.get("share_id") == share_id:
+                return row
+        by_name = await self.list_by_job_name(job_name)
+        same_share = [r for r in by_name if r.get("share_id") == share_id]
+        if same_share:
+            return same_share[0]
+        deleted = await self.list_by_job_name(job_name, include_deleted=True)
+        same_deleted = [r for r in deleted if r.get("share_id") == share_id]
+        return same_deleted[0] if same_deleted else None
 
     async def upsert_from_config(
         self,
@@ -163,22 +187,13 @@ class JobRepository(BaseRepository):
             skip_if_unchanged: When False, always insert a new SCD2 version even if
                 field values match the current row (used after share-pack UPDATE runs).
         """
-        if job_id is None:
-            existing_list = await self.list_by_share_pack(share_pack_id)
-            match = next(
-                (r for r in existing_list if r.get("job_name") == job_name and r.get("share_id") == share_id),
-                None,
-            )
-            if not match:
-                all_records = await self.list_by_job_name(job_name)
-                same_share = [r for r in all_records if r.get("share_id") == share_id]
-                match = same_share[0] if same_share else None
-            if not match:
-                deleted_records = await self.list_by_job_name(job_name, include_deleted=True)
-                same_share_deleted = [r for r in deleted_records if r.get("share_id") == share_id]
-                match = same_share_deleted[0] if same_share_deleted else None
-            job_id = match["job_id"] if match else uuid4()
-            is_update = match is not None
+        resolved = await self.find_job_row_for_share_and_name(share_id, share_pack_id, job_name)
+        if resolved:
+            job_id = resolved["job_id"]
+            is_update = True
+        elif job_id is None:
+            job_id = uuid4()
+            is_update = False
         else:
             is_update = await self.exists(job_id)
         change_reason = "Updated from share pack provisioning" if is_update else "Provisioned from share pack"
@@ -199,9 +214,9 @@ class JobRepository(BaseRepository):
             "cron_expression": cron_expression or "",
             "cron_timezone": cron_timezone or "UTC",
             "serverless": serverless,
-            "cluster_config": json.dumps(_normalize_json_data(cluster_config or {})) if cluster_config else None,
-            "tags": json.dumps(_normalize_json_data(tags or {})),
-            "notification_list": json.dumps(_normalize_json_data(_notif_default)),
+            "cluster_config": _normalize_json_data(cluster_config) if cluster_config else None,
+            "tags": _normalize_json_data(tags or {}),
+            "notification_list": _normalize_json_data(_notif_default),
             "initial_run_status": initial_run_status,
             "initial_run_at": initial_run_at,
             "initial_run_error": initial_run_error,
@@ -376,6 +391,8 @@ class JobRepository(BaseRepository):
                 WHERE j.share_id IN (
                     SELECT DISTINCT share_id FROM deltashare.shares
                     WHERE share_name = $1
+                      AND is_current = true
+                      AND is_deleted = false
                 )
                 AND j.is_current = true {deleted_filter}
                 ORDER BY j.job_name
