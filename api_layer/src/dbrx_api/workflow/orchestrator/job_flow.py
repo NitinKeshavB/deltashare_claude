@@ -524,8 +524,8 @@ async def _poll_single_run(workspace_url: str, run_id: int, max_wait: int = 3600
                         "error": error_msg or f"Run ended with state: {result_state}",
                         "run_id": str(run_id),
                     }
-            await asyncio.sleep(120)
-            elapsed += 120
+            await asyncio.sleep(60)
+            elapsed += 60
 
         return {"status": "FAILED", "error": f"Timed out after {max_wait}s", "run_id": str(run_id)}
 
@@ -690,6 +690,14 @@ async def ensure_jobs(
             if _raw_sid is not None:
                 _share_scope_id = _raw_sid if isinstance(_raw_sid, UUID) else UUID(str(_raw_sid))
 
+        # Collect pipeline source_assets for this share so schema jobs
+        # can auto-skip objects already covered by a pipeline.
+        _pipeline_sources_lower: Set[str] = set()
+        for _pc in share_cfg.get("pipelines") or []:
+            _psa = (_pc.get("source_asset") or "").strip().lower()
+            if _psa:
+                _pipeline_sources_lower.add(_psa)
+
         for job_config in jobs:
             if not isinstance(job_config, dict):
                 continue
@@ -703,6 +711,7 @@ async def ensure_jobs(
                 prefix_assetname=prefix_assetname,
                 job_repo=job_repo,
                 share_id=_share_scope_id,
+                pipeline_source_assets=_pipeline_sources_lower,
             )
             warnings.extend(spec_warnings)
             errors.extend(spec_errors)
@@ -1748,6 +1757,7 @@ async def _prepare_job_specs(
     prefix_assetname: str,
     job_repo,
     share_id: Optional[UUID] = None,
+    pipeline_source_assets: Optional[Set[str]] = None,
 ) -> Tuple[List[Dict[str, Any]], List[str], List[str]]:
     """
     Prepare job specs from a single job_config entry.
@@ -1827,6 +1837,27 @@ async def _prepare_job_specs(
         if not discovered:
             errors.append(f"Job '{job_prefix}': Schema '{source_asset}' is empty")
             return specs, warnings, errors
+
+        # Auto-skip objects already covered by a pipeline in this share
+        if pipeline_source_assets:
+            _before_count = len(discovered)
+            _skipped_names = [o["full_name"] for o in discovered if o["full_name"].lower() in pipeline_source_assets]
+            if _skipped_names:
+                discovered = [o for o in discovered if o["full_name"].lower() not in pipeline_source_assets]
+                logger.info(
+                    f"Job '{job_prefix}': auto-skipped {len(_skipped_names)} object(s) "
+                    f"in schema '{source_asset}' already covered by pipeline: {_skipped_names}"
+                )
+                warnings.append(
+                    f"Job '{job_prefix}': auto-skipped {len(_skipped_names)} pipeline-covered "
+                    f"object(s): {_skipped_names}"
+                )
+            if not discovered:
+                errors.append(
+                    f"Job '{job_prefix}': all {_before_count} object(s) in schema "
+                    f"'{source_asset}' are already covered by pipelines — no objects left"
+                )
+                return specs, warnings, errors
 
         override_map = {}
         for ov in object_overrides:

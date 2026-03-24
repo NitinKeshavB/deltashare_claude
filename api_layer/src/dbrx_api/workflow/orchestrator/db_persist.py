@@ -19,6 +19,20 @@ from uuid import UUID
 from loguru import logger
 
 
+def _format_token_expiry_for_email(expiry_dt: Optional[datetime]) -> str:
+    """Format token_expiry_in_databricks for email display.
+
+    Databricks uses 9999-12-31 as a sentinel for tokens that never expire.
+    Returns a human-readable string like "April 15, 2026 at 14:00 UTC" or
+    "Never expires" for None / far-future sentinel values.
+    """
+    if expiry_dt is None:
+        return "Never expires"
+    if expiry_dt.year >= 9999:
+        return "Never expires"
+    return expiry_dt.strftime("%B %d, %Y at %H:%M UTC")
+
+
 async def persist_recipients_to_db(
     db_entries: List[Dict[str, Any]],
     share_pack_id: UUID,
@@ -219,6 +233,7 @@ async def persist_activation_tokens_to_db(
         created_by: Who triggered the operation (requestor email for share packs, 'api' for API)
     """
     persisted_ids: List[UUID] = []
+    _emailed_recipients: set = set()  # Track recipients already emailed (one email per recipient)
     # Build name -> recipient_id mapping from recipient_db_entries
     name_to_recipient_id: Dict[str, UUID] = {}
     for entry in recipient_db_entries:
@@ -333,44 +348,70 @@ async def persist_activation_tokens_to_db(
                 persisted_ids.append(activation_token_id)
             logger.info(f"Persisted activation token for '{recipient_name}' ({change_reason})")
 
-            # Send D2O activation URL email if token has an activation_url
-            _act_url = token_entry.get("activation_url")
-            _recipient_type = next(
-                (
-                    r.get("recipient_type", "")
-                    for r in recipient_db_entries
-                    if r.get("recipient_name") == recipient_name
-                ),
-                "",
-            )
-            if _act_url and _recipient_type == "D2O":
-                try:
-                    from dbrx_api.workflow.email.d2o_notifier import notify_d2o_activation
+            # Send D2O activation URL email — one email per recipient
+            if recipient_name not in _emailed_recipients:
+                _recipient_type = next(
+                    (
+                        r.get("recipient_type", "")
+                        for r in recipient_db_entries
+                        if r.get("recipient_name") == recipient_name
+                    ),
+                    "",
+                )
+                if str(_recipient_type).upper() == "D2O":
+                    # Read activation URL + token expiry from the DB record we just persisted
+                    # (not from token_entry which may lack activation_url for the second recipient)
+                    _act_url = None
+                    _db_token_expiry = None
+                    try:
+                        _persisted = await activation_token_repo.list_by_recipient_name(recipient_name)
+                        if _persisted:
+                            _act_url = _persisted[0].get("activation_url")
+                            _db_token_expiry = _persisted[0].get("token_expiry_in_databricks")
+                    except Exception:
+                        pass
 
-                    _event = "ROTATED" if change_reason and "rotat" in change_reason.lower() else "NEW"
-                    if change_reason and "extend" in change_reason.lower():
-                        _event = "EXTENDED"
+                    if not _act_url:
+                        logger.warning(f"D2O email skipped for '{recipient_name}': no activation_url in DB record")
+                    else:
+                        try:
+                            from dbrx_api.workflow.email.d2o_notifier import notify_d2o_activation
 
-                    # Resolve configurator emails from recipient_db_entries metadata
-                    _config_emails: list = []
-                    for _re in recipient_db_entries:
-                        if _re.get("configurator_emails"):
-                            _config_emails = _re["configurator_emails"]
-                            break
+                            _event = "ROTATED" if change_reason and "rotat" in change_reason.lower() else "NEW"
+                            if change_reason and "extend" in change_reason.lower():
+                                _event = "EXTENDED"
 
-                    if _config_emails:
-                        await notify_d2o_activation(
-                            pool=activation_token_repo.pool,
-                            recipient_name=recipient_name,
-                            activation_url=_act_url,
-                            token_expiry=str(token_entry.get("token_expiry_in_databricks") or "Never expires"),
-                            event_type=_event,
-                            requestor=created_by,
-                            configurator_emails=_config_emails,
-                            activation_token_id=activation_token_id,
-                        )
-                except Exception as email_err:
-                    logger.debug(f"D2O email skipped for '{recipient_name}': {email_err}")
+                            # Resolve configurator emails for THIS recipient
+                            _config_emails: list = []
+                            for _re in recipient_db_entries:
+                                if _re.get("recipient_name") == recipient_name and _re.get("configurator_emails"):
+                                    _config_emails = _re["configurator_emails"]
+                                    break
+                            # Fallback: use any recipient's configurator emails
+                            if not _config_emails:
+                                for _re in recipient_db_entries:
+                                    if _re.get("configurator_emails"):
+                                        _config_emails = _re["configurator_emails"]
+                                        break
+
+                            if not _config_emails:
+                                logger.warning(
+                                    f"D2O email skipped for '{recipient_name}': no configurator_emails available"
+                                )
+                            else:
+                                await notify_d2o_activation(
+                                    pool=activation_token_repo.pool,
+                                    recipient_name=recipient_name,
+                                    activation_url=_act_url,
+                                    token_expiry=_format_token_expiry_for_email(_db_token_expiry),
+                                    event_type=_event,
+                                    requestor=created_by,
+                                    configurator_emails=_config_emails,
+                                    activation_token_id=activation_token_id,
+                                )
+                                _emailed_recipients.add(recipient_name)
+                        except Exception as email_err:
+                            logger.warning(f"D2O email failed for '{recipient_name}': {email_err}")
 
         except Exception as db_err:
             logger.opt(exception=True).warning(f"Failed to persist activation token for '{recipient_name}': {db_err}")

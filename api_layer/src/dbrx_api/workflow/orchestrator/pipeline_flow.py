@@ -1210,7 +1210,7 @@ async def _update_pipeline_and_schedule(
             "target_table": f"{ext_catalog}.{ext_schema}.{target_asset}",
             "scd_type": pipeline_config.get("scd_type", "2"),
             "key_columns": pipeline_config.get("key_columns", ""),
-            "schedule_type": "NONE",
+            "schedule_type": "PAUSED",
             "cron_expression": "",
             "timezone": "UTC",
             "serverless": pipeline_config.get("serverless", True),
@@ -2037,36 +2037,48 @@ async def _delete_single_pipeline(
             When provided, the target is revoked from the Databricks share.
     """
 
-    # ── Pre-compute cross-share target protection ──────────────────────────
-    # If another pipeline DB record (different pipeline_id) also references
-    # this same target_table, we must NOT revoke it from Databricks — the
-    # target still belongs to another share's pipeline.
+    # ── Pre-compute same-share target protection ────────────────────────────
+    # Only skip revocation if another pipeline WITHIN THE SAME SHARE also
+    # references this target_table.  Cross-share records are irrelevant
+    # because revoke_data_object_from_share is share-scoped — revoking from
+    # share A does not affect share B.
     _skip_revoke_target = False
-    if target_table and pipeline_repo is not None:
+    if target_table and pipeline_repo is not None and current_share_name:
         try:
             _tgt_records = await pipeline_repo.list_by_target_table(target_table, include_deleted=False)
-            _other_share_tgt = [r for r in _tgt_records if r.get("pipeline_id") != current_pipeline_db_id]
-            if _other_share_tgt:
+            _same_share_other_tgt = [
+                r
+                for r in _tgt_records
+                if r.get("pipeline_id") != current_pipeline_db_id and (r.get("share_name") or "") == current_share_name
+            ]
+            if _same_share_other_tgt:
                 logger.info(
-                    f"Target '{target_table}': {len(_other_share_tgt)} other active DB "
-                    f"record(s) reference this target. Skipping Databricks share "
-                    f"revocation for '{current_share_name}' (cross-share target protection)."
+                    f"Target '{target_table}': {len(_same_share_other_tgt)} other pipeline(s) "
+                    f"in SAME share '{current_share_name}' reference this target. "
+                    f"Skipping Databricks share revocation."
                 )
                 _skip_revoke_target = True
         except Exception as _tgt_err:
             logger.debug(f"Cross-share target check failed: {_tgt_err}")
 
     def _revoke_target() -> None:
-        """Revoke target_table from the Databricks share (best-effort)."""
+        """Revoke target_table from the Databricks share (best-effort).
+
+        Uses the actual object type (TABLE vs VIEW) from the share to build the
+        correct revoke payload.  A TABLE-typed REMOVE silently skips VIEWs.
+        """
         if not target_table or not current_share_name:
             return
         if _skip_revoke_target:
             return
         try:
+            from dbrx_api.workflow.orchestrator.share_flow import _classify_assets_for_revoke
+
+            _revoke_objs = _classify_assets_for_revoke([target_table], current_share_name, workspace_url)
             revoke_data_object_from_share(
                 dltshr_workspace_url=workspace_url,
                 share_name=current_share_name,
-                objects_to_revoke={"tables": [target_table], "views": [], "schemas": []},
+                objects_to_revoke=_revoke_objs,
             )
             logger.info(f"Revoked target '{target_table}' from share '{current_share_name}'")
         except Exception as rev_err:
@@ -2373,8 +2385,8 @@ async def refresh_and_attach_pipeline_targets(
     shares_config: List[Dict[str, Any]],
     share_db_entries: List[Dict[str, Any]],
     share_rollback_list: List[Tuple[str, ...]],
-    pipeline_refresh_timeout: int = 1800,
-    pipeline_poll_interval: int = 30,
+    pipeline_refresh_timeout: int = 3600,
+    pipeline_poll_interval: int = 60,
 ) -> List[Dict[str, Any]]:
     """Refresh newly created pipelines, then attach their TARGET assets to shares.
 

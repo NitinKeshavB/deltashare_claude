@@ -759,33 +759,23 @@ class ShareConfig(BaseModel):
     def validate_no_overlapping_sync_sources(self):
         """Ensure no source_asset is covered by BOTH a pipeline and a job.
 
-        Handles 2-tier vs 3-tier normalization:
-        - 2-tier schema jobs expand to all 3-tier objects in that schema
-        - A pipeline targeting catalog.schema.table overlaps with a job
-          targeting catalog.schema (2-tier) if that table is in the schema
-        - Full expansion happens at upload validation; here we check static overlaps.
+        Only checks direct 3-tier FQN overlaps (same exact name used as both
+        pipeline and job source). 2-tier schema jobs that *contain* a 3-tier
+        pipeline source are allowed — the individual object is auto-skipped
+        during schema expansion (parser_factory + job_flow).
         """
         if not self.pipelines or not self.jobs:
             return self
 
         pipeline_assets = {p.source_asset.lower() for p in self.pipelines if p.source_asset}
         job_assets = set()
-        job_schemas = set()
         for j in self.jobs:
             if j.source_asset:
                 sa = j.source_asset.lower()
                 job_assets.add(sa)
-                if len(sa.split(".")) == 2:
-                    job_schemas.add(sa)
 
-        # Check direct 3-tier overlaps
+        # Check direct 3-tier overlaps only (same FQN as both pipeline and job source)
         overlap = pipeline_assets & job_assets
-
-        # Check 2-tier job schema covering a 3-tier pipeline asset
-        for pa in pipeline_assets:
-            for js in job_schemas:
-                if pa.startswith(js + "."):
-                    overlap.add(pa)
 
         # Check 2-tier pipeline covering a 3-tier job asset (unlikely but defensive)
         pipeline_schemas = set()

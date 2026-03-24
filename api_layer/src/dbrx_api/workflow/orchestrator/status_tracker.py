@@ -28,8 +28,12 @@ class StatusTracker:
         self.share_pack_id = share_pack_id
 
     async def update(self, message: str):
-        """
-        Update provisioning status (IN_PROGRESS).
+        """Update provisioning status in-place (no SCD2 version).
+
+        Intermediate step progress is written in-place on the current row.
+        Step-level history is retained in application logs only.
+        Terminal states (complete/fail) still create SCD2 versions via their
+        own methods.
 
         Args:
             message: Status message
@@ -37,9 +41,7 @@ class StatusTracker:
         from dbrx_api.workflow.db.repository_share_pack import SharePackRepository
 
         repo = SharePackRepository(self.pool)
-        await repo.update_status(
-            self.share_pack_id, "IN_PROGRESS", provisioning_status=message, updated_by="orchestrator"
-        )
+        await repo.update_status_in_place(self.share_pack_id, message)
         logger.info(f"[{self.share_pack_id}] {message}")
 
     async def complete(self, message: str = "All steps completed successfully"):

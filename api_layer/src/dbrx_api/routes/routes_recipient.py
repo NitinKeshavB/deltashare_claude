@@ -223,21 +223,32 @@ async def _send_d2o_activation_email(
 
         # Extract activation URL from recipient info
         activation_url = None
-        token_expiry = None
         tokens = getattr(recipient_info, "tokens", None)
         if tokens:
             token = tokens[-1]
             activation_url = getattr(token, "activation_url", None)
-            expiry_ms = getattr(token, "expiration_time", None)
-            if expiry_ms:
-                token_expiry = datetime.fromtimestamp(expiry_ms / 1000, tz=timezone.utc).strftime(
-                    "%B %d, %Y at %H:%M UTC"
-                )
-            else:
-                token_expiry = "Never expires"
 
         if not activation_url:
             return
+
+        # Read actual token expiry from the DB (persisted just before this call)
+        token_expiry = "Never expires"
+        try:
+            from dbrx_api.workflow.db.repository_activation_token import ActivationTokenRepository
+
+            pool = request.app.state.domain_db_pool.pool
+            token_repo = ActivationTokenRepository(pool)
+            db_tokens = await token_repo.list_by_recipient_name(recipient_name)
+            if db_tokens:
+                _db_expiry = db_tokens[0].get("token_expiry_in_databricks")
+                if _db_expiry and (not isinstance(_db_expiry, datetime) or _db_expiry.year < 9999):
+                    token_expiry = (
+                        _db_expiry.strftime("%B %d, %Y at %H:%M UTC")
+                        if isinstance(_db_expiry, datetime)
+                        else str(_db_expiry)
+                    )
+        except Exception:
+            pass
 
         # Resolve configurator emails from tenant/project
         from dbrx_api.workflow.email.d2o_notifier import notify_d2o_activation

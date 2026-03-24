@@ -316,14 +316,23 @@ async def expand_schema_jobs_at_upload(
                 f"{len(expanded_names)} object(s) at upload validation"
             )
 
-            # Check for overlaps with pipeline source_assets
-            for obj_name in expanded_names:
-                if obj_name.lower() in pipeline_assets:
-                    raise ValueError(
-                        f"Job '{job.job_name_prefix}': Schema expansion of '{job.source_asset}' "
-                        f"discovered '{obj_name}' which is already covered by a pipeline in "
-                        f"share '{share.name}'. Each asset must use exactly one sync mechanism."
-                    )
+            # Auto-skip objects already covered by a pipeline in this share
+            _skipped_pipeline = [n for n in expanded_names if n.lower() in pipeline_assets]
+            if _skipped_pipeline:
+                expanded_names = [n for n in expanded_names if n.lower() not in pipeline_assets]
+                _msg = (
+                    f"Job '{job.job_name_prefix}': auto-skipped {len(_skipped_pipeline)} object(s) "
+                    f"in schema '{job.source_asset}' already covered by pipeline: {_skipped_pipeline}"
+                )
+                logger.info(_msg)
+                warnings.append(_msg)
+
+            if not expanded_names:
+                raise ValueError(
+                    f"Job '{job.job_name_prefix}': all objects in schema '{job.source_asset}' "
+                    f"are already covered by pipelines in share '{share.name}'. "
+                    f"No objects left to create jobs for."
+                )
 
             # Store expanded objects on the job config for downstream collision detection
             # This is a transient attribute, not persisted

@@ -133,7 +133,7 @@ def _scrub_removed_targets(
             continue
         _bad = removed_targets_by_share[sname]
         _before = sde.get("share_assets") or []
-        _after = [a for a in _before if a not in _bad]
+        _after = [a for a in _before if a.strip().lower() not in _bad]
         if len(_after) != len(_before):
             logger.info(
                 f"Share '{sname}': scrubbed {len(_before) - len(_after)} "
@@ -231,7 +231,7 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
         await auto_resolve_pipelines_for_assets(config, pipeline_repo)
         validate_sharepack_config(config)
         validate_field_values(config)
-        await validate_pipeline_source_uniqueness(config, pipeline_repo)
+        await validate_pipeline_source_uniqueness(config, pipeline_repo, job_repo=job_repo_preflight)
         validate_source_asset_access(config, workspace_url)
         await validate_job_target_collisions(
             config, workspace_url, job_repo=job_repo_preflight, pipeline_repo=pipeline_repo
@@ -494,8 +494,8 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
             _removed_targets_by_share: dict[str, set[str]] = {}
             for _ritem in removed_assets_per_share:
                 _rshare = _ritem["share_name"]
-                _rtgts = set(_ritem.get("removed_target_assets", []))
-                _rtgts |= set(_ritem.get("target_assets", []))
+                _rtgts = {t.strip().lower() for t in _ritem.get("removed_target_assets", []) if t}
+                _rtgts |= {t.strip().lower() for t in _ritem.get("target_assets", []) if t}
                 if _rtgts:
                     _removed_targets_by_share.setdefault(_rshare, set()).update(_rtgts)
 
@@ -541,13 +541,48 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
             logger.info("No shares section - skipping share updates")
             await tracker.update("Step 5/11: Skipping shares (not in config)")
 
+        # Build per-share set of removed source assets so Step 6 and Step 7
+        # skip pipelines whose source was in share_assets_to_remove.
+        _removed_sources_by_share: dict[str, set[str]] = {}
+        for _ritem in removed_assets_per_share:
+            _rshare = _ritem["share_name"]
+            for _rsrc in _ritem.get("removed_assets", []):
+                _stripped = _rsrc.strip().lower()
+                if _stripped:
+                    _removed_sources_by_share.setdefault(_rshare, set()).add(_stripped)
+
         # Step 6: Ensure pipelines in Databricks, then persist to DB
         if has_shares:
             current_step = "Step 6/11: Updating pipelines"
             await tracker.update(current_step)
+
+            # Filter out pipelines whose source was removed at Step 5.5 so
+            # ensure_pipelines does not re-create/update them.
+            _shares_config_for_pipelines = config["share"]
+            if _removed_sources_by_share:
+                import copy
+
+                _shares_config_for_pipelines = copy.deepcopy(config["share"])
+                for _sc in _shares_config_for_pipelines:
+                    _sname = (_sc.get("name") or "").strip()
+                    _removed_srcs = _removed_sources_by_share.get(_sname)
+                    if _removed_srcs and _sc.get("pipelines"):
+                        _before = len(_sc["pipelines"])
+                        _sc["pipelines"] = [
+                            p
+                            for p in _sc["pipelines"]
+                            if (p.get("source_asset") or "").strip().lower() not in _removed_srcs
+                        ]
+                        _after = len(_sc["pipelines"])
+                        if _before != _after:
+                            logger.info(
+                                f"Share '{_sname}': filtered {_before - _after} pipeline(s) "
+                                "whose source is in share_assets_to_remove"
+                            )
+
             await ensure_pipelines(
                 workspace_url=workspace_url,
-                shares_config=config["share"],
+                shares_config=_shares_config_for_pipelines,
                 rollback_list=pipeline_rollback_list,
                 db_entries=pipeline_db_entries,
                 created_resources=updated_resources,
@@ -583,12 +618,29 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
             # Step 7: Refresh newly created pipelines and attach TARGET assets to shares.
             # NOTE: From this point onward, failures must NOT trigger rollback.
             past_refresh_point = True
-            if pipeline_db_entries:
+
+            # Filter out pipeline entries whose target was removed at Step 5/5.5
+            # so refresh_and_attach does not re-attach them to the share.
+            _pipeline_entries_for_refresh = pipeline_db_entries
+            if _removed_targets_by_share:
+                _pipeline_entries_for_refresh = [
+                    e
+                    for e in pipeline_db_entries
+                    if e.get("target_table", "").strip().lower()
+                    not in _removed_targets_by_share.get(e.get("share_name", ""), set())
+                ]
+                _skipped = len(pipeline_db_entries) - len(_pipeline_entries_for_refresh)
+                if _skipped:
+                    logger.info(
+                        f"Step 7: filtered {_skipped} pipeline entry(ies) whose " "target was removed at Step 5.5"
+                    )
+
+            if _pipeline_entries_for_refresh:
                 current_step = "Step 7/11: Refreshing pipelines and attaching target assets to shares"
                 await tracker.update(current_step)
                 failed_refreshes = await refresh_and_attach_pipeline_targets(
                     workspace_url=workspace_url,
-                    pipeline_db_entries=pipeline_db_entries,
+                    pipeline_db_entries=_pipeline_entries_for_refresh,
                     shares_config=config["share"],
                     share_db_entries=share_db_entries,
                     share_rollback_list=share_rollback_list,

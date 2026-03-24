@@ -40,6 +40,38 @@ def _assets_to_objects_dict(share_assets: List[str]) -> Dict[str, List[str]]:
     return {"tables": tables, "views": [], "schemas": schemas}
 
 
+def _classify_assets_for_revoke(
+    assets_to_revoke: List[str],
+    share_name: str,
+    workspace_url: str,
+) -> Dict[str, List[str]]:
+    """Build revoke payload using actual object types from the Databricks share.
+
+    Reads the share to determine whether each asset is TABLE, VIEW, or SCHEMA,
+    then places it in the correct bucket.  Falls back to _assets_to_objects_dict
+    (assumes TABLE) if the share read fails.
+    """
+    try:
+        current_objects = get_share_objects(share_name=share_name, dltshr_workspace_url=workspace_url)
+    except Exception:
+        return _assets_to_objects_dict(assets_to_revoke)
+
+    # Build a lowercase lookup: name -> type bucket
+    _type_map: Dict[str, str] = {}
+    for t in current_objects.get("tables", []):
+        _type_map[t.lower()] = "tables"
+    for v in current_objects.get("views", []):
+        _type_map[v.lower()] = "views"
+    for s in current_objects.get("schemas", []):
+        _type_map[s.lower()] = "schemas"
+
+    result: Dict[str, List[str]] = {"tables": [], "views": [], "schemas": []}
+    for asset in assets_to_revoke:
+        bucket = _type_map.get(asset.lower(), "tables")  # default TABLE if not found
+        result[bucket].append(asset)
+    return result
+
+
 _VIEW_TABLE_TYPES = frozenset({"VIEW", "MATERIALIZED_VIEW"})
 
 
@@ -898,15 +930,28 @@ async def ensure_shares(
                             raise RuntimeError(f"Failed to add data objects to share {share_name}: {add_result}")
                     direct_assets = list(desired_share_assets)
                     deferred_assets: list[str] = []
-                elif share_has_pipelines:
-                    _pipeline_sources_new: set[str] = set()
+                elif share_has_pipelines or share_has_jobs:
+                    _all_sources_new: set[str] = set()
+                    _schema_prefixes_new: set[str] = set()  # 2-tier job schemas
                     for _pc in share_config.get("pipelines") or []:
-                        _ps = str(_pc.get("source_asset") or "").strip() if isinstance(_pc, dict) else ""
+                        _ps = str(_pc.get("source_asset") or "").strip().lower() if isinstance(_pc, dict) else ""
                         if _ps:
-                            _pipeline_sources_new.add(_ps)
+                            _all_sources_new.add(_ps)
+                    for _jc in share_config.get("jobs") or []:
+                        _js = str(_jc.get("source_asset") or "").strip().lower() if isinstance(_jc, dict) else ""
+                        if _js:
+                            _all_sources_new.add(_js)
+                            if len(_js.split(".")) == 2:
+                                _schema_prefixes_new.add(_js + ".")
 
-                    direct_assets = [a for a in desired_share_assets if a not in _pipeline_sources_new]
-                    deferred_assets = [a for a in desired_share_assets if a in _pipeline_sources_new]
+                    def _is_source_or_covered(asset: str) -> bool:
+                        al = asset.strip().lower()
+                        if al in _all_sources_new:
+                            return True
+                        return any(al.startswith(sp) for sp in _schema_prefixes_new)
+
+                    direct_assets = [a for a in desired_share_assets if not _is_source_or_covered(a)]
+                    deferred_assets = [a for a in desired_share_assets if _is_source_or_covered(a)]
 
                     if direct_assets:
                         objects_dict = resolve_share_asset_types(direct_assets, workspace_url)
@@ -1124,8 +1169,11 @@ async def ensure_shares(
                 # Revoke the fully-resolved target names from the Databricks
                 # share.  assets_to_remove_expanded contains ONLY confirmed
                 # target names after the tiered resolution above.
+                # Use _classify_assets_for_revoke to send the correct object
+                # type (TABLE vs VIEW) — a TABLE-typed REMOVE will silently
+                # skip assets registered as VIEWs in the share.
                 _direct_revoke_targets: List[str] = sorted(assets_to_remove_expanded)
-                _direct_objs = _assets_to_objects_dict(_direct_revoke_targets)
+                _direct_objs = _classify_assets_for_revoke(_direct_revoke_targets, share_name, workspace_url)
                 if _has_objects(_direct_objs):
                     try:
                         revoke_data_object_from_share(
@@ -1137,16 +1185,30 @@ async def ensure_shares(
                             f"Share '{share_name}' (matching path): directly revoked "
                             f"{len(_direct_revoke_targets)} asset(s) from Databricks share"
                         )
+                    except Exception as _rev_err:
+                        _msg = str(_rev_err)
+                        if "does not exist" in _msg.lower():
+                            logger.debug(
+                                f"Share '{share_name}' (matching path): asset(s) already "
+                                f"absent from share — treating as success"
+                            )
+                        else:
+                            logger.error(
+                                f"Share '{share_name}' (matching path): revoke FAILED — "
+                                f"asset(s) may still be attached to Databricks share: {_rev_err}"
+                            )
+
+                    # Re-read share state after revoke (whether it succeeded or not)
+                    # so db_entries reflects the actual Databricks state.
+                    try:
                         _post_revoke = get_share_objects(share_name=share_name, dltshr_workspace_url=workspace_url)
                         db_entries[-1]["share_assets"] = (
                             _post_revoke.get("tables", [])
                             + _post_revoke.get("views", [])
                             + _post_revoke.get("schemas", [])
                         )
-                    except Exception as _rev_err:
-                        _msg = str(_rev_err)
-                        if "does not exist" not in _msg.lower():
-                            logger.warning(f"Share '{share_name}' (matching path): revoke failed: {_rev_err}")
+                    except Exception:
+                        pass
 
                 if removed_assets_per_share is not None:
                     removed_assets_per_share.append(
@@ -1203,25 +1265,39 @@ async def ensure_shares(
                 )
                 if isinstance(add_result, str) and "already" not in add_result.lower():
                     raise RuntimeError(f"Failed to add data objects to share {share_name}: {add_result}")
-        elif share_has_pipelines:
-            # Deferral is due to pipelines — split source vs non-source assets.
+        elif share_has_pipelines or share_has_jobs:
+            # Deferral is due to pipelines/jobs — split source vs non-source assets.
             # Source assets are deferred; non-source assets are added immediately.
-            _pipeline_sources: set[str] = set()
+            # Also defer 3-tier assets that fall under a 2-tier job schema source.
+            _all_sources: set[str] = set()
+            _schema_prefixes: set[str] = set()  # 2-tier job schemas
             for _pc in share_config.get("pipelines") or []:
-                _ps = str(_pc.get("source_asset") or "").strip() if isinstance(_pc, dict) else ""
+                _ps = str(_pc.get("source_asset") or "").strip().lower() if isinstance(_pc, dict) else ""
                 if _ps:
-                    _pipeline_sources.add(_ps)
+                    _all_sources.add(_ps)
+            for _jc in share_config.get("jobs") or []:
+                _js = str(_jc.get("source_asset") or "").strip().lower() if isinstance(_jc, dict) else ""
+                if _js:
+                    _all_sources.add(_js)
+                    if len(_js.split(".")) == 2:
+                        _schema_prefixes.add(_js + ".")
+
+            def _is_source_or_covered_upd(asset: str) -> bool:
+                al = asset.strip().lower()
+                if al in _all_sources:
+                    return True
+                return any(al.startswith(sp) for sp in _schema_prefixes)
 
             all_pending_tables = objects_added.get("tables", [])
             all_pending_views = objects_added.get("views", [])
             all_pending_schemas = objects_added.get("schemas", [])
 
-            direct_add_tables = [t for t in all_pending_tables if t not in _pipeline_sources]
-            direct_add_views = [v for v in all_pending_views if v not in _pipeline_sources]
-            direct_add_schemas = [s for s in all_pending_schemas if s not in _pipeline_sources]
-            deferred_tables = [t for t in all_pending_tables if t in _pipeline_sources]
-            deferred_views = [v for v in all_pending_views if v in _pipeline_sources]
-            deferred_schemas = [s for s in all_pending_schemas if s in _pipeline_sources]
+            direct_add_tables = [t for t in all_pending_tables if not _is_source_or_covered_upd(t)]
+            direct_add_views = [v for v in all_pending_views if not _is_source_or_covered_upd(v)]
+            direct_add_schemas = [s for s in all_pending_schemas if not _is_source_or_covered_upd(s)]
+            deferred_tables = [t for t in all_pending_tables if _is_source_or_covered_upd(t)]
+            deferred_views = [v for v in all_pending_views if _is_source_or_covered_upd(v)]
+            deferred_schemas = [s for s in all_pending_schemas if _is_source_or_covered_upd(s)]
 
             direct_add_objects = {
                 "tables": direct_add_tables,

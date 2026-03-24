@@ -1774,8 +1774,8 @@ def trigger_and_wait_pipeline_refresh(
     dltshr_workspace_url: str,
     pipeline_id: str,
     pipeline_name: str,
-    poll_interval_seconds: int = 30,
-    timeout_seconds: int = 1800,
+    poll_interval_seconds: int = 60,
+    timeout_seconds: int = 3600,
 ) -> Dict[str, Any]:
     """
     Trigger a full refresh of a DLT pipeline and poll until completion.

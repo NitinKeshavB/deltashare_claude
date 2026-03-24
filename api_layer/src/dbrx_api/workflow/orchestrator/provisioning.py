@@ -1099,6 +1099,7 @@ def validate_field_values(config: Dict[str, Any]) -> None:
 async def validate_pipeline_source_uniqueness(
     config: Dict[str, Any],
     pipeline_repo: PipelineRepository,
+    job_repo=None,
 ) -> None:
     """Pre-flight check: reject pipelines with duplicate names or conflicting target assets.
 
@@ -1204,6 +1205,23 @@ async def validate_pipeline_source_uniqueness(
                         f"target_asset name."
                     )
                     break  # one conflict per pipeline is enough
+
+            # ── Check 3b: cross-type — pipeline target must not match active job target (full FQN) ──
+            if job_repo and target_table:
+                try:
+                    _job_rows = await job_repo.list_by_target_asset(target_table, include_deleted=False)
+                    for _jr in _job_rows:
+                        _job_name = _jr.get("job_name", "?")
+                        violations.append(
+                            f"  - Share '{share_name}', pipeline '{pipeline_name}': "
+                            f"target_asset '{target_table}' is actively managed by job "
+                            f"'{_job_name}'. A pipeline and job cannot write to the same "
+                            f"target. Use a different 'target_asset' on the pipeline, "
+                            f"or reuse the existing job in the 'jobs' section."
+                        )
+                        break
+                except Exception as _jdb_err:
+                    logger.debug(f"Cross-type job check for pipeline '{pipeline_name}' failed: {_jdb_err}")
 
     # ── Check 4: every share_asset must have a corresponding pipeline or job ─
     # Also handles the case where the user supplied a TARGET asset name
@@ -1650,6 +1668,16 @@ def validate_source_asset_access(
     logger.info(f"All {len(source_assets)} source asset(s) are accessible")
 
 
+def _uc_table_short_name(three_tier_fqn: str) -> str:
+    """Return the last segment of a catalog.schema.table FQN, lowercased.
+
+    Used to detect collisions when full FQNs differ (e.g. different catalog/schema)
+    but the Unity Catalog table name is the same for the same source.
+    """
+    parts = (three_tier_fqn or "").strip().split(".")
+    return parts[-1].lower() if parts else ""
+
+
 async def validate_job_target_collisions(
     config: Dict[str, Any],
     workspace_url: str,
@@ -1661,6 +1689,9 @@ async def validate_job_target_collisions(
     Step A: YAML-level — no two jobs in the same pack should resolve to the same target.
     Step B: Databricks API — target table must not already exist as an unmanaged table.
     Tracked targets (in our DB via job_repo or pipeline_repo) are OK (cross-share reuse).
+    Step C: Same source must not sync to the same logical target via both a job and a pipeline
+    (full FQN match or same final table name). New jobs must not duplicate another job's
+    source + logical target unless the full target FQN matches (in-place update).
     """
     from dbrx_api.workflow.orchestrator.job_flow import _derive_target_asset
 
@@ -1761,6 +1792,35 @@ async def validate_job_target_collisions(
                 targets_by_lower[target_lower] = job_label
                 targets_canonical[target_lower] = target  # keep original casing for API
 
+    # Step A2: YAML cross-type check — job target must not match any pipeline target (full FQN only)
+    _pipeline_targets_lower: Dict[str, str] = {}  # full FQN lower -> pipeline label
+    for share_config in shares:
+        _sn = (share_config.get("name") or "").strip()
+        _ds = share_config.get("delta_share") or {}
+        _p_cat = (_ds.get("ext_catalog_name") or "").strip()
+        _p_sch = (_ds.get("ext_schema_name") or "").strip()
+        for pipe in share_config.get("pipelines") or []:
+            if not isinstance(pipe, dict):
+                continue
+            _pname = (pipe.get("name_prefix") or pipe.get("name") or "").strip()
+            _ta = (pipe.get("target_asset") or "").strip()
+            _pc = (pipe.get("ext_catalog_name") or _p_cat).strip()
+            _ps = (pipe.get("ext_schema_name") or _p_sch).strip()
+            if _ta and _pc and _ps:
+                _pfqn_lower = f"{_pc}.{_ps}.{_ta}".lower()
+                _pipeline_targets_lower[_pfqn_lower] = f"{_sn}/{_pname}"
+
+    for target_lower, job_label in targets_by_lower.items():
+        if target_lower in _pipeline_targets_lower:
+            pipe_label = _pipeline_targets_lower[target_lower]
+            errors.append(
+                f"Target conflict: job '{job_label}' resolves to target "
+                f"'{targets_canonical.get(target_lower, target_lower)}' which is already "
+                f"written by pipeline '{pipe_label}'. A job and pipeline cannot write to "
+                f"the same target. Use 'target_asset' on the job to specify a different name, "
+                f"or reuse the existing pipeline in the 'pipelines' section."
+            )
+
     # Step B: Databricks API collision check (use canonical FQN, not lowercased)
     if targets_canonical and workspace_url:
         from datetime import datetime
@@ -1778,18 +1838,22 @@ async def validate_job_target_collisions(
                 job_label = targets_by_lower[target_lower]
                 try:
                     w_client.tables.get(full_name=canonical_fqn)
-                    # Table exists — check if tracked by us
+                    # Table exists — check if tracked by us (include soft-deleted records
+                    # so previously-managed tables that linger after pipeline/job deletion
+                    # are recognized and reused instead of blocked)
                     is_tracked = False
                     if job_repo and not is_tracked:
                         try:
-                            tracked_jobs = await job_repo.list_by_target_asset(canonical_fqn)
+                            tracked_jobs = await job_repo.list_by_target_asset(canonical_fqn, include_deleted=True)
                             if tracked_jobs:
                                 is_tracked = True
                         except Exception:
                             pass
                     if pipeline_repo and not is_tracked:
                         try:
-                            tracked_pipes = await pipeline_repo.list_by_target_table(canonical_fqn)
+                            tracked_pipes = await pipeline_repo.list_by_target_table(
+                                canonical_fqn, include_deleted=True
+                            )
                             if tracked_pipes:
                                 is_tracked = True
                         except Exception:
@@ -1802,7 +1866,35 @@ async def validate_job_target_collisions(
                             f"a different target name, or use 'prefix_assetname' on the share."
                         )
                     else:
-                        logger.debug(f"Target '{canonical_fqn}' exists but is tracked by Delta Share (OK)")
+                        # Distinguish actively tracked vs previously managed (soft-deleted)
+                        _active_jobs = []
+                        _active_pipes = []
+                        try:
+                            if job_repo:
+                                _active_jobs = await job_repo.list_by_target_asset(canonical_fqn)
+                            if pipeline_repo:
+                                _active_pipes = await pipeline_repo.list_by_target_table(canonical_fqn)
+                        except Exception:
+                            pass
+                        if _active_pipes:
+                            # Cross-type conflict: an active pipeline writes to this target
+                            _pipe_name = _active_pipes[0].get("pipeline_name", "?")
+                            errors.append(
+                                f"Target '{canonical_fqn}' (for job '{job_label}') is actively managed "
+                                f"by pipeline '{_pipe_name}'. A job and pipeline cannot write to the "
+                                f"same target. Use 'target_asset' on the job to specify a different name, "
+                                f"or remove the pipeline first."
+                            )
+                        elif _active_jobs:
+                            logger.debug(
+                                f"Target '{canonical_fqn}' exists and is actively tracked "
+                                f"by a Delta Share job (OK — in-place update)"
+                            )
+                        else:
+                            logger.info(
+                                f"Target '{canonical_fqn}' exists in Databricks and was previously managed "
+                                f"by Delta Share (soft-deleted record found). Will be reused."
+                            )
                 except Exception:
                     # Table doesn't exist — good
                     pass
@@ -1824,7 +1916,7 @@ async def validate_job_target_collisions(
         _ext_sch = (delta_share.get("ext_schema_name") or "").strip()
         _prefix = (delta_share.get("prefix_assetname") or "").strip()
 
-        _new_jobs: List[Dict[str, str]] = []  # [{source, target, prefix}]
+        _new_jobs: List[Dict[str, str]] = []  # [{source, target, target_canonical, prefix}]
         for job in share_config.get("jobs") or []:
             if not isinstance(job, dict) or job.get("reuse", False):
                 continue
@@ -1836,18 +1928,31 @@ async def validate_job_target_collisions(
             _j_sch = (job.get("ext_schema_name") or _ext_sch).strip()
             if _j_cat and _j_sch:
                 _derived = _derive_target_asset(_src, _j_cat, _j_sch, _prefix, _tgt_override)
+                _derived_stripped = _derived.strip()
                 _new_jobs.append(
-                    {"source": _src, "target": _derived.strip().lower(), "prefix": job.get("job_name_prefix", "?")}
+                    {
+                        "source": _src,
+                        "target": _derived_stripped.lower(),
+                        "target_canonical": _derived_stripped,
+                        "prefix": job.get("job_name_prefix", "?"),
+                    }
                 )
 
-        _new_pipelines: List[Dict[str, str]] = []  # [{source, target, prefix}]
+        _new_pipelines: List[Dict[str, str]] = []  # [{source, target, target_canonical, prefix}]
         for pipe in share_config.get("pipelines") or []:
             if not isinstance(pipe, dict) or pipe.get("reuse", False):
                 continue
             _src = (pipe.get("source_table") or pipe.get("source_asset") or "").strip()
             _tgt = (pipe.get("target_table") or "").strip()
             if _src and _tgt:
-                _new_pipelines.append({"source": _src, "target": _tgt.lower(), "prefix": pipe.get("name_prefix", "?")})
+                _new_pipelines.append(
+                    {
+                        "source": _src,
+                        "target": _tgt.lower(),
+                        "target_canonical": _tgt,
+                        "prefix": pipe.get("name_prefix", "?"),
+                    }
+                )
 
         # ── Collect reuse entries to validate cross-type ──
         _reuse_jobs: List[Dict[str, str]] = []
@@ -1896,19 +2001,36 @@ async def validate_job_target_collisions(
                 except Exception:
                     pass
 
-        # ── Rule 2: Source+target combination already exists as other type ──
+        # ── Rule 2: Same source + same target (full FQN or logical table name) as other type ──
         if pipeline_repo:
             for _j in _new_jobs:
                 try:
                     _pipe_rows = await pipeline_repo.list_by_source_table(_j["source"])
+                    _job_tgt_raw = (_j.get("target_canonical") or _j["target"]).strip()
                     for _pr in _pipe_rows:
-                        _pt = (_pr.get("target_table") or "").strip().lower()
-                        if _pt and _pt == _j["target"]:
-                            errors.append(
-                                f"Share '{share_name}': source '{_j['source']}' → target '{_j['target']}' "
-                                f"already exists as pipeline '{_pr.get('pipeline_name', '?')}'. "
-                                f"Use 'reuse: true' in the pipelines section instead."
-                            )
+                        _pt_raw = (_pr.get("target_table") or "").strip()
+                        _pt = _pt_raw.lower()
+                        if not _pt:
+                            continue
+                        _full_match = _pt == _j["target"]
+                        _short_match = _uc_table_short_name(_pt_raw) == _uc_table_short_name(_job_tgt_raw)
+                        if _full_match or _short_match:
+                            if _full_match:
+                                errors.append(
+                                    f"Share '{share_name}': source '{_j['source']}' → target '{_job_tgt_raw}' "
+                                    f"already exists as pipeline '{_pr.get('pipeline_name', '?')}'. "
+                                    f"Remove the job or the pipeline, or set a different target_asset on the job."
+                                )
+                            else:
+                                errors.append(
+                                    f"Share '{share_name}': job '{_j['prefix']}' uses source '{_j['source']}' "
+                                    f"with target table name '{_uc_table_short_name(_job_tgt_raw)}' "
+                                    f"(full target '{_job_tgt_raw}') which collides with pipeline "
+                                    f"'{_pr.get('pipeline_name', '?')}' (full target '{_pt_raw}'). "
+                                    "A pipeline and a job cannot sync the same source into the same target "
+                                    "table name. "
+                                    "Remove one entry or choose a different target_asset."
+                                )
                             break
                 except Exception:
                     pass
@@ -1917,13 +2039,55 @@ async def validate_job_target_collisions(
             for _p in _new_pipelines:
                 try:
                     _job_rows = await job_repo.list_by_source_asset(_p["source"])
+                    _pipe_tgt_raw = (_p.get("target_canonical") or _p["target"]).strip()
                     for _jr in _job_rows:
-                        _jt = (_jr.get("target_asset") or "").strip().lower()
-                        if _jt and _jt == _p["target"]:
+                        _jt_raw = (_jr.get("target_asset") or "").strip()
+                        _jt = _jt_raw.lower()
+                        if not _jt:
+                            continue
+                        _full_match = _jt == _p["target"]
+                        _short_match = _uc_table_short_name(_jt_raw) == _uc_table_short_name(_pipe_tgt_raw)
+                        if _full_match or _short_match:
+                            if _full_match:
+                                errors.append(
+                                    f"Share '{share_name}': source '{_p['source']}' → target '{_pipe_tgt_raw}' "
+                                    f"already exists as job '{_jr.get('job_name', '?')}'. "
+                                    f"Remove the pipeline or the job, or set a different target_table on the pipeline."
+                                )
+                            else:
+                                errors.append(
+                                    f"Share '{share_name}': pipeline '{_p['prefix']}' uses source '{_p['source']}' "
+                                    f"with target table name '{_uc_table_short_name(_pipe_tgt_raw)}' "
+                                    f"(full target '{_pipe_tgt_raw}') which collides with job "
+                                    f"'{_jr.get('job_name', '?')}' (full target '{_jt_raw}'). "
+                                    "A pipeline and a job cannot sync the same source into the same target "
+                                    "table name. "
+                                    "Remove one entry or choose a different target_table."
+                                )
+                            break
+                except Exception:
+                    pass
+
+        # ── Rule 2b: New job vs existing job — same source + same logical target, different full FQN ──
+        if job_repo:
+            for _j in _new_jobs:
+                try:
+                    _job_rows = await job_repo.list_by_source_asset(_j["source"])
+                    _job_tgt_raw = (_j.get("target_canonical") or _j["target"]).strip()
+                    for _jr in _job_rows:
+                        _jt_raw = (_jr.get("target_asset") or "").strip()
+                        if not _jt_raw:
+                            continue
+                        _jt = _jt_raw.lower()
+                        if _jt == _j["target"]:
+                            continue
+                        if _uc_table_short_name(_jt_raw) == _uc_table_short_name(_job_tgt_raw):
                             errors.append(
-                                f"Share '{share_name}': source '{_p['source']}' → target '{_p['target']}' "
-                                f"already exists as job '{_jr.get('job_name', '?')}'. "
-                                f"Use 'reuse: true' in the jobs section instead."
+                                f"Share '{share_name}': job '{_j['prefix']}' uses source '{_j['source']}' "
+                                f"with target table name '{_uc_table_short_name(_job_tgt_raw)}' "
+                                f"(full target '{_job_tgt_raw}') which collides with existing job "
+                                f"'{_jr.get('job_name', '?')}' (full target '{_jt_raw}'). "
+                                f"Remove the duplicate job or use a different target_asset."
                             )
                             break
                 except Exception:
@@ -2479,7 +2643,7 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
         await auto_resolve_pipelines_for_assets(config, pipeline_repo)
         validate_sharepack_config(config)
         validate_field_values(config)
-        await validate_pipeline_source_uniqueness(config, pipeline_repo)
+        await validate_pipeline_source_uniqueness(config, pipeline_repo, job_repo=job_repo_preflight)
         validate_source_asset_access(config, workspace_url)
         await validate_job_target_collisions(
             config, workspace_url, job_repo=job_repo_preflight, pipeline_repo=pipeline_repo

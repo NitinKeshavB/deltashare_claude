@@ -609,3 +609,148 @@ class TestVerifyPipelineAgainstDatabricks:
             )
 
         pipeline_repo.upsert_from_config.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Part 6: validate_job_target_collisions (source + logical target)
+# ---------------------------------------------------------------------------
+
+
+class TestValidateJobTargetCollisions:
+    """Preflight: block new jobs when a pipeline/job already uses same source + target name."""
+
+    def test_uc_table_short_name_last_segment_lower(self):
+        from dbrx_api.workflow.orchestrator.provisioning import _uc_table_short_name
+
+        assert _uc_table_short_name("a.b.MyTable") == "mytable"
+        assert _uc_table_short_name("only") == "only"
+
+    @pytest.mark.asyncio
+    async def test_job_vs_pipeline_same_source_short_target_collision_raises(self):
+        """Different full FQNs but same final table name + same source → ValueError."""
+        from dbrx_api.workflow.orchestrator.provisioning import validate_job_target_collisions
+
+        src = "dltshr_dev.02_silver.category_data_3"
+        config = {
+            "share": [
+                {
+                    "name": "WD_share_API",
+                    "delta_share": {
+                        "ext_catalog_name": "dltshr_prod",
+                        "ext_schema_name": "03_gold",
+                    },
+                    "pipelines": [
+                        {
+                            "name_prefix": "wd_pipeline_3",
+                            "source_asset": src,
+                            "target_table": "demo_catalog.demo_schema.wd_pipeline3_category_data_3",
+                        }
+                    ],
+                    "jobs": [
+                        {
+                            "job_name_prefix": "job2",
+                            "source_asset": src,
+                            "target_asset": "wd_pipeline3_category_data_3",
+                        }
+                    ],
+                }
+            ]
+        }
+
+        pipeline_repo = AsyncMock()
+        pipeline_repo.list_by_target_table.return_value = []
+        pipeline_repo.list_by_source_table.return_value = [
+            {
+                "pipeline_name": "wd_pipeline_3",
+                "target_table": "demo_catalog.demo_schema.wd_pipeline3_category_data_3",
+            }
+        ]
+
+        job_repo = AsyncMock()
+        job_repo.list_by_target_asset.return_value = []
+        job_repo.list_by_source_asset.return_value = []
+
+        with pytest.raises(ValueError) as exc_info:
+            await validate_job_target_collisions(config, "", job_repo=job_repo, pipeline_repo=pipeline_repo)
+
+        msg = str(exc_info.value)
+        assert "job2" in msg
+        assert "wd_pipeline3_category_data_3" in msg
+        assert "wd_pipeline_3" in msg
+
+    @pytest.mark.asyncio
+    async def test_job_vs_job_same_source_short_target_collision_raises(self):
+        """Existing job with different catalog/schema but same table name as new job → ValueError."""
+        from dbrx_api.workflow.orchestrator.provisioning import validate_job_target_collisions
+
+        src = "dltshr_dev.02_silver.category_data_3"
+        config = {
+            "share": [
+                {
+                    "name": "S",
+                    "delta_share": {
+                        "ext_catalog_name": "dltshr_prod",
+                        "ext_schema_name": "03_gold",
+                    },
+                    "jobs": [
+                        {
+                            "job_name_prefix": "job_new",
+                            "source_asset": src,
+                            "target_asset": "shared_tbl",
+                        }
+                    ],
+                }
+            ]
+        }
+
+        pipeline_repo = AsyncMock()
+        pipeline_repo.list_by_target_table.return_value = []
+        pipeline_repo.list_by_source_table.return_value = []
+
+        job_repo = AsyncMock()
+        job_repo.list_by_target_asset.return_value = []
+        job_repo.list_by_source_asset.return_value = [
+            {"job_name": "other_share_job", "target_asset": "other_cat.other_sch.shared_tbl"}
+        ]
+
+        with pytest.raises(ValueError) as exc_info:
+            await validate_job_target_collisions(config, "", job_repo=job_repo, pipeline_repo=pipeline_repo)
+
+        assert "job_new" in str(exc_info.value)
+        assert "other_share_job" in str(exc_info.value)
+
+    @pytest.mark.asyncio
+    async def test_job_in_place_update_same_full_target_no_job_job_error(self):
+        """Same source + identical full target as DB row → Rule 2b skips; no error."""
+        from dbrx_api.workflow.orchestrator.provisioning import validate_job_target_collisions
+
+        src = "dltshr_dev.01_bronze.t"
+        full_tgt = "dltshr_prod.03_gold.my_t"
+        config = {
+            "share": [
+                {
+                    "name": "S",
+                    "delta_share": {
+                        "ext_catalog_name": "dltshr_prod",
+                        "ext_schema_name": "03_gold",
+                    },
+                    "jobs": [
+                        {
+                            "job_name_prefix": "j1",
+                            "source_asset": src,
+                            "target_asset": "my_t",
+                        }
+                    ],
+                }
+            ]
+        }
+
+        pipeline_repo = AsyncMock()
+        pipeline_repo.list_by_target_table.return_value = []
+        pipeline_repo.list_by_source_table.return_value = []
+
+        job_repo = AsyncMock()
+        job_repo.list_by_target_asset.return_value = []
+        job_repo.list_by_source_asset.return_value = [{"job_name": "S_j1_t", "target_asset": full_tgt}]
+
+        await validate_job_target_collisions(config, "", job_repo=job_repo, pipeline_repo=pipeline_repo)
