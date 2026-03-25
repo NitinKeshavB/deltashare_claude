@@ -263,6 +263,162 @@ def _derive_target_asset(
     return f"{ext_catalog}.{ext_schema}.{table_name}"
 
 
+def _yaml_job_resolved_catalog_schema(
+    job: Dict[str, Any],
+    ext_catalog_global: str,
+    ext_schema_global: str,
+) -> Tuple[Optional[str], Optional[str]]:
+    """Return per-job or share-level external catalog/schema, or (None, None) if unusable."""
+    ext_catalog = (job.get("ext_catalog_name") or ext_catalog_global or "").strip()
+    ext_schema = (job.get("ext_schema_name") or ext_schema_global or "").strip()
+    if not ext_catalog or not ext_schema:
+        return None, None
+    return ext_catalog, ext_schema
+
+
+def _targets_from_object_overrides_for_schema_job(
+    asset_stripped: str,
+    asset_lower: str,
+    overrides: Any,
+    ext_catalog: str,
+    ext_schema: str,
+    prefix: str,
+    target_override: Optional[str],
+) -> Set[str]:
+    """Lowercase target FQNs from ``object_overrides`` entries matching ``asset_lower``."""
+    out: Set[str] = set()
+    for ov in overrides:
+        if not isinstance(ov, dict):
+            continue
+        if (ov.get("name") or "").strip().lower() != asset_lower:
+            continue
+        tgt = _derive_target_asset(
+            asset_stripped,
+            ext_catalog,
+            ext_schema,
+            prefix,
+            target_override,
+            is_schema_expanded=True,
+        )
+        out.add(tgt.lower())
+    return out
+
+
+def _yaml_schema_job_targets_for_table(
+    asset_stripped: str,
+    asset_lower: str,
+    job: Dict[str, Any],
+    ext_catalog: str,
+    ext_schema: str,
+    prefix: str,
+) -> Set[str]:
+    """Targets (lowercase FQN) from a 2-tier YAML schema job for one 3-tier table under that schema."""
+    out: Set[str] = set()
+    src = (job.get("source_asset") or "").strip()
+    if not src or len(src.split(".")) != 2:
+        return out
+    src_lower = src.lower()
+    if not asset_lower.startswith(f"{src_lower}."):
+        return out
+    target_override = (job.get("target_asset") or "").strip() or None
+    overrides: Any = job.get("object_overrides") or []
+    if overrides:
+        return _targets_from_object_overrides_for_schema_job(
+            asset_stripped,
+            asset_lower,
+            overrides,
+            ext_catalog,
+            ext_schema,
+            prefix,
+            target_override,
+        )
+    tgt = _derive_target_asset(
+        asset_stripped,
+        ext_catalog,
+        ext_schema,
+        prefix,
+        target_override,
+        is_schema_expanded=True,
+    )
+    out.add(tgt.lower())
+    return out
+
+
+def _yaml_direct_job_target_for_table(
+    asset_stripped: str,
+    asset_lower: str,
+    job: Dict[str, Any],
+    ext_catalog: str,
+    ext_schema: str,
+    prefix: str,
+) -> Set[str]:
+    """Single target (lowercase FQN) from a 3-tier YAML job when source matches ``asset_lower``."""
+    out: Set[str] = set()
+    src = (job.get("source_asset") or "").strip()
+    if not src or len(src.split(".")) == 2:
+        return out
+    if src.lower() != asset_lower:
+        return out
+    target_override = (job.get("target_asset") or "").strip() or None
+    tgt = _derive_target_asset(
+        asset_stripped,
+        ext_catalog,
+        ext_schema,
+        prefix,
+        target_override,
+        is_schema_expanded=False,
+    )
+    out.add(tgt.lower())
+    return out
+
+
+def _expected_targets_from_one_yaml_job_for_source(
+    job: Dict[str, Any],
+    asset_stripped: str,
+    asset_lower: str,
+    ext_catalog_global: str,
+    ext_schema_global: str,
+    prefix: str,
+) -> Set[str]:
+    """Contribution of one YAML job row toward targets for ``source_asset``."""
+    if not isinstance(job, dict) or not (job.get("source_asset") or "").strip():
+        return set()
+    ext_cat, ext_sch = _yaml_job_resolved_catalog_schema(job, ext_catalog_global, ext_schema_global)
+    if not ext_cat or not ext_sch:
+        return set()
+    job_src = (job.get("source_asset") or "").strip()
+    if len(job_src.split(".")) == 2:
+        return _yaml_schema_job_targets_for_table(asset_stripped, asset_lower, job, ext_cat, ext_sch, prefix)
+    return _yaml_direct_job_target_for_table(asset_stripped, asset_lower, job, ext_cat, ext_sch, prefix)
+
+
+def _expected_targets_from_yaml_jobs_for_source(
+    source_asset: str,
+    yaml_jobs: List[Dict[str, Any]],
+    ext_catalog_global: str,
+    ext_schema_global: str,
+    prefix_assetname: str,
+) -> Set[str]:
+    """Lowercase target FQNs from YAML jobs applicable to ``source_asset`` (removal disambiguation)."""
+    asset_stripped = source_asset.strip()
+    asset_lower = asset_stripped.lower()
+    if not asset_lower or not yaml_jobs:
+        return set()
+
+    prefix = (prefix_assetname or "").strip()
+    targets: Set[str] = set()
+    for job in yaml_jobs:
+        targets |= _expected_targets_from_one_yaml_job_for_source(
+            job,
+            asset_stripped,
+            asset_lower,
+            ext_catalog_global,
+            ext_schema_global,
+            prefix,
+        )
+    return targets
+
+
 def _job_name_version_root(name: str) -> tuple[str, int]:
     """Split ``job_v2`` → (``job``, 2); plain ``job`` → (``job``, 1)."""
     m = re.match(r"^(.*)_v(\d+)$", name)
@@ -1423,7 +1579,7 @@ async def run_and_poll_jobs(
                 )
                 failed_jobs.append({"job_name": job_name, "share_name": entry.get("share_name"), "message": run_error})
 
-            # Update DB record with run status
+            # Update DB record with run status (in-place: no SCD2 version for polling only)
             if job_repo:
                 try:
                     existing = await job_repo.list_by_job_name(job_name)
@@ -1434,34 +1590,11 @@ async def run_and_poll_jobs(
                             (r for r in existing if _entry_jid and r.get("job_id") == _entry_jid),
                             existing[0],
                         )
-                        await job_repo.upsert_from_config(
-                            share_id=rec["share_id"],
-                            share_pack_id=rec["share_pack_id"],
-                            job_name=job_name,
-                            databricks_job_id=entry["databricks_job_id"],
-                            source_asset=rec.get("source_asset", ""),
-                            target_asset=rec.get("target_asset", ""),
-                            job_type=rec.get("job_type", "FULL_REFRESH"),
-                            load_strategy=rec.get("load_strategy", "full_refresh"),
-                            key_columns=rec.get("key_columns", ""),
-                            watermark_column=rec.get("watermark_column", ""),
-                            schedule_type=rec.get("schedule_type"),
-                            cron_expression=rec.get("cron_expression", ""),
-                            cron_timezone=rec.get("cron_timezone", "UTC"),
-                            serverless=rec.get("serverless", True),
-                            cluster_config=rec.get("cluster_config"),
-                            tags=rec.get("tags"),
-                            notification_list=rec.get("notification_list"),
-                            source_schema=rec.get("source_schema"),
-                            initial_run_status=run_status,
-                            initial_run_at=run_at,
-                            initial_run_error=run_error,
-                            previous_job_name=rec.get("previous_job_name"),
-                            previous_databricks_job_id=rec.get("previous_databricks_job_id"),
-                            previous_load_strategy=rec.get("previous_load_strategy"),
-                            upgrade_reason=rec.get("upgrade_reason"),
-                            created_by="orchestrator",
-                            job_id=rec["job_id"],
+                        await job_repo.update_initial_run_status_in_place(
+                            rec["job_id"],
+                            run_status,
+                            run_at,
+                            run_error,
                         )
                         logger.info(f"Updated job '{job_name}' DB record: initial_run_status={run_status}")
                 except Exception as db_err:
@@ -1965,13 +2098,40 @@ async def _prepare_job_specs(
         existing_db_record = None
         if job_repo and obj_source:
             existing_by_source = await job_repo.list_by_source_asset(obj_source)
-            if share_id is not None:
+            # Cross-share reuse: do not filter to current share so we can find the canonical row.
+            if share_id is not None and not obj_reuse:
                 existing_by_source = [r for r in existing_by_source if r.get("share_id") == share_id]
             if existing_by_source:
                 # Prefer exact job_name match, then prefix match, then any row
                 _exact = [r for r in existing_by_source if r.get("job_name") == job_name]
                 if _exact:
-                    existing_db_record = _exact[0]
+                    if obj_reuse and len(_exact) > 1:
+                        _tgt_norm = target_asset.strip().lower()
+                        _chosen: Optional[Dict[str, Any]] = None
+                        if share_id is not None:
+                            _on_share = [r for r in _exact if r.get("share_id") == share_id]
+                            if len(_on_share) == 1:
+                                _chosen = _on_share[0]
+                            elif len(_on_share) > 1:
+                                _by_t = [
+                                    r for r in _on_share if (r.get("target_asset") or "").strip().lower() == _tgt_norm
+                                ]
+                                if len(_by_t) == 1:
+                                    _chosen = _by_t[0]
+                        if _chosen is None:
+                            _by_t = [r for r in _exact if (r.get("target_asset") or "").strip().lower() == _tgt_norm]
+                            if len(_by_t) == 1:
+                                _chosen = _by_t[0]
+                        if _chosen is None:
+                            errors.append(
+                                f"Job '{job_name}': reuse=true is ambiguous — {len(_exact)} jobs match "
+                                f"source_asset '{obj_source}' and job_name '{job_name}'. "
+                                "Use a unique target_asset or ensure only one job exists for this source/name."
+                            )
+                            continue
+                        existing_db_record = _chosen
+                    else:
+                        existing_db_record = _exact[0]
                 else:
                     _prefix_match = [r for r in existing_by_source if r.get("job_name", "").startswith(job_prefix)]
                     _candidate = _prefix_match[0] if _prefix_match else existing_by_source[0]
@@ -2264,46 +2424,217 @@ async def _prepare_job_specs(
 # ════════════════════════════════════════════════════════════════════════════
 
 
-async def delete_jobs_for_removed_assets(
+def _filter_job_rows_not_processed(
+    rows: List[Dict[str, Any]],
+    processed_job_ids: Set[Any],
+) -> List[Dict[str, Any]]:
+    """Drop rows whose ``job_id`` was already handled earlier in the same deletion run."""
+    out: List[Dict[str, Any]] = []
+    for row in rows:
+        jid = row.get("job_id")
+        if jid is not None and jid in processed_job_ids:
+            continue
+        out.append(row)
+    return out
+
+
+def _apply_yaml_narrow_by_derived_targets(
+    rows: List[Dict[str, Any]],
+    asset: str,
+    yaml_jobs: Optional[List[Dict[str, Any]]],
+    ext_cat_g: str,
+    ext_sch_g: str,
+    prefix_g: str,
+) -> List[Dict[str, Any]]:
+    """Filter ``rows`` to those whose target matches YAML-derived FQNs, when derivation is possible."""
+    if not (yaml_jobs and ext_cat_g and ext_sch_g):
+        return rows
+    yaml_targets = _expected_targets_from_yaml_jobs_for_source(asset, yaml_jobs, ext_cat_g, ext_sch_g, prefix_g)
+    if not yaml_targets:
+        return rows
+    return [j for j in rows if (j.get("target_asset") or "").strip().lower() in yaml_targets]
+
+
+def _narrow_source_matches_with_yaml_or_raise(
+    source_matches: List[Dict[str, Any]],
+    asset: str,
+    share_name: str,
+    yaml_jobs: Optional[List[Dict[str, Any]]],
+    ext_cat_g: str,
+    ext_sch_g: str,
+    prefix_g: str,
+) -> List[Dict[str, Any]]:
+    """Apply YAML-derived target narrowing when multiple rows remain, or raise if still ambiguous."""
+    if len(source_matches) <= 1:
+        return source_matches
+    narrowed = _apply_yaml_narrow_by_derived_targets(
+        list(source_matches), asset, yaml_jobs, ext_cat_g, ext_sch_g, prefix_g
+    )
+    nlen = len(narrowed)
+    if nlen <= 1:
+        return narrowed
+    target_details = [f"  - job '{r.get('job_name', '?')}' -> target '{r.get('target_asset', '?')}'" for r in narrowed]
+    raise ValueError(
+        f"Cannot remove source asset '{asset}' from share '{share_name}': "
+        f"{nlen} jobs use this source with different targets.\n\n" + "\n".join(target_details) + "\n\n"
+        "Use 'target_assets_to_remove' with the 3-tier target name to disambiguate, "
+        "or ensure only one matching job remains in your YAML for this source."
+    )
+
+
+def _db_job_rows_for_three_tier_removed_asset(
+    db_jobs: List[Dict[str, Any]],
+    asset: str,
+    asset_lower: str,
+    share_name: str,
+) -> List[Dict[str, Any]]:
+    """List DB rows for a removed 3-tier asset (match ``source_asset``, else ``target_asset``)."""
+    by_source = [j for j in db_jobs if (j.get("source_asset") or "").strip().lower() == asset_lower]
+    if by_source:
+        return by_source
+    by_target = [j for j in db_jobs if (j.get("target_asset") or "").strip().lower() == asset_lower]
+    if by_target:
+        return by_target
+    logger.warning(f"No job found for asset '{asset}' in share '{share_name}'")
+    return []
+
+
+def _db_job_rows_matching_schema_removal_string(
+    db_jobs: List[Dict[str, Any]],
+    asset_lower: str,
+) -> List[Dict[str, Any]]:
+    """Rows whose ``source_schema`` or ``source_asset`` matches a 2-tier schema removal key."""
+    return [
+        j
+        for j in db_jobs
+        if (j.get("source_schema") or "").strip().lower() == asset_lower
+        or (j.get("source_asset") or "").strip().lower().startswith(asset_lower + ".")
+    ]
+
+
+async def _phase1_delete_schema_level_asset(
     workspace_url: str,
     share_name: str,
-    removed_assets: Optional[List[str]],
-    target_assets: Optional[List[str]],
+    asset: str,
+    asset_lower: str,
+    db_jobs: List[Dict[str, Any]],
+    delete_all: bool,
+    processed_job_ids: Set[Any],
+    deleted: List[str],
     job_repo,
-    delete_all: bool = False,
-    share_id: Optional[UUID] = None,
-) -> List[str]:
-    """
-    Delete jobs associated with removed share assets.
+) -> None:
+    """Phase 1: remove jobs tied to a 2-tier schema removal string."""
+    schema_matches = _db_job_rows_matching_schema_removal_string(db_jobs, asset_lower)
+    if not schema_matches:
+        logger.warning(f"No jobs found for schema '{asset}' in share '{share_name}'")
+        return
 
-    Handles:
-    - 3-tier source asset -> single job (silent)
-    - 2-tier schema -> all jobs from that schema (requires delete_all=True)
-    - target_assets_to_remove -> precise target match (always unambiguous)
-    - Cross-share protection on each job
+    schema_matches = _filter_job_rows_not_processed(schema_matches, processed_job_ids)
+    if not schema_matches:
+        return
 
-    Args:
-        share_id: When set, only jobs for this domain ``share_id`` are candidates
-            (avoids name-based ambiguity). Falls back to ``list_by_share_name`` when omitted.
+    if not delete_all:
+        _lines = "\n".join(f"  - {n}" for n in (j.get("job_name", "?") for j in schema_matches))
+        raise ValueError(
+            f"Schema removal '{asset}' would affect {len(schema_matches)} job(s):\n{_lines}\n\n"
+            "Set 'delete_all: true' on this share entry to confirm bulk removal."
+        )
 
-    Returns list of deleted job names.
-    """
-    if not removed_assets and not target_assets:
-        return []
+    logger.info(f"Schema bulk removal '{asset}': {len(schema_matches)} job(s)")
+    for row in schema_matches:
+        await _delete_single_job(
+            workspace_url, row, share_name, deleted, job_repo, processed_job_ids=processed_job_ids
+        )
 
-    deleted: List[str] = []
+
+async def _phase1_delete_three_tier_source_asset(
+    workspace_url: str,
+    share_name: str,
+    asset: str,
+    asset_lower: str,
+    db_jobs: List[Dict[str, Any]],
+    target_norm_set: Set[str],
+    processed_job_ids: Set[Any],
+    yaml_jobs: Optional[List[Dict[str, Any]]],
+    ext_cat_g: str,
+    ext_sch_g: str,
+    prefix_g: str,
+    deleted: List[str],
+    job_repo,
+) -> None:
+    """Phase 1: match DB jobs by 3-tier ``source_asset`` (or target == source string), then delete."""
+    source_matches = _db_job_rows_for_three_tier_removed_asset(db_jobs, asset, asset_lower, share_name)
+    if not source_matches:
+        return
+
+    if target_norm_set:
+        source_matches = [
+            j for j in source_matches if (j.get("target_asset") or "").strip().lower() in target_norm_set
+        ]
+    source_matches = _filter_job_rows_not_processed(source_matches, processed_job_ids)
+    if not source_matches:
+        return
+
+    source_matches = _narrow_source_matches_with_yaml_or_raise(
+        source_matches,
+        asset,
+        share_name,
+        yaml_jobs,
+        ext_cat_g,
+        ext_sch_g,
+        prefix_g,
+    )
+    if not source_matches:
+        return
+
+    for row in source_matches:
+        await _delete_single_job(
+            workspace_url, row, share_name, deleted, job_repo, processed_job_ids=processed_job_ids
+        )
+
+
+async def _load_db_job_rows_for_share_removal(
+    job_repo,
+    share_id: Optional[UUID],
+    share_name: str,
+) -> List[Dict[str, Any]]:
+    """Fetch job rows scoped by ``share_id`` when set, otherwise by ``share_name``."""
     if share_id:
-        db_jobs = await job_repo.list_by_share_id(share_id)
+        rows = await job_repo.list_by_share_id(share_id)
         logger.debug(
             f"delete_jobs_for_removed_assets: scoped to share_id={share_id} "
-            f"({len(db_jobs)} job row(s)) for share '{share_name}'"
+            f"({len(rows)} job row(s)) for share '{share_name}'"
         )
-    else:
-        db_jobs = await job_repo.list_by_share_name(share_name)
-    # Same job can match Phase 0 (target) and Phase 1 (source / resolved target) — process once.
-    processed_job_ids: Set[Any] = set()
+        return rows
+    return await job_repo.list_by_share_name(share_name)
 
-    # ── Phase 0: target_assets_to_remove (precise) ────────────────────
+
+def _target_assets_normalized_set(target_assets: Optional[List[str]]) -> Set[str]:
+    """Lowercase stripped target FQNs for Phase 0/1 matching."""
+    return {(t or "").strip().lower() for t in (target_assets or []) if (t or "").strip()}
+
+
+def _delta_share_fields_trimmed(
+    ext_catalog_name: str, ext_schema_name: str, prefix_assetname: str
+) -> Tuple[str, str, str]:
+    """Trim delta_share-derived strings used with YAML job target derivation."""
+    return (
+        (ext_catalog_name or "").strip(),
+        (ext_schema_name or "").strip(),
+        (prefix_assetname or "").strip(),
+    )
+
+
+async def _phase0_delete_jobs_by_resolved_targets(
+    workspace_url: str,
+    share_name: str,
+    target_assets: Optional[List[str]],
+    db_jobs: List[Dict[str, Any]],
+    deleted: List[str],
+    job_repo,
+    processed_job_ids: Set[Any],
+) -> None:
+    """Delete jobs whose ``target_asset`` is listed in ``target_assets`` (Phase 0)."""
     for tgt in target_assets or []:
         tgt_lower = tgt.strip().lower()
         matches = [j for j in db_jobs if (j.get("target_asset") or "").strip().lower() == tgt_lower]
@@ -2315,63 +2646,106 @@ async def delete_jobs_for_removed_assets(
                 workspace_url, row, share_name, deleted, job_repo, processed_job_ids=processed_job_ids
             )
 
-    # ── Phase 1: removed_assets (source match) ────────────────────────
+
+async def _phase1_process_removed_assets_list(
+    workspace_url: str,
+    share_name: str,
+    removed_assets: Optional[List[str]],
+    db_jobs: List[Dict[str, Any]],
+    delete_all: bool,
+    processed_job_ids: Set[Any],
+    target_norm_set: Set[str],
+    yaml_jobs: Optional[List[Dict[str, Any]]],
+    ext_cat_g: str,
+    ext_sch_g: str,
+    prefix_g: str,
+    deleted: List[str],
+    job_repo,
+) -> None:
+    """Phase 1: iterate ``removed_assets`` and delete matching job rows."""
     for asset in removed_assets or []:
         asset_lower = asset.strip().lower()
         parts = asset.split(".")
 
         if len(parts) == 2:
-            schema_matches = [
-                j
-                for j in db_jobs
-                if (j.get("source_schema") or "").strip().lower() == asset_lower
-                or (j.get("source_asset") or "").strip().lower().startswith(asset_lower + ".")
-            ]
-            if not schema_matches:
-                logger.warning(f"No jobs found for schema '{asset}' in share '{share_name}'")
-                continue
-
-            if not delete_all:
-                job_names = [j.get("job_name", "?") for j in schema_matches]
-                raise ValueError(
-                    f"Schema removal '{asset}' would affect {len(schema_matches)} job(s):\n"
-                    + "\n".join(f"  - {n}" for n in job_names)
-                    + "\n\nSet 'delete_all: true' on this share entry to confirm bulk removal."
-                )
-
-            logger.info(f"Schema bulk removal '{asset}': {len(schema_matches)} job(s)")
-            for row in schema_matches:
-                await _delete_single_job(
-                    workspace_url, row, share_name, deleted, job_repo, processed_job_ids=processed_job_ids
-                )
+            await _phase1_delete_schema_level_asset(
+                workspace_url,
+                share_name,
+                asset,
+                asset_lower,
+                db_jobs,
+                delete_all,
+                processed_job_ids,
+                deleted,
+                job_repo,
+            )
 
         else:
-            source_matches = [j for j in db_jobs if (j.get("source_asset") or "").strip().lower() == asset_lower]
-            if not source_matches:
-                target_matches = [j for j in db_jobs if (j.get("target_asset") or "").strip().lower() == asset_lower]
-                if target_matches:
-                    source_matches = target_matches
-                else:
-                    logger.warning(f"No job found for asset '{asset}' in share '{share_name}'")
-                    continue
+            await _phase1_delete_three_tier_source_asset(
+                workspace_url,
+                share_name,
+                asset,
+                asset_lower,
+                db_jobs,
+                target_norm_set,
+                processed_job_ids,
+                yaml_jobs,
+                ext_cat_g,
+                ext_sch_g,
+                prefix_g,
+                deleted,
+                job_repo,
+            )
 
-            if len(source_matches) > 1:
-                target_details = [
-                    f"  - job '{r.get('job_name', '?')}' -> target '{r.get('target_asset', '?')}'"
-                    for r in source_matches
-                ]
-                raise ValueError(
-                    f"Cannot remove source asset '{asset}' from share '{share_name}': "
-                    f"{len(source_matches)} jobs use this source with different targets.\n\n"
-                    + "\n".join(target_details)
-                    + "\n\n"
-                    "Use 'target_assets_to_remove' with the 3-tier target name to disambiguate."
-                )
 
-            for row in source_matches:
-                await _delete_single_job(
-                    workspace_url, row, share_name, deleted, job_repo, processed_job_ids=processed_job_ids
-                )
+async def delete_jobs_for_removed_assets(
+    workspace_url: str,
+    share_name: str,
+    removed_assets: Optional[List[str]],
+    target_assets: Optional[List[str]],
+    job_repo,
+    delete_all: bool = False,
+    share_id: Optional[UUID] = None,
+    yaml_jobs: Optional[List[Dict[str, Any]]] = None,
+    ext_catalog_name: str = "",
+    ext_schema_name: str = "",
+    prefix_assetname: str = "",
+) -> List[str]:
+    """Delete jobs for removed share assets (targets first, then sources).
+
+    Uses ``target_assets`` / ``yaml_jobs`` / delta_share fields so multiple DB rows with the same
+    ``source_asset`` do not cause false ambiguity or accidental sibling deletes.
+    """
+    if not removed_assets and not target_assets:
+        return []
+
+    deleted: List[str] = []
+    db_jobs = await _load_db_job_rows_for_share_removal(job_repo, share_id, share_name)
+    processed_job_ids: Set[Any] = set()
+    target_norm_set = _target_assets_normalized_set(target_assets)
+    ext_cat_g, ext_sch_g, prefix_g = _delta_share_fields_trimmed(ext_catalog_name, ext_schema_name, prefix_assetname)
+
+    # ── Phase 0: target_assets_to_remove (precise) ────────────────────
+    await _phase0_delete_jobs_by_resolved_targets(
+        workspace_url, share_name, target_assets, db_jobs, deleted, job_repo, processed_job_ids
+    )
+
+    # ── Phase 1: removed_assets (source match) ────────────────────────
+    await _phase1_process_removed_assets_list(
+        workspace_url,
+        share_name,
+        removed_assets,
+        db_jobs,
+        delete_all,
+        processed_job_ids,
+        target_norm_set,
+        yaml_jobs,
+        ext_cat_g,
+        ext_sch_g,
+        prefix_g,
+        deleted,
+        job_repo,
+    )
 
     return deleted
 

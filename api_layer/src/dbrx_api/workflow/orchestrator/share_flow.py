@@ -15,6 +15,7 @@ from uuid import uuid4
 
 from dbrx_api.dltshr.share import add_data_object_to_share
 from dbrx_api.dltshr.share import add_recipients_to_share
+from dbrx_api.dltshr.share import all_share_asset_fqns
 from dbrx_api.dltshr.share import create_share
 from dbrx_api.dltshr.share import delete_share
 from dbrx_api.dltshr.share import get_share_objects
@@ -56,7 +57,7 @@ def _classify_assets_for_revoke(
     except Exception:
         return _assets_to_objects_dict(assets_to_revoke)
 
-    # Build a lowercase lookup: name -> type bucket
+    # Build a lowercase lookup: name -> revoke payload bucket
     _type_map: Dict[str, str] = {}
     for t in current_objects.get("tables", []):
         _type_map[t.lower()] = "tables"
@@ -64,10 +65,28 @@ def _classify_assets_for_revoke(
         _type_map[v.lower()] = "views"
     for s in current_objects.get("schemas", []):
         _type_map[s.lower()] = "schemas"
+    for st in current_objects.get("streaming_tables", []):
+        _type_map[st.lower()] = "streaming_tables"
+    for ft in current_objects.get("foreign_tables", []):
+        _type_map[ft.lower()] = "foreign_tables"
+    for nb in current_objects.get("notebooks", []):
+        _type_map[nb.lower()] = "notebooks"
+    for vol in current_objects.get("volumes", []):
+        _type_map[vol.lower()] = "volumes"
 
-    result: Dict[str, List[str]] = {"tables": [], "views": [], "schemas": []}
+    result: Dict[str, List[str]] = {
+        "tables": [],
+        "views": [],
+        "schemas": [],
+        "streaming_tables": [],
+        "foreign_tables": [],
+        "notebooks": [],
+        "volumes": [],
+    }
     for asset in assets_to_revoke:
         bucket = _type_map.get(asset.lower(), "tables")  # default TABLE if not found
+        if bucket not in result:
+            bucket = "tables"
         result[bucket].append(asset)
     return result
 
@@ -233,6 +252,60 @@ def resolve_share_asset_types(
     return {"tables": tables, "views": views, "schemas": schemas}
 
 
+def classify_single_asset_for_share_add(asset_fqn: str, workspace_url: str) -> Dict[str, List[str]]:
+    """Classify one 3-tier UC name for Delta Sharing ``add_data_object_to_share``.
+
+    DLT pipeline targets may be ``STREAMING_TABLE``, ``MATERIALIZED_VIEW``, ``VIEW``,
+    or managed ``TABLE``. Uses ``tables.get`` so the share add uses the correct
+    ``SharedDataObject`` kind (especially ``STREAMING_TABLE`` vs ``TABLE``).
+
+    Args:
+        asset_fqn: ``catalog.schema.object`` name.
+        workspace_url: Databricks workspace URL.
+
+    Returns:
+        Dict with ``tables``, ``views``, ``schemas``, ``streaming_tables`` lists
+        (exactly one list non-empty when classification succeeds; on failure,
+        falls back to ``tables``).
+    """
+    from datetime import datetime
+    from datetime import timezone
+
+    from databricks.sdk import WorkspaceClient
+    from dbrx_api.dbrx_auth.token_gen import get_auth_token
+
+    out: Dict[str, List[str]] = {"tables": [], "views": [], "schemas": [], "streaming_tables": []}
+    if not asset_fqn or asset_fqn.count(".") < 2:
+        return out
+    parts = asset_fqn.split(".")
+    if len(parts) != 3:
+        logger.warning(
+            f"classify_single_asset_for_share_add: expected catalog.schema.table, got '{asset_fqn}' "
+            "— using tables bucket"
+        )
+        out["tables"].append(asset_fqn)
+        return out
+    try:
+        token = get_auth_token(datetime.now(timezone.utc))[0]
+        wc = WorkspaceClient(host=workspace_url, token=token)
+        info = wc.tables.get(full_name=asset_fqn)
+        ttype = str(getattr(info, "table_type", "") or "").upper()
+        if ttype == "STREAMING_TABLE":
+            out["streaming_tables"].append(asset_fqn)
+        elif ttype in _VIEW_TABLE_TYPES:
+            out["views"].append(asset_fqn)
+        else:
+            out["tables"].append(asset_fqn)
+        logger.debug(f"Share add classify '{asset_fqn}' -> table_type={ttype or 'UNKNOWN'}")
+    except Exception as exc:
+        logger.warning(
+            f"classify_single_asset_for_share_add: tables.get failed for '{asset_fqn}' "
+            f"({type(exc).__name__}: {exc}) — using tables bucket"
+        )
+        out["tables"].append(asset_fqn)
+    return out
+
+
 def _safe_rollback_op(fn: Any, success_msg: str, warn_ok: str = "") -> None:
     """Call fn(), check for error strings, log result. Never raises."""
     try:
@@ -246,7 +319,17 @@ def _safe_rollback_op(fn: Any, success_msg: str, warn_ok: str = "") -> None:
 
 
 def _has_objects(obj_dict: Dict[str, List[str]]) -> bool:
-    return bool(obj_dict and (obj_dict.get("tables") or obj_dict.get("views") or obj_dict.get("schemas")))
+    if not obj_dict:
+        return False
+    return bool(
+        obj_dict.get("tables")
+        or obj_dict.get("views")
+        or obj_dict.get("schemas")
+        or obj_dict.get("streaming_tables")
+        or obj_dict.get("foreign_tables")
+        or obj_dict.get("notebooks")
+        or obj_dict.get("volumes")
+    )
 
 
 def _rollback_share_update(
@@ -523,9 +606,7 @@ async def ensure_shares(
                 _existing_for_remove = get_shares(share_name=share_name, dltshr_workspace_url=workspace_url)
                 if _existing_for_remove:
                     _cur_objs = get_share_objects(share_name=share_name, dltshr_workspace_url=workspace_url)
-                    _current_share_objects = set(
-                        _cur_objs.get("tables", []) + _cur_objs.get("views", []) + _cur_objs.get("schemas", [])
-                    )
+                    _current_share_objects = set(all_share_asset_fqns(_cur_objs))
             except Exception as _obj_err:
                 logger.warning(f"Failed to fetch share objects for removal validation: {_obj_err}")
 
@@ -782,11 +863,7 @@ async def ensure_shares(
                 existing_check_decl = get_shares(share_name=share_name, dltshr_workspace_url=workspace_url)
                 if existing_check_decl:
                     current_objects_decl = get_share_objects(share_name=share_name, dltshr_workspace_url=workspace_url)
-                    current_assets_list_decl = (
-                        current_objects_decl.get("tables", [])
-                        + current_objects_decl.get("views", [])
-                        + current_objects_decl.get("schemas", [])
-                    )
+                    current_assets_list_decl = list(all_share_asset_fqns(current_objects_decl))
             desired_share_assets = list(
                 (set(current_assets_list_decl) | set(share_assets_declarative)) - assets_to_remove_expanded
             )
@@ -804,11 +881,7 @@ async def ensure_shares(
                 existing_check = get_shares(share_name=share_name, dltshr_workspace_url=workspace_url)
                 if existing_check:
                     current_objects = get_share_objects(share_name=share_name, dltshr_workspace_url=workspace_url)
-                    current_set = set(
-                        current_objects.get("tables", [])
-                        + current_objects.get("views", [])
-                        + current_objects.get("schemas", [])
-                    )
+                    current_set = set(all_share_asset_fqns(current_objects))
             to_add_set = set(share_assets_to_add_explicit)
 
             desired_share_assets = list((current_set | to_add_set) - assets_to_remove_expanded)
@@ -1057,6 +1130,10 @@ async def ensure_shares(
         current_tables = set(current_objects.get("tables", []))
         current_views = set(current_objects.get("views", []))
         current_schemas = set(current_objects.get("schemas", []))
+        current_streaming = set(current_objects.get("streaming_tables", []))
+        current_foreign = set(current_objects.get("foreign_tables", []))
+        current_notebooks = set(current_objects.get("notebooks", []))
+        current_volumes = set(current_objects.get("volumes", []))
         current_rec_set = set(current_recipients)
 
         # Only compute asset diffs when the YAML explicitly configures share_assets.
@@ -1064,7 +1141,7 @@ async def ensure_shares(
         # to avoid accidentally removing them and deleting their pipelines.
         if manage_assets:
             desired_set = set(desired_share_assets)
-            all_current = current_tables | current_views | current_schemas
+            all_current = set(all_share_asset_fqns(current_objects))
 
             # Removals: assets in the current share but NOT in the desired set.
             # Classify by type using the already-known current_objects (no
@@ -1073,6 +1150,10 @@ async def ensure_shares(
             to_remove_tables = list(assets_to_drop & current_tables)
             to_remove_views = list(assets_to_drop & current_views)
             to_remove_schemas = list(assets_to_drop & current_schemas)
+            to_remove_streaming = list(assets_to_drop & current_streaming)
+            to_remove_foreign = list(assets_to_drop & current_foreign)
+            to_remove_notebooks = list(assets_to_drop & current_notebooks)
+            to_remove_volumes = list(assets_to_drop & current_volumes)
 
             # Additions: assets in the desired set but NOT in the current share.
             # These need a Databricks lookup to classify as table/view/schema.
@@ -1087,9 +1168,10 @@ async def ensure_shares(
                 to_add_views = []
                 to_add_schemas = []
         else:
-            to_add_tables = to_remove_tables = []
-            to_add_views = to_remove_views = []
-            to_add_schemas = to_remove_schemas = []
+            to_add_tables, to_add_views, to_add_schemas = [], [], []
+            to_remove_tables, to_remove_views, to_remove_schemas = [], [], []
+            to_remove_streaming, to_remove_foreign = [], []
+            to_remove_notebooks, to_remove_volumes = [], []
 
         objects_added = {
             "tables": to_add_tables,
@@ -1100,6 +1182,10 @@ async def ensure_shares(
             "tables": to_remove_tables,
             "views": to_remove_views,
             "schemas": to_remove_schemas,
+            "streaming_tables": to_remove_streaming,
+            "foreign_tables": to_remove_foreign,
+            "notebooks": to_remove_notebooks,
+            "volumes": to_remove_volumes,
         }
 
         # Only compute recipient diffs when the YAML explicitly configures recipients.
@@ -1118,6 +1204,10 @@ async def ensure_shares(
             or to_remove_views
             or to_add_schemas
             or to_remove_schemas
+            or to_remove_streaming
+            or to_remove_foreign
+            or to_remove_notebooks
+            or to_remove_volumes
             or recipients_added
             or recipients_removed
         ):
@@ -1142,17 +1232,17 @@ async def ensure_shares(
             # current state ensures nothing is lost.
             # Subtract expanded removal targets so DB reflects removals even
             # if the diff showed zero changes (matching path).
-            matching_share_assets = list(
-                (current_tables | current_views | current_schemas) - assets_to_remove_expanded
-            )
+            matching_share_assets = [
+                a for a in all_share_asset_fqns(current_objects) if a.strip().lower() not in assets_to_remove_expanded
+            ]
             matching_recipients = list(current_rec_set) if current_rec_set else desired_recipients
             db_entries.append(
                 {
                     "action": "matching",
                     "share_name": share_name,
-                    "databricks_share_id": existing.name
-                    if hasattr(existing, "name") and existing.name
-                    else share_name,
+                    "databricks_share_id": (
+                        existing.name if hasattr(existing, "name") and existing.name else share_name
+                    ),
                     "description": desc,
                     "storage_root": "",
                     "share_assets": matching_share_assets,
@@ -1202,11 +1292,7 @@ async def ensure_shares(
                     # so db_entries reflects the actual Databricks state.
                     try:
                         _post_revoke = get_share_objects(share_name=share_name, dltshr_workspace_url=workspace_url)
-                        db_entries[-1]["share_assets"] = (
-                            _post_revoke.get("tables", [])
-                            + _post_revoke.get("views", [])
-                            + _post_revoke.get("schemas", [])
-                        )
+                        db_entries[-1]["share_assets"] = all_share_asset_fqns(_post_revoke)
                     except Exception:
                         pass
 
@@ -1363,7 +1449,7 @@ async def ensure_shares(
                 raise RuntimeError(f"Failed to add recipient {rec} to share {share_name}: {add_rec_result}")
 
         # Asset removals always apply immediately (even when deferring additions)
-        if objects_removed.get("tables") or objects_removed.get("views") or objects_removed.get("schemas"):
+        if _has_objects(objects_removed):
             revoke_result = revoke_data_object_from_share(
                 dltshr_workspace_url=workspace_url,
                 share_name=share_name,
@@ -1382,7 +1468,15 @@ async def ensure_shares(
 
         # Collect removed assets for pipeline deletion downstream.
         # diff-derived removals are targets (already 3-tier from Databricks).
-        all_diff_removed = to_remove_tables + to_remove_views + to_remove_schemas
+        all_diff_removed = (
+            to_remove_tables
+            + to_remove_views
+            + to_remove_schemas
+            + to_remove_streaming
+            + to_remove_foreign
+            + to_remove_notebooks
+            + to_remove_volumes
+        )
 
         # _source_names_for_pipeline_delete: source names resolved to targets
         # by the tiered resolution above — pass as source channel for DB lookup.
@@ -1417,9 +1511,7 @@ async def ensure_shares(
 
         # Re-read actual objects from Databricks after modifications for accurate DB state
         actual_objects = get_share_objects(share_name=share_name, dltshr_workspace_url=workspace_url)
-        actual_assets = (
-            actual_objects.get("tables", []) + actual_objects.get("views", []) + actual_objects.get("schemas", [])
-        )
+        actual_assets = all_share_asset_fqns(actual_objects)
         actual_recipients = get_share_recipients(share_name=share_name, dltshr_workspace_url=workspace_url)
 
         db_entries.append(

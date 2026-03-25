@@ -335,34 +335,60 @@ src/dbrx_api/
   - **Append-only**: notifications, tags merge with existing (never replace); use `_to_remove` for removals
   - **Cross-share sync**: Pipeline field updates propagate to all sibling DB records + Databricks re-read verification
   - **Schedule recovery**: Pipeline flow recovers schedule state on failure (via `dbrx_schedule.py`)
+  - **Schedule removal**: `schedule: {action: remove}` → sets `schedule_type = "PAUSED"` in DB (not "NONE")
+  - **Polling**: 60-second interval, 3600-second (60 min) timeout (aligned with jobs)
+  - **Revoke uses correct object type**: `_classify_assets_for_revoke()` reads actual share to determine TABLE vs VIEW before revoking — prevents silent failures when asset type doesn't match
+  - **UPDATE: pipeline deletion for removed assets** (`delete_pipelines_for_removed_assets` in `pipeline_flow.py`): After `ensure_shares` collects `removed_assets_per_share`, Step 5.5 deletes DLT pipelines whose source or target was removed. **Phase 0** matches resolved/explicit 3-tier targets (`removed_target_assets` ∪ `target_assets_to_remove`) to DB `target_table`. **Phase 1** matches `removed_assets` to `source_table` (with fallback to `target_table`). When several pipelines share one source, Phase 1 **narrows** candidates to rows whose `target_table` is in the same resolved target set as Phase 0 (when non-empty) and **excludes** `pipeline_id`s already deleted in Phase 0 before running ambiguity checks—avoiding false “multiple pipelines” failures on stale in-memory listing. Optional **`yaml_pipelines`** (from the share’s `pipelines:` list) derives expected target FQNs for further disambiguation; `provisioning_update.py` and `provisioning.py` pass it together with `ext_catalog_name` / `ext_schema_name`.
 
 - **Job Behavior** (Databricks Jobs — merge incremental / full refresh):
   - **Load strategies**: `scd1` (upsert), `scd2` (history tracking), `full_refresh` (drop+reload)
   - **Auto-detection**: No load_strategy + no key_columns/watermark → `full_refresh`; key_columns + watermark → `scd1`
   - **Schema discovery**: 2-tier source_asset → auto-discover all objects, one job per object (full_refresh default)
+  - **Schema + pipeline coexistence**: Schema jobs auto-skip objects already covered by a pipeline in the same share (at upload time via `parser_factory` and at provisioning time via `_prepare_job_specs`)
   - **object_overrides**: Per-object incremental config within schema-level jobs (specific objects get scd1/scd2, rest full_refresh)
   - **Job naming**: `{job_name_prefix}_{schema}_{object_name}` (e.g., `orders_sync_sales_orders`)
   - **Target naming**: `{ext_catalog}.{ext_schema}.{prefix}_{object}` (no prefix → same name as source)
-  - **Target collision**: Reuse if tracked in our DB (cross-share), error if external table
+  - **Target collision preflight**: Checks both active AND soft-deleted DB records (previously-managed tables reused, not blocked). Cross-share target ownership validated: error if a different share's job/pipeline already writes to the same full 3-tier FQN target **and** this share does not already have a matching managed job row; if **this** share already has the row, UPDATE preflight does not fail solely because another share also has one. Error message suggests `reuse: true` or different `target_asset`.
+  - **Cross-type target validation**: A job and pipeline cannot write to the same full 3-tier FQN target. Checked in both `validate_job_target_collisions` (Step A2 YAML + Step B DB) and `validate_pipeline_source_uniqueness` (Check 3b). Full FQN match only — different catalog/schema with same table name is allowed.
   - **Safe upgrade** (load strategy change): New versioned job (_v2, _v3) created → runs → verified → old job deleted LAST. Target table NEVER dropped during upgrades (compliance rule)
   - **Compute switching** (serverless↔cluster): In-place `jobs.update()`, no new job created
   - **Notifications/tags**: APPEND-ONLY (same as pipelines). `notification_to_add`, `notification_to_remove`, `tags`, `tags_to_remove`
   - **Carry-forward**: Unspecified fields in UPDATE YAML are carried forward from existing config (never wiped)
-  - **Initial run**: Every new job runs immediately. FAILED → COMPLETED_WITH_WARNINGS (job stays, user notified)
+  - **Initial run**: Every new job runs immediately. FAILED → COMPLETED_WITH_WARNINGS (job stays, user notified). Status update uses in-place DB UPDATE (no SCD2 version for PENDING→COMPLETED).
+  - **Polling**: 60-second interval, 3600-second (60 min) timeout. No DB writes during polling.
   - **Schema removal**: `share_assets_to_remove` with 2-tier → requires `delete_all: true` confirmation
-  - **Ambiguity**: Same source with multiple targets → ERROR, use `target_assets_to_remove` to disambiguate
-  - **Cross-share reuse**: `reuse: true` → attach existing job, no modifications, protected on delete
+  - **Ambiguity**: Same source with multiple targets → disambiguate using YAML `target_asset` if provided, otherwise ERROR with `target_assets_to_remove` suggestion
+  - **Cross-share reuse**: `reuse: true` → attach existing job from any share (`list_by_source_asset` not scoped to current share when not reusing); tie-break prefers row on current `share_id`, then matching `target_asset`, else ERROR. No modifications, protected on delete
   - **Immutable on UPDATE**: `source_asset` and `target_asset` cannot be changed
-  - **Removal cleanup**: No cross-share → delete target table + revoke from share + delete job + soft-delete DB. Cross-share → revoke + soft-delete this share's DB record only
+  - **Removal cleanup**: No cross-share → delete target table + revoke from share + delete job + soft-delete DB. Cross-share → revoke from THIS share only + soft-delete this share's DB record (target table and Databricks job stay for other shares)
+  - **UPDATE: job deletion for removed assets** (`delete_jobs_for_removed_assets` in `job_flow.py`): Same two-phase idea as pipelines—**Phase 0** by resolved/explicit `target_assets`, **Phase 1** by `removed_assets` / `source_asset`. Phase 1 narrows to `target_assets` when present, drops rows already handled in Phase 0 (`processed_job_ids`), and optionally narrows using **`yaml_jobs`** + delta_share catalog/schema/prefix (derived targets like provisioning). **`provisioning_update.py`** passes share `jobs` and delta_share fields; failures propagate (no broad swallow). Schema-level removals still require `delete_all: true` where applicable.
   - **DB table**: `deltashare.jobs` with SCD2 + compliance columns (initial_run_status, upgrade tracking, source_schema lineage)
+
+- **Share Asset Governance** (compliance):
+  - **Source assets NEVER attached to shares** — only target assets (produced by pipeline refresh or job run) belong in the Databricks share
+  - **Deferral guard** extracts BOTH pipeline AND job `source_asset` entries (including 2-tier schema sources and their 3-tier members via prefix matching)
+  - **Case-insensitive matching** for `_removed_targets_by_share` and all scrub/filter operations
+  - **Databricks re-read before persist**: `_refresh_share_assets_from_databricks()` re-reads actual share state before each `persist_shares_to_db` call (Step 7 and Step 6d) to prevent stale intermediate state from dropping assets
+  - **Revoke failure surfaced**: Matching-path revoke failures logged at ERROR level (not swallowed); DB re-read always runs to reflect actual state
 
 - **Recipient Activation Token Lifecycle** (D2O recipients):
   - Token created on D2O recipient provisioning -> tracked in `recipient_activation_tokens` table
   - Token rotation via `PUT /api/recipients/{name}/rotate-tokens` -> new version created, old token marked ROTATED
   - Token expiry extension via `PUT /api/recipients/{name}/expiration-time` -> updates `token_expires_on`
   - Activation URL emailed to configurators (when `enable_notifications` is true)
+  - **One email per recipient**: `_emailed_recipients` set prevents duplicate emails
+  - **Activation URL from DB**: Email reads activation URL and token expiry from persisted DB record (not in-memory `token_entry`)
+  - **Case-insensitive D2O check**: `str(_recipient_type).upper() == "D2O"`
+  - **Per-recipient configurator emails**: Matched by `recipient_name`, with fallback to first available
+  - **Token expiry display**: 9999-12-31 sentinel → "Never expires"; real dates formatted as "Month DD, YYYY at HH:MM UTC"
   - Email tracking: `email_sent`, `emailed_at` fields on activation token record
   - DB sync helpers: `_sync_activation_token_to_db()`, `_sync_activation_token_expiry_extension_to_db()`
+
+- **Status Tracking** (SCD2 optimization):
+  - **Intermediate step progress**: `StatusTracker.update()` uses in-place UPDATE (no SCD2 version) via `update_status_in_place()`
+  - **Terminal states only**: `complete()`, `complete_with_warnings()`, `fail()` create SCD2 versions
+  - **Job initial run status**: Updated in-place via `update_initial_run_status_in_place()` (no SCD2 version for PENDING→COMPLETED)
+  - Reduces ~30 SCD2 versions per run to ~2-3
 
 - **DB Sync Reliability** (API routes):
   - `_sync_share_to_db()`, `_sync_recipient_to_db()`, `_sync_pipeline_to_db()`, `_sync_activation_token_to_db()` retry once on failure

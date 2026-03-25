@@ -12,6 +12,7 @@ from typing import Any
 from typing import Dict
 from typing import List
 from typing import Optional
+from typing import Set
 from typing import Tuple
 from uuid import uuid4
 
@@ -38,6 +39,7 @@ from dbrx_api.jobs.dbrx_schedule import update_schedule_tags
 from dbrx_api.jobs.dbrx_schedule import update_timezone_for_schedule
 from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
 from dbrx_api.workflow.orchestrator.share_flow import _assets_to_objects_dict
+from dbrx_api.workflow.orchestrator.share_flow import classify_single_asset_for_share_add
 from loguru import logger
 
 
@@ -1766,6 +1768,93 @@ async def ensure_pipelines(
             db_entries.append(db_entry)
 
 
+def _target_assets_normalized_set(target_assets: Optional[List[str]]) -> Set[str]:
+    """Lowercase stripped target FQNs for Phase 0/1 pipeline matching."""
+    return {(t or "").strip().lower() for t in (target_assets or []) if (t or "").strip()}
+
+
+def _yaml_pipeline_row_target_lower(
+    pc: Dict[str, Any],
+    ast: str,
+    al: str,
+    ext_catalog_global: str,
+    ext_schema_global: str,
+) -> str:
+    """Single-row lowercase target FQN, or \"\" if the row does not apply."""
+    src = (pc.get("source_asset") or "").strip()
+    if not src or src.lower() != al:
+        return ""
+    ext_cat = (pc.get("ext_catalog_name") or ext_catalog_global or "").strip()
+    ext_sch = (pc.get("ext_schema_name") or ext_schema_global or "").strip()
+    if not ext_cat or not ext_sch:
+        return ""
+    table_name = (pc.get("target_asset") or "").strip() or ast.split(".")[-1].strip()
+    return f"{ext_cat}.{ext_sch}.{table_name}".lower()
+
+
+def _expected_target_tables_from_yaml_pipelines_for_source(
+    source_asset: str,
+    yaml_pipelines: List[Dict[str, Any]],
+    ext_catalog_global: str,
+    ext_schema_global: str,
+) -> Set[str]:
+    """Lowercase ``target_table`` FQNs from YAML ``pipelines`` rows that match ``source_asset``."""
+    out: Set[str] = set()
+    ast = source_asset.strip()
+    al = ast.lower()
+    if not al or not yaml_pipelines:
+        return out
+    for pc in yaml_pipelines:
+        if not isinstance(pc, dict):
+            continue
+        t = _yaml_pipeline_row_target_lower(pc, ast, al, ext_catalog_global, ext_schema_global)
+        if t:
+            out.add(t)
+    return out
+
+
+def _apply_yaml_narrow_pipeline_matches(
+    rows: List[Dict[str, Any]],
+    asset: str,
+    yaml_pipelines: Optional[List[Dict[str, Any]]],
+    ext_cat_g: str,
+    ext_sch_g: str,
+) -> List[Dict[str, Any]]:
+    """Filter pipeline rows to YAML-derived ``target_table`` FQNs when derivation succeeds."""
+    if not (yaml_pipelines and ext_cat_g and ext_sch_g):
+        return rows
+    y_targets = _expected_target_tables_from_yaml_pipelines_for_source(asset, yaml_pipelines, ext_cat_g, ext_sch_g)
+    if not y_targets:
+        return rows
+    return [p for p in rows if (p.get("target_table") or "").strip().lower() in y_targets]
+
+
+def _narrow_pipeline_source_matches_with_yaml_or_raise(
+    source_matches: List[Dict[str, Any]],
+    asset: str,
+    share_name: str,
+    yaml_pipelines: Optional[List[Dict[str, Any]]],
+    ext_cat_g: str,
+    ext_sch_g: str,
+) -> List[Dict[str, Any]]:
+    """Narrow to YAML-derived targets when multiple pipeline rows share one source, else raise."""
+    if len(source_matches) <= 1:
+        return source_matches
+    narrowed = _apply_yaml_narrow_pipeline_matches(list(source_matches), asset, yaml_pipelines, ext_cat_g, ext_sch_g)
+    nlen = len(narrowed)
+    if nlen <= 1:
+        return narrowed
+    target_details = [
+        f"  - pipeline '{r.get('pipeline_name', '?')}' → target_table '{r.get('target_table', '?')}'" for r in narrowed
+    ]
+    raise ValueError(
+        f"Cannot remove source asset '{asset}' from share '{share_name}': "
+        f"{nlen} pipelines use this source with different targets.\n\n" + "\n".join(target_details) + "\n\n"
+        "To remove a specific pipeline, use 'target_assets_to_remove' with the 3-tier target name, "
+        "or keep a single matching pipeline entry under ``pipelines:`` for this source."
+    )
+
+
 async def delete_pipelines_for_removed_assets(
     workspace_url: str,
     share_name: str,
@@ -1775,49 +1864,18 @@ async def delete_pipelines_for_removed_assets(
     ext_schema_name: Optional[str] = None,
     share_repo: Optional[Any] = None,
     target_assets: Optional[List[str]] = None,
+    yaml_pipelines: Optional[List[Dict[str, Any]]] = None,
 ) -> List[str]:
-    """Delete DLT pipelines (and their schedules) for assets removed from a share.
-
-    Two separate removal channels:
-
-    * **removed_assets** — treated as **source** asset names. Matched
-      against ``source_table`` in DB pipeline records.  If a source name
-      maps to more than one pipeline (1:many), a ``ValueError`` is raised
-      asking the user to use ``target_assets_to_remove`` instead.
-
-    * **target_assets** — treated as **target** asset names (3-tier:
-      ``ext_catalog.ext_schema.target_table``).  Matched **only** against
-      ``target_table`` in DB records.  Always unambiguous: one pipeline
-      per target.
-
-    Keeping the two channels separate eliminates the risk of a target name
-    being mistaken for a source name of a different pipeline.
-
-    Databricks API fallback (Phase 2) is used only for ``removed_assets``
-    entries not found in the DB.
-
-    Args:
-        workspace_url: Databricks workspace URL.
-        share_name: Share name (scopes DB lookup).
-        removed_assets: Source asset names to remove.
-        pipeline_repo: PipelineRepository for DB-first lookup.
-        ext_catalog_name: Share's target catalog (Databricks fallback).
-        ext_schema_name: Share's target schema (Databricks fallback).
-        share_repo: Optional ShareRepository for cross-share protection.
-        target_assets: Target asset names to remove (precise, no ambiguity).
-
-    Returns:
-        List of pipeline names that were deleted.
-
-    Raises:
-        ValueError: When a source name matches multiple pipelines.
-    """
+    """Delete pipelines for removed share assets (target match, then source, optional Databricks)."""
     if not removed_assets and not target_assets:
         return []
 
     deleted: List[str] = []
     already_deleted_db_ids: set = set()
     assets_not_in_db: List[str] = list(removed_assets) if removed_assets else []
+    target_norm_set = _target_assets_normalized_set(target_assets)
+    ext_cat_g = (ext_catalog_name or "").strip()
+    ext_sch_g = (ext_schema_name or "").strip()
 
     db_pipelines: List[Dict[str, Any]] = []
     if pipeline_repo is not None:
@@ -1888,24 +1946,21 @@ async def delete_pipelines_for_removed_assets(
                     assets_not_in_db.append(asset)
                     continue
 
-            # Ambiguity guard: >1 pipeline for same source → refuse
-            if len(source_matches) > 1:
-                target_details = [
-                    f"  - pipeline '{r.get('pipeline_name', '?')}' → " f"target_table '{r.get('target_table', '?')}'"
-                    for r in source_matches
+            if target_norm_set:
+                source_matches = [
+                    p for p in source_matches if (p.get("target_table") or "").strip().lower() in target_norm_set
                 ]
-                raise ValueError(
-                    f"Cannot remove source asset '{asset}' from share "
-                    f"'{share_name}': {len(source_matches)} pipelines use "
-                    f"this source with different targets.\n\n" + "\n".join(target_details) + "\n\n"
-                    "To remove a specific pipeline, use "
-                    "'target_assets_to_remove' with the 3-tier target name.\n\n"
-                    "Example:\n"
-                    "  target_assets_to_remove:\n"
-                    + "".join(f"    - {r.get('target_table', 'ext_cat.ext_sch.target')}\n" for r in source_matches)
-                )
+            source_matches = [p for p in source_matches if p.get("pipeline_id") not in already_deleted_db_ids]
+            if not source_matches:
+                continue
 
-            logger.debug(f"Matched removed asset '{asset}' by source_table (1 pipeline)")
+            source_matches = _narrow_pipeline_source_matches_with_yaml_or_raise(
+                source_matches, asset, share_name, yaml_pipelines, ext_cat_g, ext_sch_g
+            )
+            if not source_matches:
+                continue
+
+            logger.debug(f"Matched removed asset '{asset}' by source_table ({len(source_matches)} pipeline(s))")
 
             for row in source_matches:
                 db_id = row.get("pipeline_id")
@@ -2427,7 +2482,7 @@ async def refresh_and_attach_pipeline_targets(
     skip_refresh: List[Dict[str, Any]] = []
 
     def _target_table_exists_in_databricks(full_table_name: str) -> bool:
-        """Check whether a fully-qualified table already exists in Databricks."""
+        """Check whether a fully-qualified UC object exists (any common table_type)."""
         if not full_table_name or full_table_name.count(".") < 2:
             return False
         try:
@@ -2439,9 +2494,12 @@ async def refresh_and_attach_pipeline_targets(
 
             token = get_auth_token(datetime.now(timezone.utc))[0]
             wc = WorkspaceClient(host=workspace_url, token=token)
-            wc.tables.get(full_name=full_table_name)
+            info = wc.tables.get(full_name=full_table_name)
+            ttype = str(getattr(info, "table_type", "") or "").upper() or "UNKNOWN"
+            logger.debug(f"UC target '{full_table_name}' exists (table_type={ttype})")
             return True
-        except Exception:
+        except Exception as exc:
+            logger.debug(f"tables.get failed for pipeline target '{full_table_name}': " f"{type(exc).__name__}: {exc}")
             return False
 
     # Parallel existence checks for all pipeline target tables
@@ -2551,6 +2609,9 @@ async def refresh_and_attach_pipeline_targets(
             if token_refresh_counter >= 300:
                 token_refresh_counter = 0
                 try:
+                    from datetime import datetime
+                    from datetime import timezone
+
                     from dbrx_api.dbrx_auth.token_gen import get_auth_token as _get_token
 
                     _session_token = _get_token(datetime.now(timezone.utc))[0]
@@ -2738,7 +2799,14 @@ async def refresh_and_attach_pipeline_targets(
                 )
                 continue
 
-            single_obj = _assets_to_objects_dict([target_table])
+            single_obj = classify_single_asset_for_share_add(target_table, workspace_url)
+            if (
+                not single_obj["tables"]
+                and not single_obj["views"]
+                and not single_obj["schemas"]
+                and not single_obj["streaming_tables"]
+            ):
+                single_obj = _assets_to_objects_dict([target_table])
             add_result = add_data_object_to_share(
                 dltshr_workspace_url=workspace_url,
                 share_name=share_name,
@@ -2763,7 +2831,19 @@ async def refresh_and_attach_pipeline_targets(
 
             successfully_attached.setdefault(share_name, []).append(target_table)
             share_rollback_list.append(
-                ("updated", share_name, single_obj, {"tables": [], "views": [], "schemas": []}, [], [])
+                (
+                    "updated",
+                    share_name,
+                    single_obj,
+                    {
+                        "tables": [],
+                        "views": [],
+                        "schemas": [],
+                        "streaming_tables": [],
+                    },
+                    [],
+                    [],
+                )
             )
             logger.success(f"Pipeline '{pipeline_name}': attached '{target_table}' " f"to share '{share_name}'")
 

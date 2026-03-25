@@ -18,6 +18,7 @@ from typing import Set
 from uuid import UUID
 from uuid import uuid4
 
+from dbrx_api.dltshr.share import all_share_asset_fqns
 from dbrx_api.dltshr.share import get_share_objects
 from dbrx_api.jobs.dbrx_pipelines import create_dlt_pipeline_cluster
 from dbrx_api.jobs.dbrx_pipelines import create_dlt_pipeline_serverless
@@ -140,6 +141,33 @@ def _scrub_removed_targets(
                 f"revoked target(s) from share_db_entries before DB persist"
             )
             sde["share_assets"] = _after
+
+
+def _refresh_share_assets_from_databricks(
+    share_db_entries: List[Dict[str, Any]],
+    workspace_url: str,
+) -> None:
+    """Overwrite share_assets from live Databricks state before DB persist.
+
+    Uses :func:`all_share_asset_fqns` so streaming tables, materialized views,
+    and other share object types match the workspace (not only TABLE/VIEW/SCHEMA).
+    """
+    for sde in share_db_entries:
+        sn = (sde.get("share_name") or "").strip()
+        if not sn:
+            continue
+        try:
+            _actual = get_share_objects(share_name=sn, dltshr_workspace_url=workspace_url)
+            _assets = all_share_asset_fqns(_actual)
+            _prev = sde.get("share_assets") or []
+            if set(_assets) != set(_prev):
+                logger.info(
+                    f"Share '{sn}': refreshed share_assets from Databricks "
+                    f"({len(_prev)} → {len(_assets)} asset(s))"
+                )
+            sde["share_assets"] = _assets
+        except Exception as ex:
+            logger.warning(f"Share '{sn}': failed to re-read from Databricks, keeping current list: {ex}")
 
 
 async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
@@ -427,6 +455,11 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                 _resolved_targets = list(
                     set(item.get("removed_target_assets", [])) | set(item.get("target_assets", []))
                 )
+                _share_cfg_pipes: dict = {}
+                for _sc in config.get("share", []):
+                    if _sc.get("name") == item["share_name"]:
+                        _share_cfg_pipes = _sc
+                        break
                 deleted_pipelines = await delete_pipelines_for_removed_assets(
                     workspace_url=workspace_url,
                     share_name=item["share_name"],
@@ -436,6 +469,7 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                     ext_schema_name=item.get("ext_schema_name"),
                     share_repo=share_repo,
                     target_assets=_resolved_targets or None,
+                    yaml_pipelines=_share_cfg_pipes.get("pipelines") if _share_cfg_pipes else None,
                 )
                 if deleted_pipelines:
                     updated_resources.setdefault("deleted_pipelines", []).extend(deleted_pipelines)
@@ -450,15 +484,22 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                     set(item.get("removed_target_assets", [])) | set(item.get("target_assets", []))
                 )
                 _share_delete_all = False
+                _share_cfg_matched: dict = {}
                 # Check if any share config has delete_all=True
                 for _sc in config.get("share", []):
-                    if _sc.get("name") == item["share_name"] and _sc.get("delete_all", False):
-                        _share_delete_all = True
+                    if _sc.get("name") == item["share_name"]:
+                        _share_cfg_matched = _sc
+                        if _sc.get("delete_all", False):
+                            _share_delete_all = True
                         break
+                _delta_for_jobs = (_share_cfg_matched.get("delta_share") or {}) if _share_cfg_matched else {}
+                _prefix_jobs = (_delta_for_jobs.get("prefix_assetname") or "").strip()
                 try:
                     from dbrx_api.workflow.db.repository_job import JobRepository
                     from dbrx_api.workflow.orchestrator.job_flow import delete_jobs_for_removed_assets
-
+                except ImportError:
+                    pass  # Job repository / job flow optional in minimal installs
+                else:
                     job_repo = JobRepository(pool) if hasattr(pool, "acquire") else None
                     if job_repo:
                         _job_removal_share_id = await _resolve_share_id_for_job_removal(
@@ -475,6 +516,10 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                             job_repo=job_repo,
                             delete_all=_share_delete_all,
                             share_id=_job_removal_share_id,
+                            yaml_jobs=_share_cfg_matched.get("jobs") if _share_cfg_matched else None,
+                            ext_catalog_name=str(item.get("ext_catalog_name") or ""),
+                            ext_schema_name=str(item.get("ext_schema_name") or ""),
+                            prefix_assetname=_prefix_jobs,
                         )
                         if deleted_jobs:
                             updated_resources.setdefault("deleted_jobs", []).extend(deleted_jobs)
@@ -482,10 +527,6 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                                 f"Deleted {len(deleted_jobs)} job(s) for removed assets "
                                 f"from share '{item['share_name']}': {deleted_jobs}"
                             )
-                except ImportError:
-                    pass  # Job flow not available
-                except Exception as job_del_err:
-                    logger.warning(f"Job deletion for removed assets failed: {job_del_err}")
 
             # Build a per-share set of resolved target assets that were removed.
             # Used to defensively scrub share_db_entries before every DB persist
@@ -510,9 +551,7 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                                 share_name=sde["share_name"],
                                 dltshr_workspace_url=workspace_url,
                             )
-                            sde["share_assets"] = (
-                                _actual.get("tables", []) + _actual.get("views", []) + _actual.get("schemas", [])
-                            )
+                            sde["share_assets"] = all_share_asset_fqns(_actual)
                         except Exception as _re_err:
                             logger.warning(
                                 f"Failed to re-read share objects for "
@@ -654,6 +693,7 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                 # soft-deleting a pre-existing share's DB record during rollback
                 # would incorrectly mark it as deleted.
                 if share_db_entries:
+                    _refresh_share_assets_from_databricks(share_db_entries, workspace_url)
                     _scrub_removed_targets(share_db_entries, _removed_targets_by_share)
                     share_name_to_id = await persist_shares_to_db(
                         share_db_entries,
@@ -768,6 +808,7 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
 
             # Re-persist shares to DB with updated share_assets (scrub removed targets)
             if share_db_entries:
+                _refresh_share_assets_from_databricks(share_db_entries, workspace_url)
                 _scrub_removed_targets(share_db_entries, _removed_targets_by_share)
                 share_name_to_id = await persist_shares_to_db(
                     share_db_entries,

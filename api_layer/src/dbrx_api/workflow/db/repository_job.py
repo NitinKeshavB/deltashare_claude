@@ -5,6 +5,7 @@ Repository for Databricks job CRUD operations with SCD Type 2 tracking.
 Mirrors PipelineRepository pattern for consistency.
 """
 
+from datetime import datetime
 from typing import Any
 from typing import Dict
 from typing import List
@@ -235,6 +236,35 @@ class JobRepository(BaseRepository):
             skip_if_unchanged=skip_if_unchanged,
         )
 
+    async def update_initial_run_status_in_place(
+        self,
+        job_id: UUID,
+        status: str,
+        run_at: Optional[datetime] = None,
+        initial_run_error: Optional[str] = None,
+    ) -> None:
+        """Update initial-run outcome columns without creating a new SCD2 version.
+
+        Used after polling so provisioning does not expire/insert solely to reflect
+        COMPLETED/FAILED. Config changes still go through ``upsert_from_config``.
+        """
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                """
+                UPDATE deltashare.jobs
+                SET initial_run_status = $1,
+                    initial_run_at = $2,
+                    initial_run_error = $3
+                WHERE job_id = $4
+                  AND is_current = true
+                  AND is_deleted = false
+                """,
+                status,
+                run_at,
+                initial_run_error,
+                job_id,
+            )
+
     # ── Query methods ────────────────────────────────────────────────────
 
     async def list_by_job_name(
@@ -322,6 +352,27 @@ class JobRepository(BaseRepository):
                 SELECT * FROM deltashare.jobs
                 WHERE target_asset = $1 AND is_current = true {deleted_filter}
                 ORDER BY job_name
+                """,
+                target_asset,
+            )
+            return [_normalize_row(dict(row)) for row in rows]
+
+    async def list_active_by_target_asset_with_share_name(
+        self,
+        target_asset: str,
+    ) -> List[Dict[str, Any]]:
+        """Get active job records for a target asset, enriched with share_name via JOIN."""
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT j.*, s.share_name
+                FROM deltashare.jobs j
+                LEFT JOIN deltashare.shares s
+                    ON s.share_id = j.share_id AND s.is_current = true AND s.is_deleted = false
+                WHERE j.target_asset = $1
+                  AND j.is_current = true
+                  AND j.is_deleted = false
+                ORDER BY j.job_name
                 """,
                 target_asset,
             )

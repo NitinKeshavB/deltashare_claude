@@ -560,7 +560,7 @@ async def persist_shares_to_db(
                 _revoked = (removed_targets_by_share or {}).get(share_name, set())
                 if _revoked and entry.get("share_assets"):
                     _before_len = len(entry["share_assets"])
-                    entry["share_assets"] = [a for a in entry["share_assets"] if a not in _revoked]
+                    entry["share_assets"] = [a for a in entry["share_assets"] if a.strip().lower() not in _revoked]
                     _scrubbed = _before_len - len(entry["share_assets"])
                     if _scrubbed:
                         logger.info(

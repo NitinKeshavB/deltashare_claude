@@ -22,21 +22,41 @@ For UPDATE strategy, use the **explicit approach** (`share_assets_to_add`, `shar
 | `sample_sharepack_update.yaml` | UPDATE | Explicit add/remove, `target_assets_to_remove`, schedule transitions, notification management, `reuse: true` |
 | `sample_sharepack_delete.yaml` | DELETE | Name-only teardown with cross-share protection documentation |
 
-### Job Templates (Databricks Merge Jobs)
+### Mixed Pipeline + Job Templates (recommended for new shares)
 
 | File | Strategy | Description |
 |------|----------|-------------|
-| `sample_new_shares_with_jobs.yaml` | NEW | Incremental (SCD1/SCD2), full refresh, schema discovery, object_overrides, cluster, reuse, mixed pipelines+jobs |
+| `sample_new_mixed_pipelines_and_jobs.yaml` | NEW | D2O/D2D recipients, pipelines (SCD1/SCD2, custom catalog), jobs (full_refresh, SCD1, schema discovery), governance rules |
+| `sample_update_mixed_pipelines_and_jobs.yaml` | UPDATE | Schedule changes, notification add/remove, asset removal (source + target), load strategy upgrade, schema job updates |
+| `sample_delete_mixed_pipelines_and_jobs.yaml` | DELETE | Source-based removal, target-based removal, schema bulk delete, cross-share protection |
+
+### Job-Only Templates (Databricks Merge Jobs)
+
+| File | Strategy | Description |
+|------|----------|-------------|
+| `sample_new_shares_with_jobs.yaml` | NEW | Incremental (SCD1/SCD2), full refresh, schema discovery, object_overrides, cluster, reuse |
 | `sample_update_shares_with_jobs.yaml` | UPDATE | Schedule, notifications, tags, compute switch, load strategy upgrade (_v2), asset add/remove |
 | `sample_delete_shares_with_jobs.yaml` | DELETE | 3-tier removal, target-based, schema bulk with `delete_all: true`, cross-share protection |
 
 ## Excel Templates
 
-| File | Strategy | Description |
-|------|----------|-------------|
-| `sample_sharepack_new.xlsx` | NEW | Full config with all recipient/share/pipeline combinations |
-| `sample_sharepack_update.xlsx` | UPDATE | Incremental changes, `target_assets_to_remove`, notification_to_add/remove, schedule actions |
-| `sample_sharepack_delete.xlsx` | DELETE | Name-only config for teardown |
+### Mixed Pipeline + Job Excel Templates
+
+| File | Strategy | Sheets | Description |
+|------|----------|--------|-------------|
+| `sample_new_mixed_pipelines_and_jobs.xlsx` | NEW | Metadata, Recipients, Shares, Pipelines, Jobs | D2O/D2D recipients, SCD1/SCD2 pipelines, full_refresh/SCD1/schema jobs |
+| `sample_update_mixed_pipelines_and_jobs.xlsx` | UPDATE | Metadata, Recipients, Shares, Pipelines, Jobs | Schedule changes, notification add/remove, asset removal, job updates |
+| `sample_delete_mixed_pipelines_and_jobs.xlsx` | DELETE | Metadata, Recipients, Shares | Source-based removal, target-based removal, recipient deletion |
+
+### Excel Sheet Structure
+
+| Sheet | Columns | Notes |
+|-------|---------|-------|
+| **Metadata** | Key, Value | key-value pairs (row per field) |
+| **Recipients** | name, type, description, recipient_databricks_org, recipient_ips, token_expiry, token_rotation | IPs comma-separated |
+| **Shares** | share_name, asset, recipient, ext_catalog_name, ext_schema_name, prefix_assetname, share_tags | Multiple rows per share (one per asset/recipient) |
+| **Pipelines** | share_name, name_prefix, source_asset, target_asset, scd_type, key_columns, schedule_type, cron, timezone, serverless, notification, notification_type, tags, ext_catalog_name, ext_schema_name, reuse | Tags as `key:value` comma-separated |
+| **Jobs** | share_name, job_name_prefix, source_asset, target_asset, scd_type, key_columns, watermark_column, schedule_cron, schedule_timezone, serverless, notification, notification_type, tags, ext_catalog_name, ext_schema_name, reuse | Schema jobs: leave target_asset empty |
 
 ## Key Features Covered
 
