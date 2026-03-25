@@ -637,6 +637,42 @@ async def _process_share(
         share_ids_being_deleted=share_ids_being_deleted,
     )
 
+    # Delete all jobs for this share — reuses _delete_single_job which handles:
+    # revoke from share → (cross-share: soft-delete only) or (full: drop table → delete job → soft-delete)
+    try:
+        from dbrx_api.workflow.db.repository_job import JobRepository
+        from dbrx_api.workflow.orchestrator.job_flow import _delete_single_job
+
+        job_repo = JobRepository(pipeline_repo.pool)
+        db_jobs = await job_repo.list_by_share_name(share_name, include_deleted=False)
+        if db_jobs:
+            logger.info(
+                "Share '{}': deleting {} job(s) via _delete_single_job (revoke + cleanup)",
+                share_name,
+                len(db_jobs),
+            )
+            _deleted_job_names: list = []
+            for job_rec in db_jobs:
+                try:
+                    await _delete_single_job(
+                        workspace_url,
+                        job_rec,
+                        share_name,
+                        _deleted_job_names,
+                        job_repo,
+                        share_ids_being_deleted=share_ids_being_deleted,
+                    )
+                except Exception as single_job_err:
+                    logger.warning("Failed to delete job '{}': {}", job_rec.get("job_name", "?"), single_job_err)
+            if _deleted_job_names:
+                logger.info(
+                    "Deleted {} job(s) for share '{}': {}", len(_deleted_job_names), share_name, _deleted_job_names
+                )
+    except ImportError:
+        pass  # Job module not available
+    except Exception as job_cleanup_err:
+        logger.warning("Job cleanup for share '{}' failed: {}", share_name, job_cleanup_err)
+
     await _delete_share_record(
         share_name,
         workspace_url,

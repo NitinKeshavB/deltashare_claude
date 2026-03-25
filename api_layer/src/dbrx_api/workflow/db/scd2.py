@@ -85,45 +85,30 @@ def _compare_fields(
         # Handle JSON fields (convert to comparable format)
         import json
 
-        # Check if either value is JSON (dict, list, or JSON string)
-        is_json_field = False
-        new_parsed = None
-        current_parsed = None
+        def _to_python(val):
+            """Normalize a value to native Python for comparison.
 
-        # Try to detect and parse JSON values
-        if isinstance(new_value, (list, dict)):
-            # New value is already a dict/list
-            new_parsed = new_value
-            is_json_field = True
-        elif isinstance(new_value, str):
-            # New value might be a JSON string - try to parse it
-            try:
-                new_parsed = json.loads(new_value)
-                is_json_field = True
-            except (json.JSONDecodeError, TypeError, ValueError):
-                # Not JSON, treat as regular string
-                pass
-
-        if is_json_field:
-            # Parse current value as well
-            if isinstance(current_value, (list, dict)):
-                current_parsed = current_value
-            elif isinstance(current_value, str):
+            Handles: dict, list (already native), JSON strings (legacy
+            double-encoded), and None.  Returns (parsed_value, is_json).
+            """
+            if isinstance(val, (dict, list)):
+                return val, True
+            if isinstance(val, str):
                 try:
-                    current_parsed = json.loads(current_value)
+                    parsed = json.loads(val)
+                    if isinstance(parsed, (dict, list)):
+                        return parsed, True
                 except (json.JSONDecodeError, TypeError, ValueError):
-                    # Current value is not valid JSON, treat as mismatch
-                    logger.debug(f"Field '{field_name}' changed: {current_value} → {new_value}")
-                    return True
-            elif current_value is None:
-                # Compare None with parsed JSON value
-                current_parsed = None
-            else:
-                current_parsed = current_value
+                    pass
+            return val, False
 
-            # Compare parsed JSON objects using normalized strings
-            new_normalized = json.dumps(new_parsed, sort_keys=True)
-            current_normalized = json.dumps(current_parsed, sort_keys=True)
+        new_parsed, new_is_json = _to_python(new_value)
+        current_parsed, current_is_json = _to_python(current_value)
+
+        if new_is_json or current_is_json:
+            # At least one side is JSON-like — compare as normalized JSON
+            new_normalized = json.dumps(new_parsed, sort_keys=True, default=str)
+            current_normalized = json.dumps(current_parsed, sort_keys=True, default=str)
 
             if new_normalized != current_normalized:
                 logger.debug(f"Field '{field_name}' changed: {current_normalized} → {new_normalized}")

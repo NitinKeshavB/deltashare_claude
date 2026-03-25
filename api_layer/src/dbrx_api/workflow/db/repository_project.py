@@ -17,6 +17,23 @@ from dbrx_api.workflow.db.scd2 import _normalize_row
 from loguru import logger
 
 
+def _ensure_list(val):
+    """Normalize to list: None→[], list pass-through, JSON string→parsed list."""
+    import json
+
+    if val is None:
+        return []
+    if isinstance(val, list):
+        return val
+    if isinstance(val, str):
+        try:
+            parsed = json.loads(val)
+            return parsed if isinstance(parsed, list) else []
+        except (json.JSONDecodeError, TypeError, ValueError):
+            return []
+    return []
+
+
 class ProjectRepository(BaseRepository):
     """Project repository with domain-specific queries."""
 
@@ -52,13 +69,11 @@ class ProjectRepository(BaseRepository):
         Returns:
             record_id (UUID) of created version
         """
-        import json
-
         fields = {
             "project_name": project_name,
             "tenant_id": tenant_id,
-            "approver": json.dumps(approver or []),
-            "configurator": json.dumps(configurator or []),
+            "approver": approver or [],
+            "configurator": configurator or [],
             "description": description or "",
             "client": client,
             "requestor_email": requestor_email,
@@ -74,8 +89,6 @@ class ProjectRepository(BaseRepository):
         **kwargs,
     ) -> UUID:
         """Update an existing project's mutable fields. Non-None kwargs override existing values."""
-        import json
-
         current = await self.get_current(project_id)
         if not current:
             raise ValueError(f"Project {project_id} not found")
@@ -83,10 +96,12 @@ class ProjectRepository(BaseRepository):
         fields = {
             "project_name": kwargs.get("project_name") or current.get("project_name", ""),
             "tenant_id": current.get("tenant_id"),
-            "approver": json.dumps(kwargs["approver"]) if "approver" in kwargs else current.get("approver", "[]"),
-            "configurator": json.dumps(kwargs["configurator"])
+            "approver": _ensure_list(kwargs["approver"])
+            if "approver" in kwargs
+            else _ensure_list(current.get("approver")),
+            "configurator": _ensure_list(kwargs["configurator"])
             if "configurator" in kwargs
-            else current.get("configurator", "[]"),
+            else _ensure_list(current.get("configurator")),
             "description": kwargs.get("description") if "description" in kwargs else current.get("description", ""),
             "client": kwargs.get("client") if "client" in kwargs else current.get("client"),
             "requestor_email": kwargs.get("requestor_email")

@@ -69,13 +69,20 @@ def parse_excel(file_content: Union[bytes, BinaryIO]) -> SharePackConfig:
     # Parse Pipelines sheet (optional)
     pipelines_by_share = _parse_pipelines_sheet(wb)
 
-    # Attach pipelines to shares
+    # Parse Jobs sheet (optional)
+    jobs_by_share = _parse_jobs_sheet(wb)
+
+    # Attach pipelines and jobs to shares
     for share in shares:
         share_name = share["name"]
         if share_name in pipelines_by_share:
             share["pipelines"] = pipelines_by_share[share_name]
         else:
             share["pipelines"] = []
+        if share_name in jobs_by_share:
+            share["jobs"] = jobs_by_share[share_name]
+        else:
+            share["jobs"] = []
 
     # Construct final dict
     config_dict = {
@@ -299,3 +306,76 @@ def _parse_pipelines_sheet(wb) -> dict:
         pipelines_dict[share_name].append(pipeline)
 
     return pipelines_dict
+
+
+def _parse_jobs_sheet(wb) -> dict:
+    """Parse Jobs sheet (grouped by share_name).
+
+    Expected columns: share_name, job_name_prefix, source_asset, target_asset,
+    scd_type (or load_strategy), key_columns, watermark_column, schedule_cron, schedule_timezone,
+    notification, notification_type, tags, serverless, cluster_config,
+    ext_catalog_name, ext_schema_name, reuse
+    """
+    if "Jobs" not in wb.sheetnames:
+        logger.debug("Jobs sheet not found - shares will have no jobs")
+        return {}
+
+    sheet = wb["Jobs"]
+    headers = [cell.value for cell in sheet[1]]
+
+    jobs_dict = {}  # share_name -> list of job configs
+
+    for row in sheet.iter_rows(min_row=2, values_only=True):
+        if row[0] is None:
+            continue
+
+        row_dict = {}
+        for i, header in enumerate(headers):
+            if header is None:
+                continue
+            value = row[i] if i < len(row) else None
+            header_clean = header.strip().lower().replace(" ", "_")
+            row_dict[header_clean] = value if value is not None else ""
+
+        share_name = row_dict.get("share_name")
+        if not share_name:
+            continue
+
+        # Build schedule
+        cron = str(row_dict.get("schedule_cron", "")).strip()
+        tz = str(row_dict.get("schedule_timezone", "UTC")).strip() or "UTC"
+        schedule = {"cron": cron, "timezone": tz} if cron else None
+
+        # Build job config
+        job = {
+            "job_name_prefix": row_dict.get("job_name_prefix", "job"),
+            "source_asset": str(row_dict.get("source_asset", "")).strip(),
+            "scd_type": str(row_dict.get("scd_type") or row_dict.get("load_strategy") or "").strip().lower() or None,
+            "key_columns": str(row_dict.get("key_columns", "")).strip() or None,
+            "watermark_column": str(row_dict.get("watermark_column", "")).strip() or None,
+            "schedule": schedule,
+            "notification": [n.strip() for n in str(row_dict.get("notification", "")).split(",") if n.strip()],
+            "notification_type": [
+                t.strip() for t in str(row_dict.get("notification_type", "failure,success")).split(",") if t.strip()
+            ],
+            "tags": dict(item.split(":") for item in str(row_dict.get("tags", "")).split(",") if ":" in item),
+            "serverless": str(row_dict.get("serverless", "true")).strip().lower() in ("true", "yes", "1"),
+            "reuse": str(row_dict.get("reuse", "false")).strip().lower() in ("true", "yes", "1"),
+        }
+
+        # Optional overrides
+        target_asset = str(row_dict.get("target_asset", "")).strip()
+        if target_asset:
+            job["target_asset"] = target_asset
+        ext_cat = str(row_dict.get("ext_catalog_name", "")).strip()
+        if ext_cat:
+            job["ext_catalog_name"] = ext_cat
+        ext_sch = str(row_dict.get("ext_schema_name", "")).strip()
+        if ext_sch:
+            job["ext_schema_name"] = ext_sch
+
+        if share_name not in jobs_dict:
+            jobs_dict[share_name] = []
+        jobs_dict[share_name].append(job)
+
+    return jobs_dict

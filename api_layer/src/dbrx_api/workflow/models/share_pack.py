@@ -309,6 +309,10 @@ class DeltaShareConfig(BaseModel):
 
     ext_catalog_name: str  # Target catalog name
     ext_schema_name: str  # Target schema name
+    prefix_assetname: str = Field(
+        default="",
+        description="Optional prefix for derived job/pipeline target table names (e.g. ds_)",
+    )
     tags: List[str] = Field(default_factory=list)  # Tags for target tables
 
     @field_validator("ext_catalog_name", "ext_schema_name")
@@ -318,6 +322,14 @@ class DeltaShareConfig(BaseModel):
         if not v or not v.strip():
             raise ValueError("Catalog and schema names cannot be empty")
         return v.strip()
+
+    @field_validator("prefix_assetname")
+    @classmethod
+    def validate_prefix_assetname(cls, v: str) -> str:
+        """Normalize prefix (strip); empty string means no prefix."""
+        if v is None:
+            return ""
+        return str(v).strip()
 
 
 class CronSchedule(BaseModel):
@@ -352,13 +364,13 @@ class PipelineConfig(BaseModel):
     notification_type: List[str] = Field(
         default_factory=lambda: ["start", "failure", "success"],
     )
-    notification_to_add: Optional[List[str]] = Field(
+    notification_to_add: Optional[Union[List[str], Dict[str, List[str]]]] = Field(
         default=None,
-        description="Emails/AD groups to append to existing notification recipients (UPDATE strategy)",
+        description="Emails to append. List (uses notification_type) or dict: {on_success: [...]}",
     )
-    notification_to_remove: Optional[Dict[str, List[str]]] = Field(
+    notification_to_remove: Optional[Union[List[str], Dict[str, List[str]]]] = Field(
         default=None,
-        description="Emails/AD groups to remove, keyed by type: {on_failure: [...], on_start: [...], on_success: [...]}",
+        description="Emails to remove. List (uses notification_type) or dict: {on_failure: [...]}",
     )
     tags: Dict[str, str] = Field(default_factory=dict)  # Key-value tags
     serverless: bool = True  # Use serverless compute (default: True)
@@ -400,16 +412,34 @@ class PipelineConfig(BaseModel):
             raise ValueError(f"Invalid notification_type(s): {invalid}. Allowed: {sorted(allowed)}")
         return v
 
-    @field_validator("notification_to_remove")
+    @field_validator("notification_to_add")
     @classmethod
-    def validate_notification_to_remove(cls, v: Optional[Dict[str, List[str]]]) -> Optional[Dict[str, List[str]]]:
-        """Validate notification_to_remove keys are valid event types."""
+    def validate_notification_to_add(
+        cls, v: Optional[Union[List[str], Dict[str, List[str]]]]
+    ) -> Optional[Union[List[str], Dict[str, List[str]]]]:
+        """Validate notification_to_add. Accepts list or dict keyed by event type."""
         if v is None:
             return v
-        allowed_keys = {"on_failure", "on_start", "on_success"}
-        invalid = [k for k in v if k not in allowed_keys]
-        if invalid:
-            raise ValueError(f"Invalid notification_to_remove key(s): {invalid}. " f"Allowed: {sorted(allowed_keys)}")
+        if isinstance(v, dict):
+            allowed_keys = {"on_failure", "on_start", "on_success"}
+            invalid = [k for k in v if k not in allowed_keys]
+            if invalid:
+                raise ValueError(f"Invalid notification_to_add key(s): {invalid}. Allowed: {sorted(allowed_keys)}")
+        return v
+
+    @field_validator("notification_to_remove")
+    @classmethod
+    def validate_notification_to_remove(
+        cls, v: Optional[Union[List[str], Dict[str, List[str]]]]
+    ) -> Optional[Union[List[str], Dict[str, List[str]]]]:
+        """Validate notification_to_remove. Accepts list or dict keyed by event type."""
+        if v is None:
+            return v
+        if isinstance(v, dict):
+            allowed_keys = {"on_failure", "on_start", "on_success"}
+            invalid = [k for k in v if k not in allowed_keys]
+            if invalid:
+                raise ValueError(f"Invalid notification_to_remove key(s): {invalid}. Allowed: {sorted(allowed_keys)}")
         return v
 
     @field_validator("name_prefix")
@@ -559,8 +589,10 @@ class ShareConfig(BaseModel):
 
     delta_share: Optional[
         DeltaShareConfig
-    ] = None  # Target workspace config (required when pipelines present; optional if no pipelines)
+    ] = None  # Target workspace config (required when pipelines or jobs present; optional if neither)
     pipelines: List[PipelineConfig] = Field(default_factory=list)  # Pipeline configs
+    jobs: List["JobConfig"] = Field(default_factory=list)  # Job configs (mutually exclusive with pipelines per asset)
+    delete_all: bool = False  # Required for 2-tier schema removal in share_assets_to_remove
 
     class Config:
         populate_by_name = True  # Allow both 'description' and 'comment'
@@ -723,6 +755,47 @@ class ShareConfig(BaseModel):
 
         return self
 
+    @model_validator(mode="after")
+    def validate_no_overlapping_sync_sources(self):
+        """Ensure no source_asset is covered by BOTH a pipeline and a job.
+
+        Only checks direct 3-tier FQN overlaps (same exact name used as both
+        pipeline and job source). 2-tier schema jobs that *contain* a 3-tier
+        pipeline source are allowed — the individual object is auto-skipped
+        during schema expansion (parser_factory + job_flow).
+        """
+        if not self.pipelines or not self.jobs:
+            return self
+
+        pipeline_assets = {p.source_asset.lower() for p in self.pipelines if p.source_asset}
+        job_assets = set()
+        for j in self.jobs:
+            if j.source_asset:
+                sa = j.source_asset.lower()
+                job_assets.add(sa)
+
+        # Check direct 3-tier overlaps only (same FQN as both pipeline and job source)
+        overlap = pipeline_assets & job_assets
+
+        # Check 2-tier pipeline covering a 3-tier job asset (unlikely but defensive)
+        pipeline_schemas = set()
+        for p in self.pipelines:
+            if p.source_asset and len(p.source_asset.split(".")) == 2:
+                pipeline_schemas.add(p.source_asset.lower())
+        for ja in job_assets:
+            for ps in pipeline_schemas:
+                if ja.startswith(ps + "."):
+                    overlap.add(ja)
+
+        if overlap:
+            raise ValueError(
+                f"Share '{self.name}': Source asset(s) cannot be synced by both a pipeline "
+                f"and a job: {sorted(overlap)}. Each asset must use exactly one sync mechanism.\n\n"
+                f"Move conflicting assets to either the 'pipelines' section or the 'jobs' section, not both."
+            )
+
+        return self
+
 
 # ════════════════════════════════════════════════════════════════════════════
 # Main Share Pack Model
@@ -782,3 +855,15 @@ class SharePackConfig(BaseModel):
                 duplicates = {name for name in share_names if share_names.count(name) > 1}
                 raise ValueError(f"Duplicate share names: {duplicates}")
         return self
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# Forward Reference Resolution
+# ════════════════════════════════════════════════════════════════════════════
+# JobConfig is defined in a separate module to keep models focused.
+# We import it here and rebuild ShareConfig so Pydantic resolves the
+# forward reference in jobs: List["JobConfig"].
+
+from dbrx_api.workflow.models.job import JobConfig  # noqa: E402
+
+ShareConfig.model_rebuild()

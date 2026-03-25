@@ -7,6 +7,7 @@ from typing import Any
 from typing import Dict
 from typing import List
 from typing import Optional
+from typing import Tuple
 
 try:
     from databricks.sdk import WorkspaceClient
@@ -1774,8 +1775,8 @@ def trigger_and_wait_pipeline_refresh(
     dltshr_workspace_url: str,
     pipeline_id: str,
     pipeline_name: str,
-    poll_interval_seconds: int = 30,
-    timeout_seconds: int = 1800,
+    poll_interval_seconds: int = 60,
+    timeout_seconds: int = 3600,
 ) -> Dict[str, Any]:
     """
     Trigger a full refresh of a DLT pipeline and poll until completion.
@@ -1890,6 +1891,94 @@ def trigger_and_wait_pipeline_refresh(
         return _result(False, f"Error: {str(e)}", "ERROR")
 
 
+# After start_update, list_updates may be briefly empty; retry before falling back to top-level IDLE poll.
+_UPDATE_ID_POST_START_ATTEMPTS = 15
+_UPDATE_ID_POST_START_SLEEP_SEC = 2
+# New update rows should have creation_time within this many ms of local time at start_update (clock skew).
+_UPDATE_ID_FRESH_WINDOW_MS = 120_000.0
+
+
+def _find_latest_update_id_since(
+    w_client: "WorkspaceClient",
+    pipeline_id: str,
+    min_creation_time_ms: float,
+) -> Tuple[str, float]:
+    """Return (update_id, creation_time_ms) of the newest row with creation_time >= min_creation_time_ms."""
+    best_id = ""
+    best_ct = -1.0
+    try:
+        page_token = None
+        for _ in range(5):
+            resp = w_client.pipelines.list_updates(
+                pipeline_id=pipeline_id,
+                max_results=100,
+                page_token=page_token,
+            )
+            for u in resp.updates or []:
+                uid = getattr(u, "update_id", None)
+                if not uid:
+                    continue
+                ct_raw = getattr(u, "creation_time", None)
+                ct = float(ct_raw) if isinstance(ct_raw, (int, float)) else 0.0
+                if ct >= min_creation_time_ms and ct >= best_ct:
+                    best_ct = ct
+                    best_id = str(uid)
+            page_token = getattr(resp, "next_page_token", None) or None
+            if not page_token:
+                break
+        return (best_id, best_ct)
+    except Exception:
+        return ("", -1.0)
+
+
+def _resolve_newest_pipeline_update_id(
+    w_client: "WorkspaceClient",
+    pipeline_id: str,
+    pipeline_name: str,
+) -> str:
+    """Pick the newest update_id from list_updates (no time filter — last-resort fallback).
+
+    Args:
+        w_client: Authenticated workspace client.
+        pipeline_id: Databricks pipeline id.
+        pipeline_name: Pipeline name (for logs).
+
+    Returns:
+        update_id string, or empty if none found.
+    """
+    try:
+        best_id = ""
+        best_ct = -1.0
+        page_token = None
+        for _ in range(10):
+            resp = w_client.pipelines.list_updates(
+                pipeline_id=pipeline_id,
+                max_results=100,
+                page_token=page_token,
+            )
+            for u in resp.updates or []:
+                uid = getattr(u, "update_id", None)
+                if not uid:
+                    continue
+                ct_raw = getattr(u, "creation_time", None)
+                ct = float(ct_raw) if isinstance(ct_raw, (int, float)) else 0.0
+                if ct >= best_ct:
+                    best_ct = ct
+                    best_id = str(uid)
+            page_token = getattr(resp, "next_page_token", None) or None
+            if not page_token:
+                break
+        if best_id:
+            logger.warning(
+                f"Pipeline '{pipeline_name}': using global newest update_id from list_updates "
+                f"(may not be this trigger if the pipeline has prior runs): {best_id}"
+            )
+        return best_id
+    except Exception as e:
+        logger.warning(f"Pipeline '{pipeline_name}': list_updates failed while resolving update_id: {e}")
+        return ""
+
+
 def trigger_pipeline_refresh_no_wait(
     dltshr_workspace_url: str,
     pipeline_id: str,
@@ -1937,10 +2026,58 @@ def trigger_pipeline_refresh_no_wait(
                 }
 
         logger.info(f"Triggering full refresh for pipeline '{pipeline_name}' (id={pipeline_id})")
+        t_before_ms = time.time() * 1000.0
         start_resp = w_client.pipelines.start_update(pipeline_id=pipeline_id, full_refresh=True)
         update_id = getattr(start_resp, "update_id", "") or ""
+        # Wide floor: ignore very old history; newest row in window is our candidate.
+        list_floor_ms = t_before_ms - 3_600_000.0
+
+        if not update_id:
+            # start_update sometimes omits update_id; list_updates can be empty briefly, or only show
+            # prior runs until the new row appears. Prefer an update "fresh" vs t_before_ms; on last
+            # attempt accept the newest in-window row to avoid empty update_id.
+            for attempt in range(_UPDATE_ID_POST_START_ATTEMPTS):
+                if attempt > 0:
+                    time.sleep(_UPDATE_ID_POST_START_SLEEP_SEC)
+                else:
+                    time.sleep(1.0)
+
+                found_id, found_ct = _find_latest_update_id_since(w_client, pipeline_id, list_floor_ms)
+                if not found_id:
+                    continue
+
+                last_chance = attempt >= _UPDATE_ID_POST_START_ATTEMPTS - 1
+                fresh = found_ct >= (t_before_ms - _UPDATE_ID_FRESH_WINDOW_MS)
+                if fresh or last_chance:
+                    update_id = found_id
+                    if not fresh and last_chance:
+                        logger.warning(
+                            f"Pipeline '{pipeline_name}': using newest list_updates row as update_id "
+                            f"(not within {_UPDATE_ID_FRESH_WINDOW_MS}ms of trigger — may be stale): "
+                            f"{update_id}"
+                        )
+                    elif attempt == 0:
+                        logger.warning(
+                            f"Pipeline '{pipeline_name}': start_update returned no update_id; "
+                            f"resolved new run via list_updates: {update_id}"
+                        )
+                    else:
+                        logger.info(
+                            f"Pipeline '{pipeline_name}': resolved update_id after "
+                            f"{attempt} wait(s) (~{attempt * _UPDATE_ID_POST_START_SLEEP_SEC}s): {update_id}"
+                        )
+                    break
+
+        if not update_id:
+            update_id = _resolve_newest_pipeline_update_id(w_client, pipeline_id, pipeline_name)
+
         if update_id:
             logger.info(f"Pipeline '{pipeline_name}': refresh update_id={update_id}")
+        else:
+            logger.warning(
+                f"Pipeline '{pipeline_name}': refresh triggered but no update_id from start_update "
+                f"or list_updates — polling will use top-level pipeline state (may mis-detect IDLE)"
+            )
         return {
             "triggered": True,
             "pipeline_name": pipeline_name,
@@ -1998,7 +2135,7 @@ def poll_pipeline_state(
                             return "STARTING"
                         return state_str
             except Exception as upd_err:
-                logger.debug(
+                logger.warning(
                     f"poll_pipeline_state: update-level poll failed for "
                     f"{pipeline_id}/{update_id}: {upd_err}. Falling back to pipeline state."
                 )

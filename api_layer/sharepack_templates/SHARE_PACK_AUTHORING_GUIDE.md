@@ -14,8 +14,9 @@ Complete reference for authoring Share Pack YAML/Excel files for the **NEW**, **
 6. [Recipient Configuration](#recipient-configuration)
 7. [Share Configuration](#share-configuration)
 8. [Pipeline Configuration](#pipeline-configuration)
-9. [Validation Rules](#validation-rules)
-10. [Complete Examples](#complete-examples)
+9. [Job Configuration](#job-configuration)
+10. [Validation Rules](#validation-rules)
+11. [Complete Examples](#complete-examples)
 
 ---
 
@@ -23,9 +24,11 @@ Complete reference for authoring Share Pack YAML/Excel files for the **NEW**, **
 
 | Strategy | Purpose | Config Format |
 |----------|---------|---------------|
-| **NEW** | Create shares, recipients, and pipelines from scratch | Full YAML with recipients, shares, pipelines |
+| **NEW** | Create shares, recipients, pipelines, and/or jobs from scratch | Full YAML with recipients, shares, pipelines/jobs |
 | **UPDATE** | Modify existing resources selectively (add/remove assets, update configs) | Full YAML; only specified sections are changed |
-| **DELETE** | Remove shares, recipients, and their pipelines | Name-only config: recipient names, share names |
+| **DELETE** | Remove shares, recipients, and their pipelines/jobs | Name-only config: recipient names, share names |
+
+> **Pipelines vs Jobs:** Pipelines use DLT (require CDF on source). Jobs use merge incremental/full refresh (work with any table, view, or schema). A share can use both — each source asset must be in one or the other, not both.
 
 ---
 
@@ -317,6 +320,127 @@ schedule:
 ```yaml
 schedule: "continuous"
 ```
+
+---
+
+## Job Configuration
+
+Jobs provide **merge incremental** (SCD1/SCD2) and **full refresh** data sync using Databricks Jobs.
+Unlike pipelines, jobs do **not** require Change Data Feed (CDF) on the source — they work with tables, views, and entire schemas.
+
+A share can have **both** `pipelines` and `jobs` sections, but each source asset must be covered by exactly one mechanism (not both).
+
+### Job Fields
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `job_name_prefix` | string | Yes | Job name prefix (job = `{prefix}_{schema}_{object}`) |
+| `source_asset` | string | Yes | 2-tier (`catalog.schema`) or 3-tier (`catalog.schema.table`) |
+| `target_asset` | string | No | Override target table name (defaults to source object name) |
+| `description` / `comment` | string | No | Job description |
+| `scd_type` | string | No | `1`, `2`, or `full_refresh` (auto-detected if omitted; matches pipeline convention) |
+| `key_columns` | string | Required for scd1/scd2 | Comma-separated primary key columns |
+| `watermark_column` | string | Required for scd1/scd2 | Sequence-by column for incremental loads |
+| `object_overrides` | list | No | Per-object config for schema-level jobs (see below) |
+| `schedule` | object | No | `{cron: "...", timezone: "..."}` or `{action: remove}` |
+| `notification` | list | No | Email/AD group list (APPEND-ONLY) |
+| `notification_type` | list | No | Event types: `[start, failure, success]` (default: `[failure, success]`) |
+| `notification_to_add` | list | No | Append emails (UPDATE strategy) |
+| `notification_to_remove` | dict | No | Remove by type: `{on_failure: [...]}` |
+| `tags` | dict | No | Key-value tags (APPEND-ONLY) |
+| `tags_to_remove` | list | No | Tag keys to remove |
+| `serverless` | bool | No | Serverless compute (default: `true`) |
+| `cluster_config` | dict | No | Cluster config when `serverless: false` |
+| `ext_catalog_name` | string | No | Override target catalog (falls back to `delta_share` config) |
+| `ext_schema_name` | string | No | Override target schema |
+| `reuse` | bool | No | Attach existing Databricks job (no modifications) |
+
+### Load Strategy Auto-Detection
+
+| Source Asset | key_columns | watermark_column | scd_type | Result |
+|-------------|-------------|------------------|---------------|--------|
+| 3-tier | provided | provided | `scd1`/`scd2` | Merge Incremental |
+| 3-tier | provided | provided | omitted | Merge Incremental (defaults to `scd1`) |
+| 3-tier | NOT provided | NOT provided | omitted | Full Refresh |
+| 3-tier | NOT provided | NOT provided | `full_refresh` | Full Refresh |
+| 2-tier (schema) | N/A | N/A | omitted | Full Refresh for each discovered object |
+
+### Schema Discovery (2-tier source_asset)
+
+When `source_asset` is 2-tier (e.g., `main_catalog.finance`), the system auto-discovers all tables and views:
+
+```yaml
+jobs:
+  - job_name_prefix: finance_sync
+    source_asset: main_catalog.finance     # 2-tier = auto-discover
+    schedule:
+      cron: "0 0 4 * * ?"
+      timezone: "UTC"
+    # Creates one full_refresh job per object found in the schema
+```
+
+Use `object_overrides` to make specific objects use incremental instead of full refresh:
+
+```yaml
+jobs:
+  - job_name_prefix: finance_sync
+    source_asset: main_catalog.finance
+    object_overrides:
+      - name: main_catalog.finance.revenue_summary
+        scd_type: "2"
+        key_columns: "txn_id"
+        watermark_column: "updated_at"
+    schedule:
+      cron: "0 0 4 * * ?"
+      timezone: "UTC"
+```
+
+### Job Naming
+
+```
+Job name:   {job_name_prefix}_{schema}_{object_name}
+Target:     {ext_catalog}.{ext_schema}.{prefix_assetname}_{object_name}
+
+Example:
+  job_name_prefix: orders_sync
+  source_asset: main_catalog.sales.customer_orders
+  Job name: orders_sync_sales_customer_orders
+  Target:   tgt_catalog.tgt_schema.ds_customer_orders  (with prefix_assetname: ds_)
+```
+
+### Safe Upgrade (Load Strategy Change)
+
+When an UPDATE pack changes the load strategy (e.g., `full_refresh` -> `scd2`):
+
+1. New versioned job created (`_v2`, `_v3` suffix)
+2. New job runs against the **same target table** (never dropped)
+3. If new job succeeds: old job inactivated in DB, then deleted from Databricks
+4. If new job fails: old job keeps running, user gets WARNING
+
+**Target tables are NEVER dropped during upgrades** (compliance rule).
+
+### Removal
+
+```yaml
+# Remove by source name (3-tier):
+share_assets_to_remove:
+  - main_catalog.sales.customer_orders
+
+# Remove by target name (precise, use for disambiguation):
+target_assets_to_remove:
+  - tgt_catalog.tgt_schema.ds_customer_orders
+
+# Remove entire schema (requires confirmation):
+share_assets_to_remove:
+  - main_catalog.finance            # 2-tier
+delete_all: true                    # Required for schema bulk removal
+```
+
+### Templates
+
+- `sample_new_shares_with_jobs.yaml` — Full NEW examples
+- `sample_update_shares_with_jobs.yaml` — UPDATE examples
+- `sample_delete_shares_with_jobs.yaml` — DELETE examples
 
 ---
 

@@ -16,6 +16,23 @@ from dbrx_api.workflow.db.repository_base import BaseRepository
 from dbrx_api.workflow.db.scd2 import _normalize_row
 
 
+def _ensure_list(val):
+    """Normalize to list: None→[], list pass-through, JSON string→parsed list."""
+    import json
+
+    if val is None:
+        return []
+    if isinstance(val, list):
+        return val
+    if isinstance(val, str):
+        try:
+            parsed = json.loads(val)
+            return parsed if isinstance(parsed, list) else []
+        except (json.JSONDecodeError, TypeError, ValueError):
+            return []
+    return []
+
+
 class TenantRepository(BaseRepository):
     """Tenant repository with domain-specific queries."""
 
@@ -50,19 +67,17 @@ class TenantRepository(BaseRepository):
         created_by: str = "workflow_system",
     ) -> UUID:
         """Create a new tenant. Auto-extracts workspace IDs from URLs."""
-        import json
-
         _urls = source_workspace_urls or []
         _ids = source_workspace_ids or self._extract_workspace_ids_from_urls(_urls)
 
         fields = {
             "tenant_name": tenant_name,
             "short_name": short_name,
-            "executive_team": json.dumps(executive_team or []),
-            "configurator_team": json.dumps(configurator_team or []),
+            "executive_team": executive_team or [],
+            "configurator_team": configurator_team or [],
             "requestor_email": requestor_email,
-            "source_workspace_urls": json.dumps(_urls),
-            "source_workspace_ids": json.dumps(_ids),
+            "source_workspace_urls": _urls,
+            "source_workspace_ids": _ids,
             "is_deleted": False,
         }
 
@@ -81,8 +96,6 @@ class TenantRepository(BaseRepository):
         Returns:
             record_id (UUID) of new version
         """
-        import json
-
         current = await self.get_current(tenant_id)
         if not current:
             raise ValueError(f"Tenant {tenant_id} not found")
@@ -90,25 +103,25 @@ class TenantRepository(BaseRepository):
         fields = {
             "tenant_name": kwargs.get("tenant_name") or current.get("tenant_name", ""),
             "short_name": kwargs.get("short_name") or current.get("short_name"),
-            "executive_team": json.dumps(kwargs["executive_team"])
+            "executive_team": _ensure_list(kwargs["executive_team"])
             if "executive_team" in kwargs
-            else current.get("executive_team", "[]"),
-            "configurator_team": json.dumps(kwargs["configurator_team"])
+            else _ensure_list(current.get("executive_team")),
+            "configurator_team": _ensure_list(kwargs["configurator_team"])
             if "configurator_team" in kwargs
-            else current.get("configurator_team", "[]"),
+            else _ensure_list(current.get("configurator_team")),
             "requestor_email": kwargs.get("requestor_email") or current.get("requestor_email"),
-            "source_workspace_urls": json.dumps(kwargs["source_workspace_urls"])
+            "source_workspace_urls": _ensure_list(kwargs["source_workspace_urls"])
             if "source_workspace_urls" in kwargs
-            else current.get("source_workspace_urls", "[]"),
-            "source_workspace_ids": json.dumps(
+            else _ensure_list(current.get("source_workspace_urls")),
+            "source_workspace_ids": _ensure_list(
                 kwargs.get("source_workspace_ids")
                 or self._extract_workspace_ids_from_urls(kwargs["source_workspace_urls"])
             )
             if "source_workspace_urls" in kwargs
             else (
-                json.dumps(kwargs["source_workspace_ids"])
+                _ensure_list(kwargs["source_workspace_ids"])
                 if "source_workspace_ids" in kwargs
-                else current.get("source_workspace_ids", "[]")
+                else _ensure_list(current.get("source_workspace_ids"))
             ),
             "tenant_pack_id": kwargs.get("tenant_pack_id") or current.get("tenant_pack_id"),
             "is_deleted": False,

@@ -19,6 +19,20 @@ from uuid import UUID
 from loguru import logger
 
 
+def _format_token_expiry_for_email(expiry_dt: Optional[datetime]) -> str:
+    """Format token_expiry_in_databricks for email display.
+
+    Databricks uses 9999-12-31 as a sentinel for tokens that never expire.
+    Returns a human-readable string like "April 15, 2026 at 14:00 UTC" or
+    "Never expires" for None / far-future sentinel values.
+    """
+    if expiry_dt is None:
+        return "Never expires"
+    if expiry_dt.year >= 9999:
+        return "Never expires"
+    return expiry_dt.strftime("%B %d, %Y at %H:%M UTC")
+
+
 async def persist_recipients_to_db(
     db_entries: List[Dict[str, Any]],
     share_pack_id: UUID,
@@ -219,6 +233,7 @@ async def persist_activation_tokens_to_db(
         created_by: Who triggered the operation (requestor email for share packs, 'api' for API)
     """
     persisted_ids: List[UUID] = []
+    _emailed_recipients: set = set()  # Track recipients already emailed (one email per recipient)
     # Build name -> recipient_id mapping from recipient_db_entries
     name_to_recipient_id: Dict[str, UUID] = {}
     for entry in recipient_db_entries:
@@ -261,11 +276,12 @@ async def persist_activation_tokens_to_db(
                     old_token_expires_at=_old_expires_at,
                 )
 
+            activation_token_id = None
             if is_expiry_extension:
                 existing_tokens = await activation_token_repo.list_by_recipient_name(recipient_name)
                 if existing_tokens:
                     current = existing_tokens[0]
-                    await activation_token_repo.record_token(
+                    activation_token_id = await activation_token_repo.record_token(
                         recipient_id=recipient_id,
                         recipient_name=recipient_name,
                         activation_url=current.get("activation_url"),
@@ -281,7 +297,7 @@ async def persist_activation_tokens_to_db(
                         activation_token_id=current.get("activation_token_id"),
                     )
                 else:
-                    await activation_token_repo.record_token(
+                    activation_token_id = await activation_token_repo.record_token(
                         recipient_id=recipient_id,
                         recipient_name=recipient_name,
                         activation_url=token_entry.get("activation_url"),
@@ -312,7 +328,7 @@ async def persist_activation_tokens_to_db(
                 if _activated is None:
                     _activated = _prev.get("activated", False)
 
-                await activation_token_repo.record_token(
+                activation_token_id = await activation_token_repo.record_token(
                     recipient_id=recipient_id,
                     recipient_name=recipient_name,
                     activation_url=_act_url,
@@ -332,36 +348,70 @@ async def persist_activation_tokens_to_db(
                 persisted_ids.append(activation_token_id)
             logger.info(f"Persisted activation token for '{recipient_name}' ({change_reason})")
 
-            # Send D2O activation URL email if token has an activation_url
-            _act_url = token_entry.get("activation_url")
-            if _act_url and recipient_type == "D2O":
-                try:
-                    from dbrx_api.workflow.email.d2o_notifier import notify_d2o_activation
+            # Send D2O activation URL email — one email per recipient
+            if recipient_name not in _emailed_recipients:
+                _recipient_type = next(
+                    (
+                        r.get("recipient_type", "")
+                        for r in recipient_db_entries
+                        if r.get("recipient_name") == recipient_name
+                    ),
+                    "",
+                )
+                if str(_recipient_type).upper() == "D2O":
+                    # Read activation URL + token expiry from the DB record we just persisted
+                    # (not from token_entry which may lack activation_url for the second recipient)
+                    _act_url = None
+                    _db_token_expiry = None
+                    try:
+                        _persisted = await activation_token_repo.list_by_recipient_name(recipient_name)
+                        if _persisted:
+                            _act_url = _persisted[0].get("activation_url")
+                            _db_token_expiry = _persisted[0].get("token_expiry_in_databricks")
+                    except Exception:
+                        pass
 
-                    _event = "ROTATED" if change_reason and "rotat" in change_reason.lower() else "NEW"
-                    if change_reason and "extend" in change_reason.lower():
-                        _event = "EXTENDED"
+                    if not _act_url:
+                        logger.warning(f"D2O email skipped for '{recipient_name}': no activation_url in DB record")
+                    else:
+                        try:
+                            from dbrx_api.workflow.email.d2o_notifier import notify_d2o_activation
 
-                    # Resolve configurator emails from recipient_db_entries metadata
-                    _config_emails: list = []
-                    for _re in recipient_db_entries:
-                        if _re.get("configurator_emails"):
-                            _config_emails = _re["configurator_emails"]
-                            break
+                            _event = "ROTATED" if change_reason and "rotat" in change_reason.lower() else "NEW"
+                            if change_reason and "extend" in change_reason.lower():
+                                _event = "EXTENDED"
 
-                    if _config_emails:
-                        await notify_d2o_activation(
-                            pool=activation_token_repo.pool,
-                            recipient_name=recipient_name,
-                            activation_url=_act_url,
-                            token_expiry=str(token_entry.get("token_expiry_in_databricks") or "Never expires"),
-                            event_type=_event,
-                            requestor=created_by,
-                            configurator_emails=_config_emails,
-                            activation_token_id=activation_token_id,
-                        )
-                except Exception as email_err:
-                    logger.debug(f"D2O email skipped for '{recipient_name}': {email_err}")
+                            # Resolve configurator emails for THIS recipient
+                            _config_emails: list = []
+                            for _re in recipient_db_entries:
+                                if _re.get("recipient_name") == recipient_name and _re.get("configurator_emails"):
+                                    _config_emails = _re["configurator_emails"]
+                                    break
+                            # Fallback: use any recipient's configurator emails
+                            if not _config_emails:
+                                for _re in recipient_db_entries:
+                                    if _re.get("configurator_emails"):
+                                        _config_emails = _re["configurator_emails"]
+                                        break
+
+                            if not _config_emails:
+                                logger.warning(
+                                    f"D2O email skipped for '{recipient_name}': no configurator_emails available"
+                                )
+                            else:
+                                await notify_d2o_activation(
+                                    pool=activation_token_repo.pool,
+                                    recipient_name=recipient_name,
+                                    activation_url=_act_url,
+                                    token_expiry=_format_token_expiry_for_email(_db_token_expiry),
+                                    event_type=_event,
+                                    requestor=created_by,
+                                    configurator_emails=_config_emails,
+                                    activation_token_id=activation_token_id,
+                                )
+                                _emailed_recipients.add(recipient_name)
+                        except Exception as email_err:
+                            logger.warning(f"D2O email failed for '{recipient_name}': {email_err}")
 
         except Exception as db_err:
             logger.opt(exception=True).warning(f"Failed to persist activation token for '{recipient_name}': {db_err}")
@@ -510,7 +560,7 @@ async def persist_shares_to_db(
                 _revoked = (removed_targets_by_share or {}).get(share_name, set())
                 if _revoked and entry.get("share_assets"):
                     _before_len = len(entry["share_assets"])
-                    entry["share_assets"] = [a for a in entry["share_assets"] if a not in _revoked]
+                    entry["share_assets"] = [a for a in entry["share_assets"] if a.strip().lower() not in _revoked]
                     _scrubbed = _before_len - len(entry["share_assets"])
                     if _scrubbed:
                         logger.info(
@@ -939,6 +989,312 @@ async def persist_pipelines_to_db(
                 f"Failed to persist pipeline '{pipeline_name}' ({action}) " f"to DB: {db_err}"
             )
     return persisted_ids
+
+
+async def persist_jobs_to_db(
+    db_entries: List[Dict[str, Any]],
+    share_pack_id: UUID,
+    share_name_to_id: Dict[str, UUID],
+    share_repo: Any,
+    job_repo: Any,
+    created_by: str = "orchestrator",
+    workspace_url: Optional[str] = None,
+) -> List[UUID]:
+    """Persist job db_entries to the database in batches of 5. Returns list of persisted job_ids.
+
+    Processes entries in batches to avoid overloading the DB with bulk SCD2 writes.
+    Mirrors persist_pipelines_to_db pattern:
+    - Resolves job_id by name + share match
+    - Resolves share_id from share_name_to_id or DB fallback
+    - For upgrade_new: creates new record with upgrade tracking fields
+    - For reuse: creates cross-share DB record
+    - For created: creates new job record
+    """
+    import asyncio
+    from uuid import uuid4
+
+    PERSIST_BATCH_SIZE = 5
+    persisted_ids: List[UUID] = []
+    total = len(db_entries)
+
+    for batch_start in range(0, total, PERSIST_BATCH_SIZE):
+        batch = db_entries[batch_start : batch_start + PERSIST_BATCH_SIZE]
+        if total > PERSIST_BATCH_SIZE:
+            batch_num = (batch_start // PERSIST_BATCH_SIZE) + 1
+            total_batches = (total + PERSIST_BATCH_SIZE - 1) // PERSIST_BATCH_SIZE
+            logger.debug(f"Persisting job DB batch {batch_num}/{total_batches} ({len(batch)} entries)")
+
+        for entry in batch:
+            action = entry["action"]
+            job_name = entry["job_name"]
+            job_id = entry.get("job_id")
+            share_name = entry["share_name"]
+
+            # Resolve job_id by name + share
+            if not job_id:
+                try:
+                    existing = await job_repo.list_by_job_name(job_name)
+                    if existing:
+                        _target_share_id = share_name_to_id.get(share_name)
+                        same_share = (
+                            [r for r in existing if r.get("share_id") == _target_share_id] if _target_share_id else []
+                        )
+                        if same_share:
+                            job_id = same_share[0]["job_id"]
+                        elif action in ("created", "upgrade_new", "reuse"):
+                            pass  # Fresh entry — reuse pre-sets job_id in _db_entry
+                        else:
+                            job_id = existing[0]["job_id"]
+                except Exception:
+                    pass
+
+            # Resolve share_id
+            share_id = share_name_to_id.get(share_name)
+            if not share_id:
+                try:
+                    share_pack_shares = await share_repo.list_by_share_pack(share_pack_id)
+                    match = next((s for s in share_pack_shares if s["share_name"] == share_name), None)
+                    if match:
+                        share_id = match["share_id"]
+                    else:
+                        all_share_records = await share_repo.list_by_share_name(share_name)
+                        for record in all_share_records:
+                            if record.get("share_pack_id") == share_pack_id:
+                                share_id = record["share_id"]
+                                break
+                        if not share_id and all_share_records:
+                            share_id = all_share_records[0]["share_id"]
+                except Exception:
+                    pass
+
+            if not share_id:
+                logger.warning(f"Job DB write skipped for '{job_name}': no share_id found for share_name={share_name}")
+                continue
+
+            job_persist_succeeded = False
+            try:
+                if action == "updated":
+                    if not job_id:
+                        logger.warning(
+                            f"Job '{job_name}': action=updated but job_id not resolved — "
+                            f"cannot update DB record. Skipping."
+                        )
+                    else:
+                        change_reason = (
+                            f"Updated in-place: serverless/schedule/notifications/tags changed "
+                            f"(share_pack: {share_pack_id})"
+                        )
+                        result_id = await job_repo.upsert_from_config(
+                            share_id=share_id,
+                            share_pack_id=share_pack_id,
+                            job_name=job_name,
+                            databricks_job_id=entry.get("databricks_job_id", ""),
+                            source_asset=entry.get("source_asset", ""),
+                            target_asset=entry.get("target_asset", ""),
+                            job_type=entry.get("job_type", "FULL_REFRESH"),
+                            load_strategy=entry.get("load_strategy", "full_refresh"),
+                            key_columns=entry.get("key_columns", ""),
+                            watermark_column=entry.get("watermark_column", ""),
+                            schedule_type=entry.get("schedule_type"),
+                            cron_expression=entry.get("cron_expression", ""),
+                            cron_timezone=entry.get("cron_timezone", "UTC"),
+                            serverless=entry.get("serverless", True),
+                            cluster_config=entry.get("cluster_config"),
+                            tags=entry.get("tags"),
+                            notification_list=entry.get("notification_list"),
+                            source_schema=entry.get("source_schema"),
+                            initial_run_status=entry.get("initial_run_status"),
+                            initial_run_at=entry.get("initial_run_at"),
+                            initial_run_error=entry.get("initial_run_error"),
+                            created_by=created_by,
+                            job_id=job_id,
+                            # Always version on share-pack UPDATE so DB reflects the run even when
+                            # JSON-normalized values match the prior row (operators expect a new version).
+                            skip_if_unchanged=False,
+                        )
+                        persisted_ids.append(result_id)
+                        logger.info(f"Persisted job '{job_name}' to DB (updated in-place)")
+                        job_persist_succeeded = True
+
+                elif action in ("created", "upgrade_new", "reuse"):
+                    change_reason = {
+                        "created": f"Created {entry.get('job_type', 'UNKNOWN')} job for "
+                        f"{entry.get('source_asset', '?')} → {entry.get('target_asset', '?')} "
+                        f"(share_pack: {share_pack_id})",
+                        "upgrade_new": entry.get("upgrade_reason", "Upgraded from share pack"),
+                        "reuse": f"Reused existing job '{job_name}' for share '{share_name}' "
+                        f"(share_pack: {share_pack_id})",
+                    }.get(action, "Provisioned from share pack")
+
+                    if action == "upgrade_new" and entry.get("source_schema"):
+                        change_reason += f" (auto-expanded from schema {entry['source_schema']})"
+
+                    result_id = await job_repo.create_from_config(
+                        job_id=job_id or uuid4(),
+                        share_id=share_id,
+                        share_pack_id=share_pack_id,
+                        job_name=job_name,
+                        databricks_job_id=entry.get("databricks_job_id", ""),
+                        source_asset=entry.get("source_asset", ""),
+                        target_asset=entry.get("target_asset", ""),
+                        job_type=entry.get("job_type", "FULL_REFRESH"),
+                        load_strategy=entry.get("load_strategy", "full_refresh"),
+                        key_columns=entry.get("key_columns", ""),
+                        watermark_column=entry.get("watermark_column", ""),
+                        schedule_type=entry.get("schedule_type"),
+                        cron_expression=entry.get("cron_expression", ""),
+                        cron_timezone=entry.get("cron_timezone", "UTC"),
+                        serverless=entry.get("serverless", True),
+                        cluster_config=entry.get("cluster_config"),
+                        tags=entry.get("tags"),
+                        notification_list=entry.get("notification_list"),
+                        source_schema=entry.get("source_schema"),
+                        initial_run_status=entry.get("initial_run_status"),
+                        initial_run_at=entry.get("initial_run_at"),
+                        initial_run_error=entry.get("initial_run_error"),
+                        previous_job_name=entry.get("previous_job_name"),
+                        previous_databricks_job_id=entry.get("previous_databricks_job_id"),
+                        previous_load_strategy=entry.get("previous_load_strategy"),
+                        upgrade_reason=entry.get("upgrade_reason"),
+                        created_by=created_by,
+                        change_reason=change_reason,
+                    )
+                    persisted_ids.append(result_id)
+                    logger.info(f"Persisted job '{job_name}' to DB ({action})")
+                    job_persist_succeeded = True
+
+                    # For upgrades: inactivate old job record and delete old Databricks job
+                    if action == "upgrade_new":
+                        old_dbrx_id = entry.get("_old_databricks_job_id")
+                        old_job_name = entry.get("_old_job_name")
+                        if old_dbrx_id and old_job_name:
+                            old_records = await job_repo.list_by_job_name(old_job_name, include_deleted=False)
+                            for old_rec in old_records:
+                                if old_rec.get("share_id") == share_id:
+                                    await job_repo.soft_delete(
+                                        old_rec["job_id"],
+                                        created_by,
+                                        f"Inactivated: replaced by upgraded job '{job_name}'. "
+                                        f"Old databricks_job_id: {old_dbrx_id}, deleted from Databricks. "
+                                        f"Target asset preserved: {entry.get('target_asset', '?')}. "
+                                        f"(share_pack: {share_pack_id})",
+                                    )
+                            if workspace_url:
+                                from dbrx_api.workflow.orchestrator.job_flow import _delete_databricks_job
+
+                                _delete_databricks_job(workspace_url, old_dbrx_id)
+
+            except Exception as db_err:
+                logger.opt(exception=True).warning(f"Failed to persist job '{job_name}' ({action}) to DB: {db_err}")
+
+            # Cross-share sync only after a successful persist (avoids pushing stale entry on failure).
+            _dbrx_id = entry.get("databricks_job_id", "")
+            # Skip upgrade_new: databricks_job_id changes on upgrade; siblings point to old id.
+            # Cross-share upgrade is blocked, so no siblings should exist for the new id.
+            if job_persist_succeeded and _dbrx_id and action in ("created", "updated", "reuse"):
+                _sync_source_job_id = job_id
+                if action == "updated":
+                    _canonical = await job_repo.find_job_row_for_share_and_name(
+                        share_id,
+                        share_pack_id,
+                        job_name,
+                    )
+                    if _canonical:
+                        _sync_source_job_id = _canonical["job_id"]
+                try:
+                    await _sync_cross_share_job_entries(
+                        job_repo=job_repo,
+                        databricks_job_id=_dbrx_id,
+                        source_job_id=_sync_source_job_id,
+                        entry=entry,
+                        created_by=created_by,
+                    )
+                except Exception as sync_err:
+                    logger.debug(f"Cross-share job sync skipped for '{job_name}': {sync_err}")
+
+        # Yield between batches to avoid DB connection saturation
+        if batch_start + PERSIST_BATCH_SIZE < total:
+            await asyncio.sleep(0.1)
+
+    return persisted_ids
+
+
+async def _sync_cross_share_job_entries(
+    job_repo,
+    databricks_job_id: str,
+    source_job_id: Optional[UUID],
+    entry: Dict[str, Any],
+    created_by: str = "orchestrator",
+) -> None:
+    """Sync mutable job fields to all other shares referencing the same Databricks job.
+
+    Mirrors _sync_cross_share_pipeline_entries: one Databricks job → N domain rows.
+    After any persist, push mutable state to all sibling rows with that databricks_job_id.
+
+    Synced (mutable): schedule_type, cron_expression, cron_timezone, serverless,
+    cluster_config, tags, notification_list, initial_run_status/at/error.
+
+    Preserved (per-share): source_asset, target_asset, source_schema, load_strategy,
+    key_columns, watermark_column, job_type, job_name, share_id, share_pack_id, job_id.
+    """
+    try:
+        all_records = await job_repo.list_by_databricks_job_id(databricks_job_id, include_deleted=False)
+    except Exception as err:
+        logger.debug(f"Cross-share job sync skipped (DB lookup failed): {err}")
+        return
+
+    other_records = [r for r in all_records if r.get("job_id") != source_job_id]
+    if not other_records:
+        return
+
+    logger.info(
+        f"Cross-share job sync: databricks_job_id={databricks_job_id} has "
+        f"{len(other_records)} sibling record(s) in other share(s). Syncing..."
+    )
+
+    for rec in other_records:
+        try:
+            await job_repo.upsert_from_config(
+                share_id=rec["share_id"],
+                share_pack_id=rec.get("share_pack_id"),
+                job_name=rec["job_name"],
+                databricks_job_id=databricks_job_id,
+                # Per-share identity — preserved from sibling's own record
+                source_asset=rec.get("source_asset", ""),
+                target_asset=rec.get("target_asset", ""),
+                source_schema=rec.get("source_schema"),
+                # Databricks truth — all mutable fields from the entry just persisted
+                job_type=entry.get("job_type") or rec.get("job_type", "FULL_REFRESH"),
+                load_strategy=entry.get("load_strategy") or rec.get("load_strategy", "full_refresh"),
+                key_columns=entry.get("key_columns")
+                if entry.get("key_columns") is not None
+                else rec.get("key_columns", ""),
+                watermark_column=entry.get("watermark_column")
+                if entry.get("watermark_column") is not None
+                else rec.get("watermark_column", ""),
+                schedule_type=entry.get("schedule_type"),
+                cron_expression=entry.get("cron_expression", ""),
+                cron_timezone=entry.get("cron_timezone", "UTC"),
+                serverless=entry.get("serverless", True),
+                cluster_config=entry.get("cluster_config"),
+                tags=entry.get("tags"),
+                notification_list=entry.get("notification_list"),
+                initial_run_status=entry.get("initial_run_status") or rec.get("initial_run_status"),
+                initial_run_at=entry.get("initial_run_at") or rec.get("initial_run_at"),
+                initial_run_error=entry.get("initial_run_error") or rec.get("initial_run_error"),
+                created_by=created_by,
+                job_id=rec["job_id"],
+                skip_if_unchanged=False,
+            )
+            logger.info(
+                f"Cross-share job sync: updated sibling '{rec['job_name']}' "
+                f"(job_id={rec['job_id']}, share_id={rec.get('share_id')})"
+            )
+        except Exception as sync_err:
+            logger.warning(
+                f"Cross-share job sync failed for sibling '{rec.get('job_name')}' "
+                f"(job_id={rec.get('job_id')}): {sync_err}"
+            )
 
 
 async def _sync_cross_share_pipeline_entries(

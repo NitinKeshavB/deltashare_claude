@@ -396,6 +396,7 @@ def build_sharepack_email(
         ("Recipients", result_data.get("recipients_count", 0)),
         ("Shares", result_data.get("shares_count", 0)),
         ("Pipelines", result_data.get("pipelines_count", 0)),
+        ("Jobs", result_data.get("jobs_count", 0)),
         ("Timestamp", timestamp),
     ]
     table_rows = "".join(

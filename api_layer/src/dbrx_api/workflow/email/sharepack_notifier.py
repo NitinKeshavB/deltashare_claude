@@ -90,6 +90,7 @@ async def notify_sharepack_result(
             result_data["recipients_count"] = len(created_resources.get("recipients") or [])
             result_data["shares_count"] = len(created_resources.get("shares") or [])
             result_data["pipelines_count"] = len(created_resources.get("pipelines") or [])
+            result_data["jobs_count"] = len(created_resources.get("jobs") or [])
 
         # Determine email status
         if status == "FAILED":

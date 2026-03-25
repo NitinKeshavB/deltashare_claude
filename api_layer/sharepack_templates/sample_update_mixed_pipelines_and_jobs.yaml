@@ -1,0 +1,149 @@
+# ============================================================================
+# Share Pack -- UPDATE Strategy: Mixed Pipelines + Jobs
+# ============================================================================
+#
+# Updates existing shares with pipeline and job modifications.
+#
+# UPDATE RULES:
+#   - Omitted fields are CARRIED FORWARD from existing config (never wiped)
+#   - Notifications/tags are APPEND-ONLY: use _to_remove for removals
+#   - source_asset and target_asset are IMMUTABLE on update
+#   - Schedule can be changed (cron/timezone) or removed (action: remove)
+#   - Compute can switch (serverless <-> cluster) in-place
+#   - Load strategy upgrade creates new versioned job (_v2, _v3)
+#
+# ASSET REMOVAL:
+#   share_assets_to_remove: [source_name]      -- resolves to target via DB
+#   target_assets_to_remove: [full_3tier_fqn]  -- precise target match
+#   Pipelines/jobs for removed assets are deleted (Databricks + DB soft-delete)
+#   Cross-share: only this share's DB record removed, Databricks objects stay
+#
+# RECIPIENT CHANGES:
+#   recipients_to_remove: [name]   -- detach from share
+#   recipients: [name]             -- declarative list (append-only)
+#
+# GOVERNANCE:
+#   Source assets are NEVER attached to the Databricks share
+#   Removed targets are scrubbed case-insensitively from DB
+#   DB share_assets re-read from Databricks before each persist
+#
+# ============================================================================
+
+metadata:
+  requestor: jane.smith@jll.com
+  tenant: "Global Data Platform"
+  project_name: "JLL Enterprise Data Share"
+  strategy: "UPDATE"
+  delta_share_region: "AM"
+  workspace_url: "https://adb-1234567890123456.12.azuredatabricks.net"
+  approver_status: approved
+  servicenow: "INC0012345"
+
+recipient:
+  # Update existing D2O recipient (new IPs, updated description)
+  - name: external_partner_d2o
+    type: D2O
+    recipient_ips_to_add:
+      - 172.16.0.0/12
+    recipient_ips_to_remove:
+      - 10.0.0.1
+    description: "External analytics partner - updated"
+
+share:
+  - name: analytics_share
+    description: "Analytics share - Q2 updates"
+
+    # Remove a recipient from this share
+    recipients_to_remove:
+      - old_partner_d2o
+
+    # Remove specific assets (source resolves to target via DB)
+    share_assets_to_remove:
+      - main_catalog.inventory.stock_levels     # Resolves to job target
+
+    # Remove by exact target FQN (precise, no ambiguity)
+    target_assets_to_remove:
+      - shared_prod.analytics.pipeline_customer_orders
+
+    # Remaining/new share assets (append-only with current)
+    share_assets:
+      - main_catalog.sales.order_items          # Existing pipeline source
+      - main_catalog.finance.transactions       # Existing job source
+      - main_catalog.reporting                  # Existing schema job source
+
+    delta_share:
+      ext_catalog_name: shared_prod
+      ext_schema_name: analytics
+      tags:
+        - production
+
+    # ── Pipeline updates ─────────────────────────────────────────────────
+    pipelines:
+      # Update schedule + add notifications on existing pipeline
+      - name_prefix: items_pipeline
+        source_asset: main_catalog.sales.order_items
+        target_asset: pipeline_order_items
+        scd_type: "1"
+        key_columns: "item_id"
+        serverless: true
+        ext_catalog_name: shared_demo
+        ext_schema_name: custom_schema
+        schedule:
+          cron: "0 0 8 * * ?"                  # Changed from 0 30 6
+          timezone: "UTC"
+        notification_to_add:
+          - new-alert@company.com
+        notification_to_remove:
+          on_failure:
+            - old-alert@company.com
+        tags:
+          environment: production
+          quarter: Q2                           # New tag added
+
+      # Remove schedule from a pipeline (becomes on-demand)
+      # - name_prefix: another_pipeline
+      #   source_asset: main_catalog.some.table
+      #   target_asset: pipeline_some_table
+      #   schedule:
+      #     action: remove                      # Sets schedule_type = PAUSED in DB
+
+    # ── Job updates ──────────────────────────────────────────────────────
+    jobs:
+      # Update existing job: change schedule + remove notifications
+      - job_name_prefix: txn_sync
+        source_asset: main_catalog.finance.transactions
+        target_asset: job_transactions
+        scd_type: "scd1"
+        key_columns: "txn_id"
+        watermark_column: "updated_at"
+        schedule:
+          cron: "0 0 2 * * ?"                  # Changed from 0 0 4
+          timezone: "UTC"
+        serverless: true
+        notification_to_remove:
+          on_start:
+            - finance-team@company.com
+        tags:
+          team: finance
+          env: production
+          updated: "2026-Q2"
+
+      # Load strategy upgrade: full_refresh -> scd1 (creates new versioned job)
+      # - job_name_prefix: stock_sync_v2
+      #   source_asset: main_catalog.inventory.stock_levels
+      #   target_asset: job_stock_levels
+      #   scd_type: "scd1"
+      #   key_columns: "stock_id"
+      #   watermark_column: "last_updated"
+      #   serverless: true
+
+      # Schema job: update schedule/tags (objects auto-discovered at runtime)
+      - job_name_prefix: reporting_sync
+        source_asset: main_catalog.reporting
+        schedule:
+          cron: "0 0 6 * * ?"                  # Changed from 0 0 5
+          timezone: "UTC"
+        serverless: true
+        tags:
+          cost_center: heavy_compute
+          priority: medium                      # Changed from high

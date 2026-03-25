@@ -524,8 +524,9 @@ class TestVerifyPipelineAgainstDatabricks:
         mock_full = MagicMock()
         mock_full.spec = mock_spec
 
-        with patch("databricks.sdk.WorkspaceClient") as mock_wc_cls, patch(
-            "dbrx_api.dbrx_auth.token_gen.get_auth_token", return_value=("token",)
+        with (
+            patch("databricks.sdk.WorkspaceClient") as mock_wc_cls,
+            patch("dbrx_api.dbrx_auth.token_gen.get_auth_token", return_value=("token",)),
         ):
             mock_wc = MagicMock()
             mock_wc_cls.return_value = mock_wc
@@ -569,8 +570,9 @@ class TestVerifyPipelineAgainstDatabricks:
         mock_full = MagicMock()
         mock_full.spec = mock_spec
 
-        with patch("databricks.sdk.WorkspaceClient") as mock_wc_cls, patch(
-            "dbrx_api.dbrx_auth.token_gen.get_auth_token", return_value=("token",)
+        with (
+            patch("databricks.sdk.WorkspaceClient") as mock_wc_cls,
+            patch("dbrx_api.dbrx_auth.token_gen.get_auth_token", return_value=("token",)),
         ):
             mock_wc = MagicMock()
             mock_wc_cls.return_value = mock_wc
@@ -594,8 +596,9 @@ class TestVerifyPipelineAgainstDatabricks:
 
         pipeline_repo = AsyncMock()
 
-        with patch("databricks.sdk.WorkspaceClient") as mock_wc_cls, patch(
-            "dbrx_api.dbrx_auth.token_gen.get_auth_token", return_value=("token",)
+        with (
+            patch("databricks.sdk.WorkspaceClient") as mock_wc_cls,
+            patch("dbrx_api.dbrx_auth.token_gen.get_auth_token", return_value=("token",)),
         ):
             mock_wc = MagicMock()
             mock_wc_cls.return_value = mock_wc
@@ -609,3 +612,305 @@ class TestVerifyPipelineAgainstDatabricks:
             )
 
         pipeline_repo.upsert_from_config.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Part 6: validate_job_target_collisions (source + logical target)
+# ---------------------------------------------------------------------------
+
+
+class TestValidateJobTargetCollisions:
+    """Preflight: block new jobs when a pipeline/job already uses same source + target name."""
+
+    def test_uc_table_short_name_last_segment_lower(self):
+        from dbrx_api.workflow.orchestrator.provisioning import _uc_table_short_name
+
+        assert _uc_table_short_name("a.b.MyTable") == "mytable"
+        assert _uc_table_short_name("only") == "only"
+
+    @pytest.mark.asyncio
+    async def test_job_vs_pipeline_same_source_short_target_collision_raises(self):
+        """Different full FQNs but same final table name + same source → ValueError."""
+        from dbrx_api.workflow.orchestrator.provisioning import validate_job_target_collisions
+
+        src = "dltshr_dev.02_silver.category_data_3"
+        config = {
+            "share": [
+                {
+                    "name": "WD_share_API",
+                    "delta_share": {
+                        "ext_catalog_name": "dltshr_prod",
+                        "ext_schema_name": "03_gold",
+                    },
+                    "pipelines": [
+                        {
+                            "name_prefix": "wd_pipeline_3",
+                            "source_asset": src,
+                            "target_table": "demo_catalog.demo_schema.wd_pipeline3_category_data_3",
+                        }
+                    ],
+                    "jobs": [
+                        {
+                            "job_name_prefix": "job2",
+                            "source_asset": src,
+                            "target_asset": "wd_pipeline3_category_data_3",
+                        }
+                    ],
+                }
+            ]
+        }
+
+        pipeline_repo = AsyncMock()
+        pipeline_repo.list_by_target_table.return_value = []
+        pipeline_repo.list_by_source_table.return_value = [
+            {
+                "pipeline_name": "wd_pipeline_3",
+                "target_table": "demo_catalog.demo_schema.wd_pipeline3_category_data_3",
+            }
+        ]
+
+        job_repo = AsyncMock()
+        job_repo.list_by_target_asset.return_value = []
+        job_repo.list_by_source_asset.return_value = []
+
+        with pytest.raises(ValueError) as exc_info:
+            await validate_job_target_collisions(config, "", job_repo=job_repo, pipeline_repo=pipeline_repo)
+
+        msg = str(exc_info.value)
+        assert "job2" in msg
+        assert "wd_pipeline3_category_data_3" in msg
+        assert "wd_pipeline_3" in msg
+
+    @pytest.mark.asyncio
+    async def test_job_vs_job_same_source_short_target_collision_raises(self):
+        """Existing job with different catalog/schema but same table name as new job → ValueError."""
+        from dbrx_api.workflow.orchestrator.provisioning import validate_job_target_collisions
+
+        src = "dltshr_dev.02_silver.category_data_3"
+        config = {
+            "share": [
+                {
+                    "name": "S",
+                    "delta_share": {
+                        "ext_catalog_name": "dltshr_prod",
+                        "ext_schema_name": "03_gold",
+                    },
+                    "jobs": [
+                        {
+                            "job_name_prefix": "job_new",
+                            "source_asset": src,
+                            "target_asset": "shared_tbl",
+                        }
+                    ],
+                }
+            ]
+        }
+
+        pipeline_repo = AsyncMock()
+        pipeline_repo.list_by_target_table.return_value = []
+        pipeline_repo.list_by_source_table.return_value = []
+
+        job_repo = AsyncMock()
+        job_repo.list_by_target_asset.return_value = []
+        job_repo.list_by_source_asset.return_value = [
+            {"job_name": "other_share_job", "target_asset": "other_cat.other_sch.shared_tbl"}
+        ]
+
+        with pytest.raises(ValueError) as exc_info:
+            await validate_job_target_collisions(config, "", job_repo=job_repo, pipeline_repo=pipeline_repo)
+
+        assert "job_new" in str(exc_info.value)
+        assert "other_share_job" in str(exc_info.value)
+
+    @pytest.mark.asyncio
+    async def test_job_in_place_update_same_full_target_no_job_job_error(self):
+        """Same source + identical full target as DB row → Rule 2b skips; no error."""
+        from dbrx_api.workflow.orchestrator.provisioning import validate_job_target_collisions
+
+        src = "dltshr_dev.01_bronze.t"
+        full_tgt = "dltshr_prod.03_gold.my_t"
+        config = {
+            "share": [
+                {
+                    "name": "S",
+                    "delta_share": {
+                        "ext_catalog_name": "dltshr_prod",
+                        "ext_schema_name": "03_gold",
+                    },
+                    "jobs": [
+                        {
+                            "job_name_prefix": "j1",
+                            "source_asset": src,
+                            "target_asset": "my_t",
+                        }
+                    ],
+                }
+            ]
+        }
+
+        pipeline_repo = AsyncMock()
+        pipeline_repo.list_by_target_table.return_value = []
+        pipeline_repo.list_by_source_table.return_value = []
+
+        job_repo = AsyncMock()
+        job_repo.list_by_target_asset.return_value = []
+        job_repo.list_by_source_asset.return_value = [{"job_name": "S_j1_t", "target_asset": full_tgt}]
+
+        await validate_job_target_collisions(config, "", job_repo=job_repo, pipeline_repo=pipeline_repo)
+
+    @pytest.mark.asyncio
+    async def test_job_cross_share_target_ok_when_yaml_share_already_has_row(self):
+        """UPDATE: target owned on share A and this share B — OK if B already has matching job row."""
+        from unittest.mock import MagicMock
+        from unittest.mock import patch
+
+        from dbrx_api.workflow.orchestrator.provisioning import validate_job_target_collisions
+
+        src = "dltshr_dev.01_bronze.jc_citibike_03"
+        full_tgt = "dltshr_prod.03_gold.job2full_refresh_jc_citibike_03"
+        ws = "https://adb-1.5.azuredatabricks.net"
+        config = {
+            "share": [
+                {
+                    "name": "CMG_share_API",
+                    "delta_share": {
+                        "ext_catalog_name": "dltshr_prod",
+                        "ext_schema_name": "03_gold",
+                    },
+                    "jobs": [
+                        {
+                            "job_name_prefix": "job2",
+                            "source_asset": src,
+                            "target_asset": "job2full_refresh_jc_citibike_03",
+                            "scd_type": "full_refresh",
+                        }
+                    ],
+                }
+            ]
+        }
+
+        pipeline_repo = AsyncMock()
+        pipeline_repo.list_by_target_table.return_value = []
+
+        job_repo = AsyncMock()
+        job_repo.list_by_source_asset.return_value = []
+        job_repo.list_by_target_asset.side_effect = [
+            [{"job_name": "job2", "target_asset": full_tgt}],
+            [
+                {"job_name": "job2", "share_id": "a", "share_name": "WD_share_API"},
+                {"job_name": "job2", "share_id": "b", "share_name": "CMG_share_API"},
+            ],
+        ]
+        job_repo.list_active_by_target_asset_with_share_name = AsyncMock(
+            return_value=[
+                {"job_name": "job2", "share_name": "WD_share_API"},
+                {"job_name": "job2", "share_name": "CMG_share_API"},
+            ]
+        )
+
+        with (
+            patch("dbrx_api.dbrx_auth.token_gen.get_auth_token", return_value=("tok", None)),
+            patch("databricks.sdk.WorkspaceClient") as mock_wc,
+        ):
+            mock_client = MagicMock()
+            mock_wc.return_value = mock_client
+            mock_client.tables.get.return_value = MagicMock()
+
+            await validate_job_target_collisions(config, ws, job_repo=job_repo, pipeline_repo=pipeline_repo)
+
+    @pytest.mark.asyncio
+    async def test_job_cross_share_target_raises_when_yaml_share_has_no_row(self):
+        """First attach: only other share has row — still require reuse: true."""
+        from unittest.mock import MagicMock
+        from unittest.mock import patch
+
+        from dbrx_api.workflow.orchestrator.provisioning import validate_job_target_collisions
+
+        src = "dltshr_dev.01_bronze.jc_citibike_03"
+        full_tgt = "dltshr_prod.03_gold.job2full_refresh_jc_citibike_03"
+        ws = "https://adb-1.5.azuredatabricks.net"
+        config = {
+            "share": [
+                {
+                    "name": "CMG_share_API",
+                    "delta_share": {
+                        "ext_catalog_name": "dltshr_prod",
+                        "ext_schema_name": "03_gold",
+                    },
+                    "jobs": [
+                        {
+                            "job_name_prefix": "job2",
+                            "source_asset": src,
+                            "target_asset": "job2full_refresh_jc_citibike_03",
+                        }
+                    ],
+                }
+            ]
+        }
+
+        pipeline_repo = AsyncMock()
+        pipeline_repo.list_by_target_table.return_value = []
+
+        job_repo = AsyncMock()
+        job_repo.list_by_source_asset.return_value = []
+        job_repo.list_by_target_asset.side_effect = [
+            [{"job_name": "job2", "target_asset": full_tgt}],
+            [{"job_name": "job2", "share_id": "a", "share_name": "WD_share_API"}],
+        ]
+        job_repo.list_active_by_target_asset_with_share_name = AsyncMock(
+            return_value=[
+                {"job_name": "job2", "share_name": "WD_share_API"},
+            ]
+        )
+
+        with (
+            patch("dbrx_api.dbrx_auth.token_gen.get_auth_token", return_value=("tok", None)),
+            patch("databricks.sdk.WorkspaceClient") as mock_wc,
+        ):
+            mock_client = MagicMock()
+            mock_wc.return_value = mock_client
+            mock_client.tables.get.return_value = MagicMock()
+
+            with pytest.raises(ValueError) as exc_info:
+                await validate_job_target_collisions(config, ws, job_repo=job_repo, pipeline_repo=pipeline_repo)
+
+        assert "reuse: true" in str(exc_info.value)
+
+
+# ---------------------------------------------------------------------------
+# Part 7: UPDATE share_assets sync from Databricks
+# ---------------------------------------------------------------------------
+
+
+class TestRefreshShareAssetsFromDatabricks:
+    """_refresh_share_assets_from_databricks overwrites in-memory list from SDK."""
+
+    def test_overwrites_share_assets_from_get_share_objects(self):
+        from dbrx_api.workflow.orchestrator.provisioning_update import _refresh_share_assets_from_databricks
+
+        entries = [{"share_name": "S1", "share_assets": ["stale"]}]
+        with patch(
+            "dbrx_api.workflow.orchestrator.provisioning_update.get_share_objects",
+            return_value={
+                "all": ["a.b.st", "a.b.t1", "a.b.t2", "a.b.v"],
+                "tables": ["a.b.t1", "a.b.t2"],
+                "streaming_tables": ["a.b.st"],
+                "views": ["a.b.v"],
+                "schemas": [],
+            },
+        ):
+            _refresh_share_assets_from_databricks(entries, "https://ws.azuredatabricks.net")
+        assert entries[0]["share_assets"] == ["a.b.st", "a.b.t1", "a.b.t2", "a.b.v"]
+
+    def test_all_share_asset_fqns_merges_typed_buckets_without_all(self):
+        from dbrx_api.dltshr.share import all_share_asset_fqns
+
+        merged = all_share_asset_fqns(
+            {
+                "tables": ["c.s.t"],
+                "streaming_tables": ["c.s.stream"],
+                "views": [],
+                "schemas": [],
+            }
+        )
+        assert merged == ["c.s.t", "c.s.stream"]

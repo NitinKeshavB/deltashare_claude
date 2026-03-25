@@ -51,7 +51,6 @@ class SharePackRepository(BaseRepository):
         Returns:
             record_id (UUID) of created version
         """
-        import json
 
         fields = {
             "share_pack_name": share_pack_name,
@@ -60,7 +59,7 @@ class SharePackRepository(BaseRepository):
             "share_pack_status": SharePackStatus.IN_PROGRESS.value,
             "provisioning_status": "Uploaded - queued for validation",
             "error_message": "",
-            "config": json.dumps(config),  # JSONB
+            "config": config,  # JSONB — codec handles serialization
             "file_format": file_format,
             "original_filename": original_filename,
             "tenant_id": tenant_id,
@@ -128,6 +127,26 @@ class SharePackRepository(BaseRepository):
             updated_by,
             f"Status changed to {new_status}",
         )
+
+    async def update_status_in_place(self, share_pack_id: UUID, provisioning_status: str) -> None:
+        """Update provisioning_status in-place (no SCD2 version).
+
+        Used for intermediate progress messages during provisioning.
+        Only the current active row is touched; step-level history is
+        preserved in application logs only (not in SCD2 versions).
+        """
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                """
+                UPDATE deltashare.share_packs
+                SET provisioning_status = $1
+                WHERE share_pack_id = $2
+                  AND is_current = true
+                  AND is_deleted = false
+                """,
+                provisioning_status,
+                share_pack_id,
+            )
 
     async def update_tenant_and_project(
         self,

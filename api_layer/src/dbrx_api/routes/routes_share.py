@@ -6,8 +6,11 @@ from databricks.sdk.service.sharing import UpdateSharePermissionsResponse
 from dbrx_api.dependencies import get_workspace_url
 from dbrx_api.dltshr.share import add_data_object_to_share
 from dbrx_api.dltshr.share import add_recipients_to_share as adding_recipients_to_share
+from dbrx_api.dltshr.share import all_share_asset_fqns
 from dbrx_api.dltshr.share import create_share as create_share_func
 from dbrx_api.dltshr.share import delete_share
+from dbrx_api.dltshr.share import get_share_objects
+from dbrx_api.dltshr.share import get_share_recipients
 from dbrx_api.dltshr.share import get_shares
 from dbrx_api.dltshr.share import list_shares_all
 from dbrx_api.dltshr.share import remove_recipients_from_share as removing_recipients_from_share
@@ -43,8 +46,6 @@ async def _sync_share_to_db(request: Request, share_name: str, workspace_url: st
 
     import asyncio
 
-    from dbrx_api.dltshr.share import get_share_objects
-    from dbrx_api.dltshr.share import get_share_recipients
     from dbrx_api.workflow.db.repository_share import ShareRepository
 
     max_attempts = 2
@@ -61,7 +62,7 @@ async def _sync_share_to_db(request: Request, share_name: str, workspace_url: st
             if hasattr(share_info, "comment") and share_info.comment:
                 desc = share_info.comment.strip()
             objects = get_share_objects(share_name=share_name, dltshr_workspace_url=workspace_url)
-            actual_assets = objects.get("tables", []) + objects.get("views", []) + objects.get("schemas", [])
+            actual_assets = all_share_asset_fqns(objects)
             actual_recipients = get_share_recipients(share_name=share_name, dltshr_workspace_url=workspace_url)
             await repo.create_or_upsert_from_api(
                 share_name=share_name,
