@@ -740,6 +740,8 @@ def _create_pipeline_and_schedule(
         "cluster_config": _sanitize_cluster_config(pipeline_config.get("cluster_config")),
         "tags": pipeline_config.get("tags", {}),
         "notification_emails": create_notif_struct,
+        # Survives persist_pipelines_to_db rewriting action to unchanged; Step 7 must refresh.
+        "requires_initial_refresh": True,
     }
 
     return pipeline_id, db_entry
@@ -2445,10 +2447,11 @@ async def refresh_and_attach_pipeline_targets(
 ) -> List[Dict[str, Any]]:
     """Refresh newly created pipelines, then attach their TARGET assets to shares.
 
-    For pipelines with ``action="created"``: triggers ``pipeline_full_refresh``
-    and waits for completion.  For already-existing pipelines (``action`` in
-    ``{"updated", "already_exists", "matching"}``): skips refresh (target
-    already exists from a previous run).
+    Schedules a refresh when: ``needs_refresh`` (config change), ``requires_initial_refresh``
+    (set when the DLT pipeline is created in Databricks in this run), or the Unity
+    Catalog target table is **missing**. Skips refresh only when the target table
+    already exists (attach only). Does **not** rely on ``action`` after
+    ``persist_pipelines_to_db`` (which may set ``unchanged``).
 
     After successful refresh (or skip), computes the fully-qualified target
     table name and calls ``add_data_object_to_share()`` to attach it.
@@ -2475,9 +2478,10 @@ async def refresh_and_attach_pipeline_targets(
         share_config_lookup[sc["name"]] = sc
 
     # ── 2. Classify entries ─────────────────────────────────────────────────
-    # Only refresh newly created pipelines whose target table does NOT yet
-    # exist in Databricks.  If the target table already exists (e.g. pipeline
-    # existed before or was re-created), skip refresh and attach directly.
+    # Refresh when config demands it, when ensure_pipelines created the DLT pipeline
+    # this run (requires_initial_refresh), or when UC says the target is missing.
+    # Do not use post-persist ``action`` alone — persist may set "unchanged" even
+    # after a new Databricks pipeline + missing target (UPDATE strategy).
     to_refresh: List[Dict[str, Any]] = []
     skip_refresh: List[Dict[str, Any]] = []
 
@@ -2510,7 +2514,6 @@ async def refresh_and_attach_pipeline_targets(
     _existence_results = await asyncio.gather(*_existence_tasks, return_exceptions=True)
 
     for entry, exists_or_err in zip(pipeline_db_entries, _existence_results):
-        action = entry.get("action", "")
         target = entry.get("target_table", "")
         target_exists = bool(exists_or_err) if not isinstance(exists_or_err, Exception) else False
 
@@ -2520,23 +2523,28 @@ async def refresh_and_attach_pipeline_targets(
                 "— scheduling full refresh after update."
             )
             to_refresh.append(entry)
-        elif action == "created" and not target_exists:
+        elif entry.get("requires_initial_refresh"):
+            logger.info(
+                f"Pipeline '{entry['pipeline_name']}': newly created in Databricks " "— scheduling initial refresh."
+            )
             to_refresh.append(entry)
-        elif action in ("updated", "already_exists") and not target_exists:
+        elif not target_exists:
             logger.info(
                 f"Pipeline '{entry['pipeline_name']}': target table '{target}' "
                 "does not exist in Databricks — scheduling full refresh to create it."
             )
             to_refresh.append(entry)
         else:
-            if target_exists:
-                logger.info(
-                    f"Pipeline '{entry['pipeline_name']}': target table '{target}' "
-                    "already exists in Databricks — skipping refresh, attaching directly."
-                )
+            logger.info(
+                f"Pipeline '{entry['pipeline_name']}': target table '{target}' "
+                "already exists in Databricks — skipping refresh, attaching directly."
+            )
             skip_refresh.append(entry)
 
-    logger.info(f"Pipeline refresh: {len(to_refresh)} to refresh, {len(skip_refresh)} to skip (already exist)")
+    logger.info(
+        f"Pipeline refresh: {len(to_refresh)} to refresh, "
+        f"{len(skip_refresh)} to skip (target already materialized)"
+    )
 
     # ── 3. Fire-all-then-poll: trigger all refreshes, then poll in a
     #       single loop and process each pipeline eagerly as it completes ──
@@ -2771,33 +2779,156 @@ async def refresh_and_attach_pipeline_targets(
 
             if not _table_verified:
                 _was_refreshed = entry["pipeline_name"] in refresh_success_set
-                _refresh_note = (
-                    "The pipeline refresh reported success (IDLE) but the target "
-                    "table was not materialized. This can happen when the DLT "
-                    "pipeline completes without producing output (empty source, "
-                    "internal DLT error, or schema mismatch)."
-                    if _was_refreshed
-                    else "The target table does not exist in Databricks."
-                )
-                logger.error(
-                    f"Pipeline '{pipeline_name}': target table '{target_table}' "
-                    f"does not exist after {_POST_REFRESH_VERIFY_RETRIES} checks. "
-                    f"{_refresh_note}"
-                )
-                failed_pipelines.append(
-                    {
-                        "pipeline_name": pipeline_name,
-                        "share_name": share_name,
-                        "source_table": entry.get("source_table", ""),
-                        "target_table": target_table,
-                        "message": (
-                            f"Target table '{target_table}' does not exist in "
-                            f"Databricks after pipeline refresh. {_refresh_note}"
-                        ),
-                        "failure_type": "target_not_materialized",
-                    }
-                )
-                continue
+
+                # ── Retry: if first refresh succeeded but target missing, re-trigger once ──
+                if _was_refreshed:
+                    logger.warning(
+                        f"Pipeline '{pipeline_name}': target table '{target_table}' not found "
+                        f"after successful refresh — retrying pipeline once to confirm."
+                    )
+                    try:
+                        _retry_result = await asyncio.to_thread(
+                            trigger_pipeline_refresh_no_wait,
+                            dltshr_workspace_url=workspace_url,
+                            pipeline_id=entry["databricks_pipeline_id"],
+                            pipeline_name=pipeline_name,
+                        )
+                    except Exception as _retry_exc:
+                        _retry_result = _retry_exc
+
+                    _retry_triggered = (
+                        not isinstance(_retry_result, Exception)
+                        and isinstance(_retry_result, dict)
+                        and _retry_result.get("triggered")
+                    )
+
+                    if _retry_triggered:
+                        _retry_update_id = _retry_result.get("update_id", "")
+                        _retry_elapsed = 0
+                        _retry_token: Optional[str] = None
+                        _retry_token_counter = 0
+                        _retry_success = False
+
+                        while _retry_elapsed < pipeline_refresh_timeout:
+                            await asyncio.sleep(pipeline_poll_interval)
+                            _retry_elapsed += pipeline_poll_interval
+                            _retry_token_counter += pipeline_poll_interval
+
+                            if _retry_token_counter >= 300:
+                                _retry_token_counter = 0
+                                try:
+                                    from datetime import datetime
+                                    from datetime import timezone
+
+                                    from dbrx_api.dbrx_auth.token_gen import get_auth_token as _get_token
+
+                                    _retry_token = _get_token(datetime.now(timezone.utc))[0]
+                                except Exception:
+                                    pass
+
+                            try:
+                                _state = await asyncio.to_thread(
+                                    poll_pipeline_state,
+                                    dltshr_workspace_url=workspace_url,
+                                    pipeline_id=entry["databricks_pipeline_id"],
+                                    session_token=_retry_token,
+                                    update_id=_retry_update_id,
+                                )
+                            except Exception as _poll_exc:
+                                _state = _poll_exc
+
+                            _state_str = str(_state) if not isinstance(_state, Exception) else "POLL_ERROR"
+
+                            if "IDLE" in _state_str:
+                                logger.info(
+                                    f"Pipeline '{pipeline_name}': retry refresh completed " f"after {_retry_elapsed}s"
+                                )
+                                _retry_success = True
+                                _do_deferred_continuous_flip(entry, workspace_url, failed_pipelines)
+                                break
+                            elif "FAILED" in _state_str:
+                                logger.error(
+                                    f"Pipeline '{pipeline_name}': retry refresh FAILED " f"after {_retry_elapsed}s"
+                                )
+                                break
+                            else:
+                                logger.debug(
+                                    f"Pipeline '{pipeline_name}' retry state={_state_str}, "
+                                    f"elapsed={_retry_elapsed}s/{pipeline_refresh_timeout}s"
+                                )
+
+                        if not _retry_success and _retry_elapsed >= pipeline_refresh_timeout:
+                            logger.warning(
+                                f"Pipeline '{pipeline_name}': retry refresh timed out "
+                                f"after {pipeline_refresh_timeout}s"
+                            )
+
+                        if _retry_success:
+                            # Re-verify target existence after retry refresh
+                            _table_verified = False
+                            for _rv in range(_POST_REFRESH_VERIFY_RETRIES):
+                                _exists = await asyncio.to_thread(_target_table_exists_in_databricks, target_table)
+                                if _exists:
+                                    _table_verified = True
+                                    break
+                                if _rv < _POST_REFRESH_VERIFY_RETRIES - 1:
+                                    logger.info(
+                                        f"Pipeline '{pipeline_name}': target '{target_table}' "
+                                        f"not visible after retry (attempt {_rv + 1}/"
+                                        f"{_POST_REFRESH_VERIFY_RETRIES}), "
+                                        f"waiting {_POST_REFRESH_VERIFY_DELAY}s..."
+                                    )
+                                    await asyncio.sleep(_POST_REFRESH_VERIFY_DELAY)
+
+                    if _table_verified:
+                        pass  # Fall through to attachment below
+                    else:
+                        _retry_note = (
+                            "The pipeline was triggered twice but the target was never "
+                            "materialized. This can happen when the DLT pipeline completes "
+                            "without producing output (empty source, internal DLT error, "
+                            "or schema mismatch)."
+                            if _retry_triggered
+                            else (
+                                f"Retry trigger failed: {_retry_result}. "
+                                "The target table was not materialized after the first refresh."
+                            )
+                        )
+                        logger.error(
+                            f"Pipeline '{pipeline_name}': target table '{target_table}' "
+                            f"does not exist after retry. {_retry_note}"
+                        )
+                        failed_pipelines.append(
+                            {
+                                "pipeline_name": pipeline_name,
+                                "share_name": share_name,
+                                "source_table": entry.get("source_table", ""),
+                                "target_table": target_table,
+                                "message": (
+                                    f"Target table '{target_table}' does not exist in "
+                                    f"Databricks after retry refresh. {_retry_note}"
+                                ),
+                                "failure_type": "target_not_materialized",
+                            }
+                        )
+                        continue
+                else:
+                    # Pipeline was NOT refreshed (skip_refresh path or failed/timed out) — no retry
+                    logger.error(
+                        f"Pipeline '{pipeline_name}': target table '{target_table}' "
+                        f"does not exist in Databricks. The target table does not exist."
+                    )
+                    failed_pipelines.append(
+                        {
+                            "pipeline_name": pipeline_name,
+                            "share_name": share_name,
+                            "source_table": entry.get("source_table", ""),
+                            "target_table": target_table,
+                            "message": (f"Target table '{target_table}' does not exist in Databricks."),
+                            "failure_type": "target_not_materialized",
+                        }
+                    )
+                    continue
 
             single_obj = classify_single_asset_for_share_add(target_table, workspace_url)
             if (
