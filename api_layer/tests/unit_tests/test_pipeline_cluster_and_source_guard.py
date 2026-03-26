@@ -2947,6 +2947,15 @@ class TestRefreshAndAttachTargetTableGating:
                 return_value=MagicMock(),
             ) as mock_add,
             patch(
+                "dbrx_api.workflow.orchestrator.pipeline_flow.classify_single_asset_for_share_add",
+                return_value={
+                    "tables": [],
+                    "views": [],
+                    "schemas": [],
+                    "streaming_tables": [],
+                },
+            ),
+            patch(
                 "dbrx_api.workflow.orchestrator.pipeline_flow._assets_to_objects_dict",
                 return_value={"tables": ["cat.sch.tbl"], "views": [], "schemas": []},
             ) as mock_dict,
@@ -2972,6 +2981,7 @@ class TestRefreshAndAttachTargetTableGating:
                     ],
                     share_db_entries=[{"share_name": "s1", "share_assets": []}],
                     share_rollback_list=[],
+                    pipeline_poll_interval=1,
                 )
             )
 
@@ -3025,6 +3035,7 @@ class TestRefreshAndAttachTargetTableGating:
                     ],
                     share_db_entries=[{"share_name": "s1", "share_assets": []}],
                     share_rollback_list=[],
+                    pipeline_poll_interval=1,
                 )
             )
 
@@ -3052,7 +3063,7 @@ class TestRefreshClassificationTargetExistence:
     ):
         """An 'updated' pipeline whose target table does NOT exist should trigger refresh."""
         wc = MagicMock()
-        wc.tables.get.side_effect = Exception("TABLE_DOES_NOT_EXIST")
+        wc.tables.get.side_effect = [Exception("TABLE_DOES_NOT_EXIST")] + [MagicMock()] * 40
         mock_wc_cls.return_value = wc
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import refresh_and_attach_pipeline_targets
@@ -3078,6 +3089,7 @@ class TestRefreshClassificationTargetExistence:
             ],
             share_db_entries=[{"share_name": "s1", "share_assets": []}],
             share_rollback_list=[],
+            pipeline_poll_interval=1,
         )
 
         mock_trigger.assert_called_once()
@@ -3100,7 +3112,7 @@ class TestRefreshClassificationTargetExistence:
     ):
         """An 'already_exists' pipeline whose target does NOT exist should trigger refresh."""
         wc = MagicMock()
-        wc.tables.get.side_effect = Exception("TABLE_DOES_NOT_EXIST")
+        wc.tables.get.side_effect = [Exception("TABLE_DOES_NOT_EXIST")] + [MagicMock()] * 40
         mock_wc_cls.return_value = wc
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import refresh_and_attach_pipeline_targets
@@ -3126,6 +3138,56 @@ class TestRefreshClassificationTargetExistence:
             ],
             share_db_entries=[{"share_name": "s1", "share_assets": []}],
             share_rollback_list=[],
+            pipeline_poll_interval=1,
+        )
+
+        mock_trigger.assert_called_once()
+        assert len(failures) == 0
+
+    @pytest.mark.asyncio
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.add_data_object_to_share", return_value=MagicMock())
+    @patch(
+        "dbrx_api.workflow.orchestrator.pipeline_flow.poll_pipeline_state",
+        return_value="PipelineState.IDLE",
+    )
+    @patch(
+        "dbrx_api.workflow.orchestrator.pipeline_flow.trigger_pipeline_refresh_no_wait",
+        return_value={"triggered": True, "pipeline_name": "p_uc", "pipeline_id": "pid-uc", "message": "ok"},
+    )
+    @patch("dbrx_api.dbrx_auth.token_gen.get_auth_token", return_value=("tok", None))
+    @patch("databricks.sdk.WorkspaceClient")
+    async def test_unchanged_action_missing_target_triggers_refresh(
+        self, mock_wc_cls, _mock_auth, mock_trigger, mock_poll, mock_attach
+    ):
+        """persist_pipelines_to_db can set action='unchanged'; UC target missing still refreshes."""
+        wc = MagicMock()
+        wc.tables.get.side_effect = [Exception("TABLE_DOES_NOT_EXIST")] + [MagicMock()] * 40
+        mock_wc_cls.return_value = wc
+
+        from dbrx_api.workflow.orchestrator.pipeline_flow import refresh_and_attach_pipeline_targets
+
+        entry = {
+            "action": "unchanged",
+            "pipeline_name": "p_uc",
+            "databricks_pipeline_id": "pid-uc",
+            "share_name": "s1",
+            "source_table": "cat.sch.src",
+            "target_table": "cat.sch.tgt_uc",
+        }
+
+        failures = await refresh_and_attach_pipeline_targets(
+            workspace_url="https://ws.test",
+            pipeline_db_entries=[entry],
+            shares_config=[
+                {
+                    "name": "s1",
+                    "delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"},
+                    "share_assets": ["cat.sch.src"],
+                },
+            ],
+            share_db_entries=[{"share_name": "s1", "share_assets": []}],
+            share_rollback_list=[],
+            pipeline_poll_interval=1,
         )
 
         mock_trigger.assert_called_once()
@@ -3169,6 +3231,7 @@ class TestRefreshClassificationTargetExistence:
             ],
             share_db_entries=[{"share_name": "s1", "share_assets": []}],
             share_rollback_list=[],
+            pipeline_poll_interval=1,
         )
 
         mock_trigger.assert_not_called()
@@ -3191,7 +3254,7 @@ class TestRefreshClassificationTargetExistence:
     ):
         """A pipeline whose source is NOT in share_assets should be refreshed but not attached."""
         wc = MagicMock()
-        wc.tables.get.side_effect = Exception("TABLE_DOES_NOT_EXIST")
+        wc.tables.get.side_effect = [Exception("TABLE_DOES_NOT_EXIST")] + [MagicMock()] * 40
         mock_wc_cls.return_value = wc
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import refresh_and_attach_pipeline_targets
@@ -3217,6 +3280,7 @@ class TestRefreshClassificationTargetExistence:
             ],
             share_db_entries=[{"share_name": "s1", "share_assets": []}],
             share_rollback_list=[],
+            pipeline_poll_interval=1,
         )
 
         mock_trigger.assert_called_once()
@@ -3879,7 +3943,7 @@ class TestDeferredContinuousFlip:
         mock_cont.return_value = None
         mock_attach.return_value = None
         wc = MagicMock()
-        wc.tables.get.side_effect = Exception("TABLE_DOES_NOT_EXIST")
+        wc.tables.get.side_effect = [Exception("TABLE_DOES_NOT_EXIST")] + [MagicMock()] * 40
         mock_wc_cls.return_value = wc
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import refresh_and_attach_pipeline_targets
@@ -3911,6 +3975,7 @@ class TestDeferredContinuousFlip:
             ],
             share_db_entries=[{"share_name": "s1", "share_assets": "[]"}],
             share_rollback_list=[],
+            pipeline_poll_interval=1,
         )
 
         mock_cont.assert_called_once_with(
@@ -3939,7 +4004,7 @@ class TestDeferredContinuousFlip:
     ):
         """When refresh fails, deferred continuous flip is skipped (warning only)."""
         wc = MagicMock()
-        wc.tables.get.side_effect = Exception("TABLE_DOES_NOT_EXIST")
+        wc.tables.get.side_effect = [Exception("TABLE_DOES_NOT_EXIST")] + [MagicMock()] * 40
         mock_wc_cls.return_value = wc
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import refresh_and_attach_pipeline_targets
@@ -3965,6 +4030,7 @@ class TestDeferredContinuousFlip:
             shares_config=[{"name": "s1"}],
             share_db_entries=[],
             share_rollback_list=[],
+            pipeline_poll_interval=1,
         )
 
         mock_cont.assert_not_called()
@@ -4101,7 +4167,7 @@ class TestDeferredContinuousFlip:
         mock_cont.return_value = "Error: could not flip to continuous"
         mock_attach.return_value = None
         wc = MagicMock()
-        wc.tables.get.side_effect = Exception("TABLE_DOES_NOT_EXIST")
+        wc.tables.get.side_effect = [Exception("TABLE_DOES_NOT_EXIST")] + [MagicMock()] * 40
         mock_wc_cls.return_value = wc
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import refresh_and_attach_pipeline_targets
@@ -4133,6 +4199,7 @@ class TestDeferredContinuousFlip:
             ],
             share_db_entries=[{"share_name": "s1", "share_assets": "[]"}],
             share_rollback_list=[],
+            pipeline_poll_interval=1,
         )
 
         mock_cont.assert_called_once()
@@ -6833,6 +6900,7 @@ class TestAutoRefreshOnMutableFieldChange:
         }
         entry_created = {
             "action": "created",
+            "requires_initial_refresh": True,
             "pipeline_name": "p3_tbl",
             "databricks_pipeline_id": "pipe-ghi",
             "target_table": "ext.sch.tgt3",
@@ -6844,9 +6912,12 @@ class TestAutoRefreshOnMutableFieldChange:
 
         entries = [entry_updated_with_refresh, entry_updated_no_refresh, entry_created]
         for entry in entries:
-            if entry.get("action") == "created":
+            target_exists = True
+            if entry.get("needs_refresh"):
                 to_refresh.append(entry)
-            elif entry.get("needs_refresh"):
+            elif entry.get("requires_initial_refresh"):
+                to_refresh.append(entry)
+            elif not target_exists:
                 to_refresh.append(entry)
             else:
                 skip_refresh.append(entry)
@@ -10341,3 +10412,173 @@ class TestPreflightFieldValues:
         )
         with pytest.raises(ValueError, match="invalid schedule.action 'delete'.*Only 'remove'"):
             validate_field_values(config)
+
+
+# ── Retry refresh when target missing after successful first refresh ──────────
+
+
+class TestRetryRefreshWhenTargetMissing:
+    """Tests for the retry logic: re-trigger pipeline once when first refresh
+    succeeded (IDLE) but the target table was not materialized."""
+
+    @pytest.mark.asyncio
+    @patch(
+        "dbrx_api.workflow.orchestrator.pipeline_flow.classify_single_asset_for_share_add",
+        return_value={"tables": ["cat.sch.tgt_retry"], "views": [], "schemas": [], "streaming_tables": []},
+    )
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.add_data_object_to_share", return_value=MagicMock())
+    @patch(
+        "dbrx_api.workflow.orchestrator.pipeline_flow.poll_pipeline_state",
+        return_value="PipelineState.IDLE",
+    )
+    @patch(
+        "dbrx_api.workflow.orchestrator.pipeline_flow.trigger_pipeline_refresh_no_wait",
+        return_value={"triggered": True, "pipeline_name": "p_retry", "pipeline_id": "pid-retry", "message": "ok"},
+    )
+    @patch("dbrx_api.dbrx_auth.token_gen.get_auth_token", return_value=("tok", None))
+    @patch("databricks.sdk.WorkspaceClient")
+    async def test_retry_refresh_target_found_after_retry(
+        self, mock_wc_cls, _mock_auth, mock_trigger, mock_poll, mock_attach, mock_classify
+    ):
+        """First refresh succeeds, target missing, retry succeeds and target found → attachment proceeds."""
+        wc = MagicMock()
+        # First 4 calls: target missing (initial check + 3 post-refresh verify).
+        # Next calls after retry: target found.
+        wc.tables.get.side_effect = [Exception("TABLE_DOES_NOT_EXIST")] * 4 + [  # initial + 3 verify
+            MagicMock()
+        ] * 10  # retry verify + attachment
+        mock_wc_cls.return_value = wc
+
+        from dbrx_api.workflow.orchestrator.pipeline_flow import refresh_and_attach_pipeline_targets
+
+        entry = {
+            "action": "created",
+            "pipeline_name": "p_retry",
+            "databricks_pipeline_id": "pid-retry",
+            "share_name": "s1",
+            "source_table": "cat.sch.src",
+            "target_table": "cat.sch.tgt_retry",
+        }
+
+        failures = await refresh_and_attach_pipeline_targets(
+            workspace_url="https://ws.test",
+            pipeline_db_entries=[entry],
+            shares_config=[
+                {
+                    "name": "s1",
+                    "delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"},
+                    "share_assets": ["cat.sch.src"],
+                },
+            ],
+            share_db_entries=[{"share_name": "s1", "share_assets": []}],
+            share_rollback_list=[],
+            pipeline_poll_interval=1,
+        )
+
+        # trigger called twice: first refresh + retry
+        assert mock_trigger.call_count == 2
+        assert len(failures) == 0
+
+    @pytest.mark.asyncio
+    @patch(
+        "dbrx_api.workflow.orchestrator.pipeline_flow.poll_pipeline_state",
+        return_value="PipelineState.IDLE",
+    )
+    @patch(
+        "dbrx_api.workflow.orchestrator.pipeline_flow.trigger_pipeline_refresh_no_wait",
+        return_value={"triggered": True, "pipeline_name": "p_retry2", "pipeline_id": "pid-retry2", "message": "ok"},
+    )
+    @patch("dbrx_api.dbrx_auth.token_gen.get_auth_token", return_value=("tok", None))
+    @patch("databricks.sdk.WorkspaceClient")
+    async def test_retry_refresh_target_still_missing_after_retry(
+        self, mock_wc_cls, _mock_auth, mock_trigger, mock_poll
+    ):
+        """Both refreshes succeed but target never materializes → failed_pipelines with retry note."""
+        wc = MagicMock()
+        # All calls: target never found
+        wc.tables.get.side_effect = Exception("TABLE_DOES_NOT_EXIST")
+        mock_wc_cls.return_value = wc
+
+        from dbrx_api.workflow.orchestrator.pipeline_flow import refresh_and_attach_pipeline_targets
+
+        entry = {
+            "action": "created",
+            "pipeline_name": "p_retry2",
+            "databricks_pipeline_id": "pid-retry2",
+            "share_name": "s1",
+            "source_table": "cat.sch.src",
+            "target_table": "cat.sch.tgt_retry2",
+        }
+
+        failures = await refresh_and_attach_pipeline_targets(
+            workspace_url="https://ws.test",
+            pipeline_db_entries=[entry],
+            shares_config=[
+                {
+                    "name": "s1",
+                    "delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"},
+                    "share_assets": ["cat.sch.src"],
+                },
+            ],
+            share_db_entries=[{"share_name": "s1", "share_assets": []}],
+            share_rollback_list=[],
+            pipeline_poll_interval=1,
+        )
+
+        # trigger called twice: first refresh + retry
+        assert mock_trigger.call_count == 2
+        assert len(failures) == 1
+        assert "triggered twice" in failures[0]["message"]
+        assert failures[0]["failure_type"] == "target_not_materialized"
+
+    @pytest.mark.asyncio
+    @patch(
+        "dbrx_api.workflow.orchestrator.pipeline_flow.poll_pipeline_state",
+        return_value="PipelineState.IDLE",
+    )
+    @patch(
+        "dbrx_api.workflow.orchestrator.pipeline_flow.trigger_pipeline_refresh_no_wait",
+    )
+    @patch("dbrx_api.dbrx_auth.token_gen.get_auth_token", return_value=("tok", None))
+    @patch("databricks.sdk.WorkspaceClient")
+    async def test_retry_trigger_failure(self, mock_wc_cls, _mock_auth, mock_trigger, mock_poll):
+        """Retry trigger itself fails → failed_pipelines without a second poll."""
+        wc = MagicMock()
+        wc.tables.get.side_effect = Exception("TABLE_DOES_NOT_EXIST")
+        mock_wc_cls.return_value = wc
+
+        # First trigger succeeds, retry trigger fails
+        mock_trigger.side_effect = [
+            {"triggered": True, "pipeline_name": "p_retry3", "pipeline_id": "pid-retry3", "message": "ok"},
+            {"triggered": False, "message": "rate limited"},
+        ]
+
+        from dbrx_api.workflow.orchestrator.pipeline_flow import refresh_and_attach_pipeline_targets
+
+        entry = {
+            "action": "created",
+            "pipeline_name": "p_retry3",
+            "databricks_pipeline_id": "pid-retry3",
+            "share_name": "s1",
+            "source_table": "cat.sch.src",
+            "target_table": "cat.sch.tgt_retry3",
+        }
+
+        failures = await refresh_and_attach_pipeline_targets(
+            workspace_url="https://ws.test",
+            pipeline_db_entries=[entry],
+            shares_config=[
+                {
+                    "name": "s1",
+                    "delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"},
+                    "share_assets": ["cat.sch.src"],
+                },
+            ],
+            share_db_entries=[{"share_name": "s1", "share_assets": []}],
+            share_rollback_list=[],
+            pipeline_poll_interval=1,
+        )
+
+        assert mock_trigger.call_count == 2
+        assert len(failures) == 1
+        assert "Retry trigger failed" in failures[0]["message"]
