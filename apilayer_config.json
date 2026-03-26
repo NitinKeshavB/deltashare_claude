@@ -5,21 +5,7 @@
             "variables": {
                 "apiLayer.min_capacity": 1,
                 "apiLayer.max_capacity": 2,
-                "apiLayer.size": "P1V2",
-                "apiLayer.customSecrets": [
-                    {
-                    "name": "client-id-dev",
-                    "appSettingName": "client_id"
-                    },
-                    {
-                    "name": "client-secret-dev",
-                    "appSettingName": "client_secret"
-                    },
-                    {
-                    "name": "account-id-dev",
-                    "appSettingName": "account_id"
-                    }
-                ]
+                "apiLayer.size": "P1V2"
 
             }
         },
