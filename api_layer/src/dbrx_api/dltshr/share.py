@@ -1,4 +1,5 @@
 """Module for managing Databricks recipients for Delta Sharing."""
+
 from datetime import datetime
 from datetime import timezone
 from typing import List
@@ -94,6 +95,128 @@ def get_shares(share_name: str, dltshr_workspace_url: str):
         return None
 
 
+def get_share_recipients(share_name: str, dltshr_workspace_url: str) -> List[str]:
+    """Get list of recipient names (principals) with access to the share.
+
+    Args:
+        share_name: Share name
+        dltshr_workspace_url: Databricks workspace URL
+
+    Returns:
+        List of recipient/principal names; empty list if none or on error
+    """
+    try:
+        session_token = get_auth_token(datetime.now(timezone.utc))[0]
+        w_client = WorkspaceClient(host=dltshr_workspace_url, token=session_token)
+        perms = w_client.shares.share_permissions(name=share_name)
+        if not perms or not getattr(perms, "privilege_assignments", None):
+            return []
+        return [a.principal for a in (perms.privilege_assignments or []) if getattr(a, "principal", None)]
+    except Exception as e:
+        logger.warning("Error getting share recipients", share_name=share_name, error=str(e))
+        return []
+
+
+def get_share_objects(share_name: str, dltshr_workspace_url: str) -> dict:
+    """Get current shared data objects for a share.
+
+    Args:
+        share_name: Share name
+        dltshr_workspace_url: Databricks workspace URL
+
+    Returns:
+        Dict with typed lists (tables, views, schemas, streaming_tables, …) and
+        ``all`` — ordered deduplicated FQNs of every object on the share.
+        DLT targets are often ``STREAMING_TABLE`` or ``MATERIALIZED_VIEW``; those
+        must appear here or DB ``share_assets`` will not match the workspace UI.
+    """
+    out: dict = {
+        "tables": [],
+        "views": [],
+        "schemas": [],
+        "streaming_tables": [],
+        "foreign_tables": [],
+        "notebooks": [],
+        "volumes": [],
+        "all": [],
+    }
+    try:
+        session_token = get_auth_token(datetime.now(timezone.utc))[0]
+        w_client = WorkspaceClient(host=dltshr_workspace_url, token=session_token)
+        share_info = w_client.shares.get(name=share_name, include_shared_data=True)
+        objs = getattr(share_info, "shared_data_objects", None) or getattr(share_info, "objects", None)
+        if not share_info or not objs:
+            return out
+        seen_lower: set[str] = set()
+        for obj in objs or []:
+            name = getattr(obj, "name", None)
+            dtype = getattr(obj, "data_object_type", None)
+            if not name:
+                continue
+            nk = str(name).strip()
+            if not nk:
+                continue
+            lk = nk.lower()
+            if lk not in seen_lower:
+                seen_lower.add(lk)
+                out["all"].append(nk)
+
+            if dtype == SharedDataObjectDataObjectType.TABLE:
+                out["tables"].append(nk)
+            elif dtype == SharedDataObjectDataObjectType.VIEW:
+                out["views"].append(nk)
+            elif dtype == SharedDataObjectDataObjectType.SCHEMA:
+                out["schemas"].append(nk)
+            elif dtype == SharedDataObjectDataObjectType.STREAMING_TABLE:
+                out["streaming_tables"].append(nk)
+            elif dtype == SharedDataObjectDataObjectType.MATERIALIZED_VIEW:
+                out["views"].append(nk)
+            elif dtype == SharedDataObjectDataObjectType.FOREIGN_TABLE:
+                out["foreign_tables"].append(nk)
+            elif dtype == SharedDataObjectDataObjectType.NOTEBOOK_FILE:
+                out["notebooks"].append(nk)
+            elif dtype == SharedDataObjectDataObjectType.VOLUME:
+                out["volumes"].append(nk)
+            elif dtype in (
+                SharedDataObjectDataObjectType.MODEL,
+                SharedDataObjectDataObjectType.FUNCTION,
+                SharedDataObjectDataObjectType.FEATURE_SPEC,
+            ):
+                out["tables"].append(nk)
+            else:
+                if dtype is not None:
+                    logger.debug(
+                        "Share '{}': object '{}' has type {} — treating as table-like for revoke/DB",
+                        share_name,
+                        nk,
+                        dtype,
+                    )
+                out["tables"].append(nk)
+        return out
+    except Exception as e:
+        logger.warning("Error getting share objects", share_name=share_name, error=str(e))
+        return out
+
+
+def all_share_asset_fqns(objects: dict) -> list[str]:
+    """Return every shared object FQN (order preserved), for DB and API sync.
+
+    Prefer the ``all`` list from :func:`get_share_objects`; fall back to merging
+    typed buckets for older callers or partial dicts.
+    """
+    if "all" in objects:
+        return list(objects["all"] or [])
+    return (
+        list(objects.get("tables", []))
+        + list(objects.get("views", []))
+        + list(objects.get("schemas", []))
+        + list(objects.get("streaming_tables", []))
+        + list(objects.get("foreign_tables", []))
+        + list(objects.get("notebooks", []))
+        + list(objects.get("volumes", []))
+    )
+
+
 def create_share(
     dltshr_workspace_url: str,
     share_name: str,
@@ -118,7 +241,13 @@ def create_share(
     w_client = WorkspaceClient(host=dltshr_workspace_url, token=session_token)
     try:
         # Create share
+        print(f"DEBUG: Creating share {share_name}")
+        print(f"DEBUG: - Description being passed: '{description}'")
+        print(f"DEBUG: - Storage root: {storage_root}")
         response = w_client.shares.create(name=share_name, comment=description, storage_root=storage_root)
+        print(
+            f"DEBUG: Share created, comment in response: '{response.comment if hasattr(response, 'comment') else 'N/A'}'"
+        )
     except Exception as e:
         err_msg = str(e)
 
@@ -146,6 +275,33 @@ def create_share(
     return response
 
 
+def update_share_description(
+    dltshr_workspace_url: str,
+    share_name: str,
+    description: str,
+) -> None:
+    """Update the description/comment on an existing share in Databricks.
+
+    Args:
+        dltshr_workspace_url: Databricks workspace URL
+        share_name: Share name
+        description: New description/comment for the share
+
+    Returns:
+        None on success, error message string on failure
+    """
+    try:
+        session_token = get_auth_token(datetime.now(timezone.utc))[0]
+        w_client = WorkspaceClient(host=dltshr_workspace_url, token=session_token)
+        w_client.shares.update(name=share_name, comment=description)
+        logger.info(f"Updated share description for '{share_name}'")
+        return None
+    except Exception as e:
+        err_msg = str(e)
+        logger.warning(f"Failed to update share description for '{share_name}': {err_msg}")
+        return f"Failed to update share description: {err_msg}"
+
+
 def add_data_object_to_share(
     dltshr_workspace_url: str,
     share_name: str,
@@ -156,7 +312,8 @@ def add_data_object_to_share(
     Args:
         dltshr_workspace_url: Databricks workspace URL
         share_name: Share name
-        objects_to_add: Dict with 'tables', 'views', 'schemas' lists
+        objects_to_add: Dict with ``tables``, ``views``, ``schemas``, and optional
+            ``streaming_tables`` lists (UC streaming table FQNs).
 
     Returns:
         ShareInfo object on success, error message string on failure
@@ -173,13 +330,20 @@ def add_data_object_to_share(
         tables_to_add = objects_to_add.get("tables", [])
         views_to_add = objects_to_add.get("views", [])
         schemas_to_add = objects_to_add.get("schemas", [])
+        streaming_tables_to_add = objects_to_add.get("streaming_tables", [])
 
-        if len(tables_to_add) == 0 and len(views_to_add) == 0 and len(schemas_to_add) == 0:
+        if (
+            len(tables_to_add) == 0
+            and len(views_to_add) == 0
+            and len(schemas_to_add) == 0
+            and len(streaming_tables_to_add) == 0
+        ):
             return "No data objects provided to add to share."
 
         add_table_updates = []
         add_view_updates = []
         add_schema_updates = []
+        add_streaming_updates = []
 
         if tables_to_add:
             add_table_updates = [
@@ -201,6 +365,18 @@ def add_data_object_to_share(
                 for view_name in views_to_add
             ]
 
+        if streaming_tables_to_add:
+            add_streaming_updates = [
+                SharedDataObjectUpdate(
+                    action=SharedDataObjectUpdateAction.ADD,
+                    data_object=SharedDataObject(
+                        name=st_name,
+                        data_object_type=SharedDataObjectDataObjectType.STREAMING_TABLE,
+                    ),
+                )
+                for st_name in streaming_tables_to_add
+            ]
+
         if schemas_to_add:
             # Extract schema names from tables and views being added
             table_schemas = set()
@@ -212,6 +388,11 @@ def add_data_object_to_share(
                 if len(parts) >= 2:
                     schema_fqn = ".".join(parts[:-1])  # catalog.schema
                     table_schemas.add(schema_fqn)
+
+            for st_name in streaming_tables_to_add:
+                parts = st_name.split(".")
+                if len(parts) >= 2:
+                    table_schemas.add(".".join(parts[:-1]))
 
             for view_name in views_to_add:
                 parts = view_name.split(".")
@@ -240,7 +421,7 @@ def add_data_object_to_share(
                 for schema_name in schemas_to_add
             ]
 
-        all_updates = add_table_updates + add_view_updates + add_schema_updates
+        all_updates = add_table_updates + add_view_updates + add_streaming_updates + add_schema_updates
         if all_updates:
             response = w_client.shares.update(name=share_name, updates=all_updates)
             return response
@@ -299,13 +480,30 @@ def revoke_data_object_from_share(
         tables_to_revoke = objects_to_revoke.get("tables", [])
         views_to_revoke = objects_to_revoke.get("views", [])
         schemas_to_revoke = objects_to_revoke.get("schemas", [])
+        streaming_to_revoke = objects_to_revoke.get("streaming_tables", [])
+        foreign_to_revoke = objects_to_revoke.get("foreign_tables", [])
+        notebooks_to_revoke = objects_to_revoke.get("notebooks", [])
+        volumes_to_revoke = objects_to_revoke.get("volumes", [])
 
-        if len(tables_to_revoke) == 0 and len(views_to_revoke) == 0 and len(schemas_to_revoke) == 0:
+        _total = (
+            len(tables_to_revoke)
+            + len(views_to_revoke)
+            + len(schemas_to_revoke)
+            + len(streaming_to_revoke)
+            + len(foreign_to_revoke)
+            + len(notebooks_to_revoke)
+            + len(volumes_to_revoke)
+        )
+        if _total == 0:
             return "No data objects provided to revoke from share."
 
         add_table_updates = []
         add_view_updates = []
         add_schema_updates = []
+        add_streaming_updates = []
+        add_foreign_updates = []
+        add_notebook_updates = []
+        add_volume_updates = []
 
         if tables_to_revoke:
             add_table_updates = [
@@ -316,6 +514,48 @@ def revoke_data_object_from_share(
                     ),
                 )
                 for table_name in tables_to_revoke
+            ]
+
+        if streaming_to_revoke:
+            add_streaming_updates = [
+                SharedDataObjectUpdate(
+                    action=SharedDataObjectUpdateAction.REMOVE,
+                    data_object=SharedDataObject(
+                        name=n, data_object_type=SharedDataObjectDataObjectType.STREAMING_TABLE
+                    ),
+                )
+                for n in streaming_to_revoke
+            ]
+
+        if foreign_to_revoke:
+            add_foreign_updates = [
+                SharedDataObjectUpdate(
+                    action=SharedDataObjectUpdateAction.REMOVE,
+                    data_object=SharedDataObject(
+                        name=n, data_object_type=SharedDataObjectDataObjectType.FOREIGN_TABLE
+                    ),
+                )
+                for n in foreign_to_revoke
+            ]
+
+        if notebooks_to_revoke:
+            add_notebook_updates = [
+                SharedDataObjectUpdate(
+                    action=SharedDataObjectUpdateAction.REMOVE,
+                    data_object=SharedDataObject(
+                        name=n, data_object_type=SharedDataObjectDataObjectType.NOTEBOOK_FILE
+                    ),
+                )
+                for n in notebooks_to_revoke
+            ]
+
+        if volumes_to_revoke:
+            add_volume_updates = [
+                SharedDataObjectUpdate(
+                    action=SharedDataObjectUpdateAction.REMOVE,
+                    data_object=SharedDataObject(name=n, data_object_type=SharedDataObjectDataObjectType.VOLUME),
+                )
+                for n in volumes_to_revoke
             ]
 
         if views_to_revoke:
@@ -332,7 +572,7 @@ def revoke_data_object_from_share(
             table_schemas = set()
             view_schemas = set()
 
-            for table_name in tables_to_revoke:
+            for table_name in list(tables_to_revoke) + list(streaming_to_revoke) + list(foreign_to_revoke):
                 # Extract schema from fully qualified name (catalog.schema.table)
                 parts = table_name.split(".")
                 if len(parts) >= 2:
@@ -366,7 +606,15 @@ def revoke_data_object_from_share(
                 for schema_name in schemas_to_revoke
             ]
 
-        all_updates = add_table_updates + add_view_updates + add_schema_updates
+        all_updates = (
+            add_table_updates
+            + add_streaming_updates
+            + add_foreign_updates
+            + add_notebook_updates
+            + add_volume_updates
+            + add_view_updates
+            + add_schema_updates
+        )
         if all_updates:
             response = w_client.shares.update(name=share_name, updates=all_updates)
             return response

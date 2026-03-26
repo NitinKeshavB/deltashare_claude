@@ -1,4 +1,3 @@
-import asyncio
 import json
 import logging
 import sys
@@ -21,34 +20,55 @@ try:
 except ImportError:
     PostgreSQLLogHandler = None
 
+try:
+    from dbrx_api.monitoring.datadog_handler import DatadogLogHandler
+
+    DATADOG_AVAILABLE = True
+except ImportError:
+    DatadogLogHandler = None
+    DATADOG_AVAILABLE = False
+
 # Global handlers for cleanup
 _azure_blob_handler: Optional[any] = None
 _postgresql_handler: Optional[any] = None
+_datadog_handler: Optional[any] = None
 
 
 # Loggers configuration runs at the start of the application -- src/files_api/__init__.py
 def configure_logger(
+    dd_service: str,
     enable_blob_logging: bool = False,
     azure_storage_url: Optional[str] = None,
-    blob_container: str = "deltashare-logs",
+    azure_storage_sas_url: Optional[str] = None,
+    azure_storage_connection_string: Optional[str] = None,
+    blob_container: str = "logging",
     enable_postgresql_logging: bool = False,
     postgresql_connection_string: Optional[str] = None,
     postgresql_table: str = "application_logs",
     postgresql_min_level: str = "WARNING",
+    enable_datadog_logging: bool = False,
+    dd_api_key: Optional[str] = None,
+    dd_env: Optional[str] = None,
 ):
     """
     Configure loguru logger with multiple sinks.
 
     Args:
+        dd_service: Datadog service name (required, should be passed from settings)
         enable_blob_logging: Enable Azure Blob Storage logging
         azure_storage_url: Azure Storage Account URL
+        azure_storage_sas_url: Azure Storage SAS URL for authentication
+        azure_storage_connection_string: Azure Storage connection string (fallback between SAS URL and managed identity)
         blob_container: Blob container name for logs
         enable_postgresql_logging: Enable PostgreSQL logging
         postgresql_connection_string: PostgreSQL connection string
         postgresql_table: PostgreSQL table name for logs
         postgresql_min_level: Minimum log level for PostgreSQL
+        enable_datadog_logging: Enable Datadog logging
+        dd_api_key: Datadog API key (required if enable_datadog_logging is True)
+        dd_env: Environment name for Datadog (optional, auto-detected if not provided)
     """
-    global _azure_blob_handler, _postgresql_handler
+    global _azure_blob_handler, _postgresql_handler, _datadog_handler
 
     # Suppress verbose Azure SDK logging
     logging.getLogger("azure").setLevel(logging.WARNING)
@@ -67,22 +87,38 @@ def configure_logger(
     )
 
     # Add Azure Blob Storage handler if enabled
-    if enable_blob_logging and azure_storage_url:
+    # Auth priority: SAS URL > connection string > managed identity (handled inside AzureBlobLogHandler)
+    has_blob_auth = azure_storage_sas_url or azure_storage_connection_string or azure_storage_url
+    if enable_blob_logging and has_blob_auth:
         try:
             if AzureBlobLogHandler is None:
                 logger.warning("AzureBlobLogHandler not available - blob logging disabled")
             else:
                 _azure_blob_handler = AzureBlobLogHandler(
-                    storage_account_url=azure_storage_url, container_name=blob_container
+                    storage_account_url=azure_storage_url,
+                    container_name=blob_container,
+                    sas_url=azure_storage_sas_url,
+                    connection_string=azure_storage_connection_string,
                 )
                 logger.add(
                     sink=_azure_blob_handler.sink,
-                    format="{message}",  # Let the handler format the message
-                    level="INFO",  # Log INFO and above to blob storage
+                    format="{message}",
+                    level="INFO",
                 )
-                logger.info("Azure Blob Storage logging enabled", container=blob_container)
+                logger.info(
+                    "Azure Blob Storage logging enabled",
+                    container=blob_container,
+                    storage_account=azure_storage_url,
+                )
         except Exception as e:
             logger.warning(f"Failed to initialize Azure Blob Storage logging: {e}")
+    elif enable_blob_logging:
+        logger.warning(
+            "Azure Blob Storage logging disabled: missing storage_url, sas_url, or connection_string",
+            storage_url_provided=bool(azure_storage_url),
+            sas_url_provided=bool(azure_storage_sas_url),
+            connection_string_provided=bool(azure_storage_connection_string),
+        )
 
     # Add PostgreSQL handler if enabled
     if enable_postgresql_logging and postgresql_connection_string:
@@ -96,16 +132,8 @@ def configure_logger(
                     min_level=postgresql_min_level,
                 )
 
-                # Initialize the pool asynchronously
-                try:
-                    loop = asyncio.get_event_loop()
-                    if loop.is_running():
-                        asyncio.create_task(_postgresql_handler.initialize_pool())
-                    else:
-                        asyncio.run(_postgresql_handler.initialize_pool())
-                except RuntimeError:
-                    # No event loop yet - will initialize on first use
-                    logger.warning("Event loop not running - PostgreSQL pool will initialize on first log")
+                # NOTE: Pool is initialized lazily on first log write to ensure
+                # it's created in FastAPI's event loop, not during app startup.
 
                 logger.add(
                     sink=_postgresql_handler.sink,
@@ -113,12 +141,36 @@ def configure_logger(
                     level=postgresql_min_level,  # Only log critical messages to database
                 )
                 logger.info(
-                    "PostgreSQL logging enabled",
+                    "PostgreSQL logging enabled (pool will initialize on first log)",
                     table=postgresql_table,
                     min_level=postgresql_min_level,
                 )
         except Exception as e:
             logger.warning(f"Failed to initialize PostgreSQL logging: {e}")
+
+    # Add Datadog handler if enabled
+    if enable_datadog_logging and dd_api_key:
+        try:
+            if DatadogLogHandler is None:
+                logger.warning("DatadogLogHandler not available - Datadog logging disabled")
+            else:
+                _datadog_handler = DatadogLogHandler(
+                    api_key=dd_api_key,
+                    service_name=dd_service,
+                    env=dd_env,
+                )
+                logger.add(
+                    sink=_datadog_handler.sink,
+                    format="{message}",
+                    level="INFO",
+                )
+                logger.info(
+                    "Datadog logging enabled",
+                    env=dd_env or "unknown",
+                )
+        except Exception as e:
+            # Log error but don't crash application - continue without Datadog logging
+            logger.error(f"Failed to initialize Datadog logging: {e}", exc_info=True)
 
 
 def process_log_record(record: "loguru.Record") -> "loguru.Record":

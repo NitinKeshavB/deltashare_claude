@@ -1,0 +1,70 @@
+# ============================================================================
+# Share Pack -- DELETE Strategy: Mixed Pipelines + Jobs
+# ============================================================================
+#
+# Removes shares, pipelines, jobs, and recipients.
+#
+# DELETE BEHAVIOR:
+#   - One-way operation: no rollback
+#   - Pipelines: schedule deleted, DLT pipeline deleted, DB soft-deleted
+#   - Jobs: target table dropped (if no cross-share), Databricks job deleted,
+#           DB soft-deleted
+#   - Cross-share protection: if another share uses the same pipeline/job,
+#     only this share's DB record is soft-deleted (Databricks objects stay)
+#   - Shares: all assets revoked, recipients detached, share deleted
+#   - Recipients: deleted from Databricks + DB soft-deleted
+#
+# ASSET REMOVAL:
+#   share_assets_to_remove: [source_name]      -- resolves to target via DB/Databricks
+#   target_assets_to_remove: [full_3tier_fqn]  -- precise match, no ambiguity
+#   share_assets_to_remove with 2-tier schema: requires delete_all: true
+#
+# DISAMBIGUATION:
+#   When a source maps to multiple targets, use target_assets_to_remove
+#   instead of share_assets_to_remove to avoid ambiguity errors.
+#
+# ============================================================================
+
+metadata:
+  requestor: jane.smith@jll.com
+  tenant: "Global Data Platform"
+  project_name: "JLL Enterprise Data Share"
+  strategy: "DELETE"
+  delta_share_region: "AM"
+  workspace_url: "https://adb-1234567890123456.12.azuredatabricks.net"
+  approver_status: approved
+  servicenow: "INC0012345"
+
+recipient:
+  # Delete recipients entirely from Databricks
+  - name: external_partner_d2o
+  - name: internal_team_d2d
+
+share:
+  # ── Delete specific assets from a share (share itself stays) ───────────
+  - name: analytics_share
+
+    # Remove by source name (resolves to pipeline/job target via DB)
+    share_assets_to_remove:
+      - main_catalog.finance.transactions       # Resolves to job target
+
+    # Remove by exact target FQN (precise, for multi-target sources)
+    target_assets_to_remove:
+      - shared_demo.custom_schema.pipeline_order_items
+      - shared_prod.analytics.job_stock_levels
+
+    # Remove entire 2-tier schema job (all expanded objects)
+    # Requires delete_all: true as safety confirmation
+    # share_assets_to_remove:
+    #   - main_catalog.reporting
+    # delete_all: true
+
+    delta_share:
+      ext_catalog_name: shared_prod
+      ext_schema_name: analytics
+
+  # ── Delete an entire share (all assets, pipelines, jobs removed) ───────
+  # - name: temporary_share
+  #   delta_share:
+  #     ext_catalog_name: shared_prod
+  #     ext_schema_name: temp_schema

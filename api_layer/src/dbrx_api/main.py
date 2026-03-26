@@ -4,6 +4,7 @@ from textwrap import dedent
 from typing import Any
 
 import pydantic
+from dbrx_api.dbrx_auth.token_manager import TokenManager
 from dbrx_api.errors import DATABRICKS_SDK_AVAILABLE
 from dbrx_api.errors import DatabricksError
 from dbrx_api.errors import handle_broad_exceptions
@@ -11,9 +12,15 @@ from dbrx_api.errors import handle_databricks_errors
 from dbrx_api.errors import handle_pydantic_validation_errors
 from dbrx_api.monitoring.logger import configure_logger
 from dbrx_api.monitoring.request_context import RequestContextMiddleware
-from dbrx_api.routes_health import ROUTER_HEALTH
-from dbrx_api.routes_recipient import ROUTER_RECIPIENT
-from dbrx_api.routes_share import ROUTER_SHARE
+from dbrx_api.routes.routes_catalog import ROUTER_CATALOG
+from dbrx_api.routes.routes_health import ROUTER_HEALTH
+from dbrx_api.routes.routes_jobs import ROUTER_DBRX_JOBS
+from dbrx_api.routes.routes_metrics import ROUTER_DBRX_METRICS
+from dbrx_api.routes.routes_pipelines import ROUTER_DBRX_PIPELINES
+from dbrx_api.routes.routes_recipient import ROUTER_RECIPIENT
+from dbrx_api.routes.routes_schedule import ROUTER_DBRX_SCHEDULE
+from dbrx_api.routes.routes_share import ROUTER_SHARE
+from dbrx_api.routes.routes_tenant import ROUTER_TENANT
 from dbrx_api.settings import Settings
 from fastapi import FastAPI
 from fastapi.openapi.utils import get_openapi
@@ -41,35 +48,35 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     - Azure Web App: Set variables as App Settings (Configuration > Application settings)
     - Local development: Use a .env file in the api_layer directory
     """
-    # Detect environment
-    environment = _detect_environment()
-
     # Initialize settings from environment variables
-    # pydantic-settings automatically reads from:
-    # 1. Environment variables (Azure Web App App Settings) - highest priority
-    # 2. .env file (local development) - if env var not set
-    # 3. Default values - lowest priority
     settings = settings or Settings()
 
-    logger.info(
-        "Configuration loaded successfully",
-        environment=environment,
-        config_source="Azure App Settings" if environment == "azure-web-app" else ".env file",
-        client_id_set=bool(settings.client_id),
-        account_id_set=bool(settings.account_id),
-        blob_logging=settings.enable_blob_logging,
-        postgresql_logging=settings.enable_postgresql_logging,
-    )
-
-    # Configure logger with Azure/PostgreSQL logging if enabled in settings
+    # Configure logger with Azure/PostgreSQL/Datadog logging if enabled in settings
     configure_logger(
+        dd_service=settings.dd_service,
         enable_blob_logging=settings.enable_blob_logging,
         azure_storage_url=settings.azure_storage_account_url,
+        azure_storage_sas_url=settings.azure_storage_sas_url,
+        azure_storage_connection_string=settings.azure_storage_connection_string,
         blob_container=settings.azure_storage_logs_container,
         enable_postgresql_logging=settings.enable_postgresql_logging,
         postgresql_connection_string=settings.postgresql_connection_string,
         postgresql_table=settings.postgresql_log_table,
         postgresql_min_level=settings.postgresql_min_log_level,
+        enable_datadog_logging=settings.enable_datadog_logging,
+        dd_api_key=settings.dd_api_key,
+        dd_env=os.getenv("ENVIRONMENT"),
+    )
+
+    # Log configuration after logger is configured (so it appears in Datadog)
+    logger.info(
+        "Configuration loaded successfully",
+        client_id_set=bool(settings.client_id),
+        account_id_set=bool(settings.account_id),
+        blob_logging=settings.enable_blob_logging,
+        postgresql_logging=settings.enable_postgresql_logging,
+        datadog_logging=settings.enable_datadog_logging and bool(settings.dd_api_key),
+        datadog_api_key_set=bool(settings.dd_api_key),
     )
 
     # Log startup (workspace URL is per-request via X-Workspace-URL header)
@@ -105,6 +112,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         },
     )
     app.state.settings = settings
+
+    # Initialize TokenManager for in-memory token caching (thread-safe)
+    # This eliminates the need for environment variable caching
+    app.state.token_manager = TokenManager(
+        client_id=settings.client_id,
+        client_secret=settings.client_secret,
+        account_id=settings.account_id,
+    )
+    logger.info("TokenManager initialized for in-memory token caching")
 
     # Custom Swagger UI with smaller example text
     @app.get("/", include_in_schema=False)
@@ -208,10 +224,70 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # Add request context middleware for tracking who/where requests come from
     app.add_middleware(RequestContextMiddleware)
+    app.include_router(ROUTER_HEALTH, prefix="/api")
+    app.include_router(ROUTER_CATALOG, prefix="/api")
+    app.include_router(ROUTER_RECIPIENT, prefix="/api")
+    app.include_router(ROUTER_SHARE, prefix="/api")
+    app.include_router(ROUTER_DBRX_PIPELINES, prefix="/api")
+    app.include_router(ROUTER_DBRX_JOBS, prefix="/api")
+    app.include_router(ROUTER_DBRX_SCHEDULE, prefix="/api")
+    app.include_router(ROUTER_DBRX_METRICS, prefix="/api")
+    app.include_router(ROUTER_TENANT, prefix="/api")
 
-    app.include_router(ROUTER_HEALTH)
-    app.include_router(ROUTER_SHARE)
-    app.include_router(ROUTER_RECIPIENT)
+    # Workflow system integration (feature-flagged)
+    if settings.enable_workflow and settings.domain_db_connection_string:
+        logger.info("Initializing workflow system")
+
+        from dbrx_api.routes.routes_workflow import ROUTER_WORKFLOW
+        from dbrx_api.workflow.db.pool import DomainDBPool
+        from dbrx_api.workflow.queue.queue_client import SharePackQueueClient
+
+        # Initialize domain database pool
+        domain_db_pool = DomainDBPool(settings.domain_db_connection_string)
+        app.state.domain_db_pool = domain_db_pool
+
+        # Initialize queue client if configured
+        if settings.azure_queue_connection_string:
+            queue_client = SharePackQueueClient(settings.azure_queue_connection_string, settings.azure_queue_name)
+            app.state.queue_client = queue_client
+            logger.info("Workflow queue client initialized")
+        else:
+            logger.warning("Azure queue not configured - workflow upload will work but processing won't")
+
+        # Register workflow router
+        app.include_router(ROUTER_WORKFLOW, prefix="/api")
+
+        logger.success("Workflow system enabled", queue_enabled=bool(settings.azure_queue_connection_string))
+
+        # Add startup/shutdown hooks for workflow
+        @app.on_event("startup")
+        async def startup_workflow():
+            """Initialize workflow database and start queue consumer."""
+            if hasattr(app.state, "domain_db_pool"):
+                await app.state.domain_db_pool.initialize()
+                logger.success("Workflow database initialized")
+
+                # Start queue consumer (provisioning only)
+                if hasattr(app.state, "queue_client"):
+                    import asyncio
+
+                    from dbrx_api.workflow.queue.queue_consumer import start_queue_consumer
+
+                    app.state.queue_consumer_task = asyncio.create_task(
+                        start_queue_consumer(app.state.queue_client, app.state.domain_db_pool)
+                    )
+                    logger.success("Share pack queue consumer started")
+
+        @app.on_event("shutdown")
+        async def shutdown_workflow():
+            """Close workflow database connections."""
+            if hasattr(app.state, "domain_db_pool"):
+                await app.state.domain_db_pool.close()
+                logger.info("Workflow database closed")
+
+    else:
+        logger.info("Workflow system disabled (enable_workflow=false or domain_db_connection_string not set)")
+
     app.add_exception_handler(
         exc_class_or_status_code=pydantic.ValidationError,
         handler=handle_pydantic_validation_errors,

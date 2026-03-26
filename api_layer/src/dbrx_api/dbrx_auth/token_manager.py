@@ -1,4 +1,16 @@
-"""Centralized token management with caching for Databricks authentication."""
+"""Centralized token management with in-memory caching for Databricks authentication.
+
+This module provides thread-safe in-memory token caching that works in both:
+- Local development (running uvicorn directly)
+- Azure Web App (deployed as Azure App Service)
+
+IMPORTANT: Tokens are NEVER read from or written to:
+- Environment variables (DBRX_TOKEN, TOKEN_EXPIRES_AT_UTC)
+- .env files
+- Any external storage
+
+The token is generated on first request and cached in memory until it expires.
+"""
 
 import threading
 from datetime import datetime
@@ -12,10 +24,20 @@ from loguru import logger
 
 class TokenManager:
     """
-    Thread-safe token manager that caches Databricks OAuth tokens.
+    Thread-safe token manager that caches Databricks OAuth tokens in memory.
 
     This manager ensures that tokens are reused across all API calls until they expire,
-    preventing unnecessary token generation requests.
+    preventing unnecessary token generation requests. Tokens are stored purely in memory
+    and are never persisted to environment variables or files.
+
+    Attributes
+    ----------
+    _token : Optional[str]
+        The currently cached OAuth access token (in-memory only)
+    _expires_at : Optional[datetime]
+        The expiration time of the cached token (in-memory only)
+    _lock : threading.Lock
+        Lock for thread-safe token access
     """
 
     def __init__(
@@ -23,11 +45,9 @@ class TokenManager:
         client_id: str,
         client_secret: str,
         account_id: str,
-        cached_token: Optional[str] = None,
-        cached_expiry: Optional[str] = None,
     ):
         """
-        Initialize the token manager.
+        Initialize the token manager with credentials.
 
         Parameters
         ----------
@@ -37,32 +57,22 @@ class TokenManager:
             Azure Service Principal Client Secret
         account_id : str
             Databricks Account ID
-        cached_token : Optional[str]
-            Previously cached token (from settings/env)
-        cached_expiry : Optional[str]
-            Expiry time for cached token in ISO format
+
+        Note
+        ----
+        The token is NOT generated at initialization. It will be generated
+        on the first call to get_token(). This is lazy initialization.
         """
         self.client_id = client_id
         self.client_secret = client_secret
         self.account_id = account_id
-        self._token: Optional[str] = cached_token
+
+        # In-memory token cache (never read from/written to env vars or files)
+        self._token: Optional[str] = None
         self._expires_at: Optional[datetime] = None
         self._lock = threading.Lock()
 
-        # Parse cached expiry if provided
-        if cached_token and cached_expiry:
-            try:
-                self._expires_at = datetime.fromisoformat(cached_expiry)
-                if self._expires_at.tzinfo is None:
-                    self._expires_at = self._expires_at.replace(tzinfo=timezone.utc)
-                logger.info(
-                    "Token manager initialized with cached token",
-                    expires_at=self._expires_at.isoformat(),
-                )
-            except (ValueError, TypeError) as e:
-                logger.warning(f"Failed to parse cached token expiry: {e}")
-                self._token = None
-                self._expires_at = None
+        logger.info("TokenManager initialized (in-memory caching, no external storage)")
 
     def get_token(self) -> Tuple[str, datetime]:
         """

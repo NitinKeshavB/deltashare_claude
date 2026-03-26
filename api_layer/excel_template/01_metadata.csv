@@ -1,0 +1,2 @@
+requestor,project_name,business_line,strategy,description,delta_share_region,configurator,approver,executive_team,approver_status,workspace_url,version,contact_email,servicenow,client
+test.user@jll.com,SharePack Demo - NEW Strategy,Data Platform Engineering,NEW,Create shares recipients and pipelines from scratch,AM,data-platform-team@jll.com,analytics-leadership@jll.com,data-governance-team@jll.com,approved,https://adb-1234567890123456.12.azuredatabricks.net,1.0,test.user@jll.com,INC0012345,Acme Corp

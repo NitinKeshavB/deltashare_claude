@@ -18,7 +18,8 @@ class Settings(BaseSettings):
     1. Environment variables (production - Azure Web App Configuration)
     2. .env file (local development)
 
-    All variable names are case-insensitive.
+    Environment variable names are treated case-insensitively, but the canonical
+    names used in this project are lowercase (client_id, client_secret, account_id).
     """
 
     # Databricks Workspace Configuration (DEPRECATED - use X-Workspace-URL header instead)
@@ -46,7 +47,16 @@ class Settings(BaseSettings):
     azure_storage_account_url: Optional[str] = None
     """Azure Storage Account URL for log storage (e.g., https://<account>.blob.core.windows.net)"""
 
-    azure_storage_logs_container: str = "deltashare-logs"
+    azure_storage_connection_string: Optional[str] = None
+    """Azure Storage Account connection string (alternative to managed identity).
+    If provided, will be used instead of DefaultAzureCredential."""
+
+    azure_storage_sas_url: Optional[str] = None
+    """Azure Storage Account SAS URL for blob container access.
+    Format: https://<account>.blob.core.windows.net/<container>?<sas-token>
+    If provided, will be used instead of connection string or managed identity."""
+
+    azure_storage_logs_container: str = "logging"
     """Azure Blob Storage container name for logs."""
 
     enable_blob_logging: bool = False
@@ -64,6 +74,70 @@ class Settings(BaseSettings):
 
     postgresql_min_log_level: str = "WARNING"
     """Minimum log level to store in PostgreSQL (WARNING, ERROR, CRITICAL)."""
+
+    # Datadog Configuration
+    dd_api_key: Optional[str] = None
+    """Datadog API key for log ingestion (optional, required for Datadog logging)."""
+
+    dd_service: str = "deltashare-api"
+    """Datadog service name for logging. Single source of truth for service name."""
+
+    enable_datadog_logging: bool = True
+    """Enable logging to Datadog (enabled by default when dd_api_key is provided)."""
+
+    # Workflow System Configuration
+    enable_workflow: bool = False
+    """Enable workflow system for share pack provisioning (disabled by default)."""
+
+    domain_db_connection_string: Optional[str] = None
+    """PostgreSQL connection string for workflow domain database (separate from logging DB)."""
+
+    # Azure Storage Queue for Workflow
+    azure_queue_connection_string: Optional[str] = None
+    """Azure Storage Queue connection string for workflow processing."""
+
+    azure_queue_name: str = "sharepack-processing"
+    """Azure Storage Queue name for share pack provisioning."""
+
+    sync_queue_name: str = "sync-triggers"
+    """Azure Storage Queue name for sync job triggers."""
+
+    # Azure AD Sync (Graph API)
+    azure_tenant_id: Optional[str] = None
+    """Azure AD tenant ID for Graph API access."""
+
+    graph_client_id: Optional[str] = None
+    """Azure AD app client ID for Graph API (may differ from Databricks service principal)."""
+
+    graph_client_secret: Optional[str] = None
+    """Azure AD app client secret for Graph API."""
+
+    # Notification Settings (SMTP)
+    smtp_host: Optional[str] = None
+    """SMTP server hostname for email notifications."""
+
+    smtp_port: int = 587
+    """SMTP server port (default: 587 for TLS)."""
+
+    smtp_username: Optional[str] = None
+    """SMTP authentication username."""
+
+    smtp_password: Optional[str] = None
+    """SMTP authentication password."""
+
+    notification_from_email: str = "deltashare-noreply@jll.com"
+    """From email address for notifications."""
+
+    # SendGrid Settings
+    sendgrid_api_key: Optional[str] = None
+    """SendGrid API key for email notifications."""
+
+    enable_notifications: bool = False
+    """Enable email notifications via SendGrid (disabled by default). When false, all outbound emails are suppressed."""
+
+    # Azure Cost Management
+    azure_subscription_id: Optional[str] = None
+    """Azure subscription ID for cost collection."""
 
     model_config = SettingsConfigDict(
         case_sensitive=False,

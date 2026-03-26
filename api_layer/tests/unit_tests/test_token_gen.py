@@ -1,9 +1,12 @@
-"""Unit tests for dbrx_auth/token_gen.py."""
+"""Unit tests for dbrx_auth/token_gen.py.
+
+NOTE: Token caching is now handled by TokenManager (tested in test_token_manager.py).
+These tests focus on the token generation logic only.
+"""
 
 import json
 import os
 from datetime import datetime
-from datetime import timedelta
 from datetime import timezone
 from unittest.mock import MagicMock
 from unittest.mock import patch
@@ -17,61 +20,9 @@ from dbrx_api.dbrx_auth.token_gen import get_auth_token
 class TestGetAuthToken:
     """Tests for get_auth_token function."""
 
-    @patch.dict(
-        os.environ,
-        {
-            "DATABRICKS_TOKEN": "cached_token",
-            "TOKEN_EXPIRES_AT_UTC": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
-        },
-    )
-    def test_get_auth_token_cached_valid(self):
-        """Test returns cached token when still valid."""
-        exec_time = datetime.now(timezone.utc)
-
-        token, expires_at = get_auth_token(exec_time)
-
-        assert token == "cached_token"
-        assert expires_at > exec_time
-
-    @patch.dict(
-        os.environ,
-        {
-            "DATABRICKS_TOKEN": "cached_token",
-            "TOKEN_EXPIRES_AT_UTC": (datetime.now(timezone.utc) + timedelta(minutes=2)).isoformat(),
-        },
-    )
     @patch("dbrx_api.dbrx_auth.token_gen.requests.post")
-    @patch("dbrx_api.dbrx_auth.token_gen._update_env_file")
-    def test_get_auth_token_cached_expiring_soon(self, mock_update_env, mock_post):
-        """Test refreshes token when cached token expires soon."""
-        exec_time = datetime.now(timezone.utc)
-
-        # Set up environment for token refresh
-        with patch.dict(
-            os.environ,
-            {
-                "CLIENT_ID": "test_client",
-                "CLIENT_SECRET": "test_secret",
-                "ACCOUNT_ID": "test_account",
-            },
-        ):
-            mock_response = MagicMock()
-            mock_response.status_code = 200
-            mock_response.json.return_value = {
-                "access_token": "new_token",
-                "expires_in": 3600,
-            }
-            mock_post.return_value = mock_response
-
-            token, _ = get_auth_token(exec_time)
-
-            assert token == "new_token"
-            mock_post.assert_called_once()
-
-    @patch("dbrx_api.dbrx_auth.token_gen.requests.post")
-    @patch("dbrx_api.dbrx_auth.token_gen._update_env_file")
-    def test_get_auth_token_no_cache(self, mock_update_env, mock_post):
-        """Test generates new token when no cache exists."""
+    def test_get_auth_token_success(self, mock_post):
+        """Test generates new token successfully."""
         exec_time = datetime.now(timezone.utc)
 
         with patch.dict(
@@ -80,8 +31,6 @@ class TestGetAuthToken:
                 "CLIENT_ID": "test_client",
                 "CLIENT_SECRET": "test_secret",
                 "ACCOUNT_ID": "test_account",
-                "DATABRICKS_TOKEN": "",
-                "TOKEN_EXPIRES_AT_UTC": "",
             },
         ):
             mock_response = MagicMock()
@@ -96,26 +45,33 @@ class TestGetAuthToken:
 
             assert token == "new_token"
             assert expires_at > exec_time
+            mock_post.assert_called_once()
 
     @patch("dbrx_api.dbrx_auth.token_gen.requests.post")
-    def test_get_auth_token_missing_credentials(self, mock_post):
+    @patch("dbrx_api.dbrx_auth.token_gen.Settings")
+    def test_get_auth_token_missing_credentials(self, mock_settings_class, mock_post):
         """Test raises error when credentials missing."""
+        from pydantic import ValidationError
+
         exec_time = datetime.now(timezone.utc)
 
-        with patch.dict(
-            os.environ,
-            {
-                "CLIENT_ID": "",
-                "CLIENT_SECRET": "",
-                "ACCOUNT_ID": "",
-                "DATABRICKS_TOKEN": "",
-                "TOKEN_EXPIRES_AT_UTC": "",
-            },
-        ):
-            with pytest.raises(CustomError) as exc_info:
-                get_auth_token(exec_time)
+        # Mock Settings to raise ValidationError when credentials are missing
+        mock_settings_class.side_effect = ValidationError.from_exception_data(
+            "ValueError",
+            [
+                {
+                    "type": "missing",
+                    "loc": ("client_id",),
+                    "msg": "Field required",
+                    "input": {},
+                }
+            ],
+        )
 
-            assert "Missing required environment variables" in str(exc_info.value)
+        with pytest.raises(CustomError) as exc_info:
+            get_auth_token(exec_time)
+
+        assert "Missing required environment variables" in str(exc_info.value)
 
     @patch("dbrx_api.dbrx_auth.token_gen.requests.post")
     def test_get_auth_token_request_fails(self, mock_post):
@@ -128,8 +84,6 @@ class TestGetAuthToken:
                 "CLIENT_ID": "test_client",
                 "CLIENT_SECRET": "test_secret",
                 "ACCOUNT_ID": "test_account",
-                "DATABRICKS_TOKEN": "",
-                "TOKEN_EXPIRES_AT_UTC": "",
             },
         ):
             mock_response = MagicMock()
@@ -153,8 +107,6 @@ class TestGetAuthToken:
                 "CLIENT_ID": "test_client",
                 "CLIENT_SECRET": "test_secret",
                 "ACCOUNT_ID": "test_account",
-                "DATABRICKS_TOKEN": "",
-                "TOKEN_EXPIRES_AT_UTC": "",
             },
         ):
             mock_response = MagicMock()
@@ -178,8 +130,6 @@ class TestGetAuthToken:
                 "CLIENT_ID": "test_client",
                 "CLIENT_SECRET": "test_secret",
                 "ACCOUNT_ID": "test_account",
-                "DATABRICKS_TOKEN": "",
-                "TOKEN_EXPIRES_AT_UTC": "",
             },
         ):
             mock_response = MagicMock()
@@ -203,8 +153,6 @@ class TestGetAuthToken:
                 "CLIENT_ID": "test_client",
                 "CLIENT_SECRET": "test_secret",
                 "ACCOUNT_ID": "test_account",
-                "DATABRICKS_TOKEN": "",
-                "TOKEN_EXPIRES_AT_UTC": "",
             },
         ):
             mock_post.side_effect = requests.exceptions.ConnectionError("Network error")
@@ -214,17 +162,9 @@ class TestGetAuthToken:
 
             assert "Network error" in str(exc_info.value)
 
-    @patch.dict(
-        os.environ,
-        {
-            "DATABRICKS_TOKEN": "cached_token",
-            "TOKEN_EXPIRES_AT_UTC": "invalid_date",
-        },
-    )
     @patch("dbrx_api.dbrx_auth.token_gen.requests.post")
-    @patch("dbrx_api.dbrx_auth.token_gen._update_env_file")
-    def test_get_auth_token_invalid_cached_expiry(self, mock_update_env, mock_post):
-        """Test refreshes token when cached expiry is invalid."""
+    def test_get_auth_token_default_expiry(self, mock_post):
+        """Test uses default expiry when not in response."""
         exec_time = datetime.now(timezone.utc)
 
         with patch.dict(
@@ -239,13 +179,15 @@ class TestGetAuthToken:
             mock_response.status_code = 200
             mock_response.json.return_value = {
                 "access_token": "new_token",
-                "expires_in": 3600,
+                # No expires_in - should default to 3600
             }
             mock_post.return_value = mock_response
 
-            token, _ = get_auth_token(exec_time)
+            token, expires_at = get_auth_token(exec_time)
 
             assert token == "new_token"
+            # Default is 3600 seconds (1 hour)
+            assert (expires_at - exec_time).total_seconds() >= 3500  # Allow some margin
 
 
 class TestCustomError:

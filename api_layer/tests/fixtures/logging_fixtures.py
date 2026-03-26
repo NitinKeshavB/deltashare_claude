@@ -9,8 +9,8 @@ import pytest
 @pytest.fixture
 def mock_logger():
     """Mock loguru logger."""
-    with patch("dbrx_api.routes_share.logger") as mock_share_logger, patch(
-        "dbrx_api.routes_recipient.logger"
+    with patch("dbrx_api.routes.routes_share.logger") as mock_share_logger, patch(
+        "dbrx_api.routes.routes_recipient.logger"
     ) as mock_recipient_logger:
         yield {"share": mock_share_logger, "recipient": mock_recipient_logger}
 

@@ -1,0 +1,55 @@
+# ============================================================================
+# Share Pack — DELETE Strategy: Full (Recipients + Shares)
+# ============================================================================
+#
+# Complete teardown: deletes both recipients and shares (with their pipelines).
+#
+# CROSS-SHARE PROTECTION:
+#   If a pipeline is shared across multiple shares and only ONE share is
+#   being deleted, the Databricks pipeline is KEPT alive. Only the DB record
+#   for the deleted share is soft-deleted.
+#
+# EXECUTION ORDER:
+#   1. Pipelines stopped/deleted first (for each share)
+#   2. Share assets removed
+#   3. Recipient attachments removed
+#   4. Shares deleted
+#   5. Recipients deleted (D2O tokens revoked)
+#   6. Database records end-dated (SCD2)
+#
+# ============================================================================
+
+metadata:
+  requestor: jane.smith@jll.com
+  tenant: "Global Data Platform"
+  project_name: "JLL Enterprise Data Share"
+  strategy: "DELETE"
+  delta_share_region: "AM"
+  workspace_url: "https://adb-1234567890123456.12.azuredatabricks.net"
+  approver_status: approved
+  servicenow: "INC0099999"
+
+recipient:
+  - name: internal_analytics_d2d
+    type: D2D
+    recipient_databricks_org: "azure:eastus:a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+
+  - name: partner_acme_d2o
+    type: D2O
+
+  - name: client_beta_d2o
+    type: D2O
+
+  - name: temp_access_d2o
+    type: D2O
+
+share:
+  - name: sales_analytics_share
+
+  - name: finance_data_share
+
+  - name: reference_data_share
+
+  - name: realtime_metrics_share
+
+  - name: heavy_compute_share

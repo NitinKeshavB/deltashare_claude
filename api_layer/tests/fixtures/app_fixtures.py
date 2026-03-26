@@ -107,9 +107,13 @@ def app(mock_settings):
 
 @pytest.fixture
 def client(app):
-    """Create FastAPI test client with default authentication headers."""
-    with AuthenticatedTestClient(app) as test_client:
-        yield test_client
+    """Create FastAPI test client with default authentication headers and mocked workspace validation."""
+    # Mock workspace reachability check to always succeed in tests
+    with patch("dbrx_api.dependencies.check_workspace_reachable") as mock_reachable:
+        mock_reachable.return_value = (True, None)
+
+        with AuthenticatedTestClient(app) as test_client:
+            yield test_client
 
 
 @pytest.fixture

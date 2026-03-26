@@ -1,0 +1,165 @@
+{
+	"info": {
+		"_postman_id": "e5f6a7b8-c9d0-4e5f-2a3b-4c5d6e7f8a9b",
+		"name": "Delta Share - Metrics API",
+		"description": "API collection for extracting Databricks pipeline and job run metrics",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+	},
+	"variable": [
+		{
+			"key": "base_url",
+			"value": "https://api-dev.jll.com/udp/dltshr",
+			"type": "string"
+		},
+		{
+			"key": "workspace_url",
+			"value": "https://adb-1234567890123456.12.azuredatabricks.net",
+			"type": "string"
+		},
+		{
+			"key": "subscription_key",
+			"value": "your-subscription-key-here",
+			"type": "string"
+		},
+		{
+			"key": "pipeline_name",
+			"value": "test_pipeline",
+			"type": "string"
+		},
+		{
+			"key": "start_timestamp",
+			"value": "2024-01-23T10:30:00Z",
+			"type": "string"
+		}
+	],
+	"item": [
+		{
+			"name": "Get Pipeline Run Metrics",
+			"request": {
+				"method": "GET",
+				"header": [
+					{
+						"key": "X-Workspace-URL",
+						"value": "{{workspace_url}}",
+						"type": "text"
+					},
+					{
+						"key": "Subscription-Key",
+						"value": "{{subscription_key}}",
+						"type": "text"
+					}
+				],
+				"url": {
+					"raw": "{{base_url}}/pipelines/{{pipeline_name}}/metrics?start_timestamp=",
+					"host": ["{{base_url}}"],
+					"path": ["pipelines", "{{pipeline_name}}", "metrics"],
+					"query": [
+						{
+							"key": "start_timestamp",
+							"value": "",
+							"description": "Optional ISO timestamp (e.g., 2024-01-23T10:30:00Z). Returns runs from this timestamp onwards. If empty, returns all runs."
+						}
+					]
+				},
+				"description": "Extract pipeline run metrics. Returns pipeline info, run details, timing, and error messages.\n\nResponse 200: pipeline_name, pipeline_id, total_runs, runs array\nResponse 400: Invalid timestamp\nResponse 404: Pipeline not found"
+			},
+			"response": []
+		},
+		{
+			"name": "Get Pipeline Run Metrics (With Timestamp Filter)",
+			"request": {
+				"method": "GET",
+				"header": [
+					{
+						"key": "X-Workspace-URL",
+						"value": "{{workspace_url}}",
+						"type": "text"
+					},
+					{
+						"key": "Subscription-Key",
+						"value": "{{subscription_key}}",
+						"type": "text"
+					}
+				],
+				"url": {
+					"raw": "{{base_url}}/pipelines/{{pipeline_name}}/metrics?start_timestamp={{start_timestamp}}",
+					"host": ["{{base_url}}"],
+					"path": ["pipelines", "{{pipeline_name}}", "metrics"],
+					"query": [
+						{
+							"key": "start_timestamp",
+							"value": "{{start_timestamp}}",
+							"description": "ISO timestamp - returns runs from this timestamp onwards"
+						}
+					]
+				},
+				"description": "Extract pipeline run metrics filtered by start timestamp. Returns only runs after the specified timestamp.\n\nEach run includes: update_id, run_status, start_time, end_time, duration_seconds"
+			},
+			"response": []
+		},
+		{
+			"name": "Get Job Run Metrics",
+			"request": {
+				"method": "GET",
+				"header": [
+					{
+						"key": "X-Workspace-URL",
+						"value": "{{workspace_url}}",
+						"type": "text"
+					},
+					{
+						"key": "Subscription-Key",
+						"value": "{{subscription_key}}",
+						"type": "text"
+					}
+				],
+				"url": {
+					"raw": "{{base_url}}/pipelines/{{pipeline_name}}/job-runs/metrics?start_timestamp=",
+					"host": ["{{base_url}}"],
+					"path": ["pipelines", "{{pipeline_name}}", "job-runs", "metrics"],
+					"query": [
+						{
+							"key": "start_timestamp",
+							"value": "",
+							"description": "Optional ISO timestamp. Returns job runs from this timestamp onwards. If empty, returns all runs."
+						}
+					]
+				},
+				"description": "Extract job run metrics for all jobs associated with a pipeline.\n\nReturns: job_name, pipeline info, job_id, run_id, run_by, timing, schedule, status, error_message\n\nResponse 200: pipeline_name, pipeline_id, total_runs, runs array\nResponse 400: Invalid timestamp\nResponse 404: Pipeline not found"
+			},
+			"response": []
+		},
+		{
+			"name": "Get Job Run Metrics (With Timestamp Filter)",
+			"request": {
+				"method": "GET",
+				"header": [
+					{
+						"key": "X-Workspace-URL",
+						"value": "{{workspace_url}}",
+						"type": "text"
+					},
+					{
+						"key": "Subscription-Key",
+						"value": "{{subscription_key}}",
+						"type": "text"
+					}
+				],
+				"url": {
+					"raw": "{{base_url}}/pipelines/{{pipeline_name}}/job-runs/metrics?start_timestamp={{start_timestamp}}",
+					"host": ["{{base_url}}"],
+					"path": ["pipelines", "{{pipeline_name}}", "job-runs", "metrics"],
+					"query": [
+						{
+							"key": "start_timestamp",
+							"value": "{{start_timestamp}}",
+							"description": "ISO timestamp - returns job runs from this timestamp onwards"
+						}
+					]
+				},
+				"description": "Extract job run metrics filtered by start timestamp. Returns only job runs after the specified timestamp.\n\nEach run includes: job_name, job_id, run_id, run_by, start_time, end_time, duration_seconds, job_schedule, run_status, result_state, error_message"
+			},
+			"response": []
+		}
+	]
+}
