@@ -5,7 +5,6 @@ from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
-
 from dbrx_api.workflow.orchestrator.job_flow import _prepare_job_specs
 
 
