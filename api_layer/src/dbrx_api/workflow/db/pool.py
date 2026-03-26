@@ -93,6 +93,7 @@ class DomainDBPool:
                 command_timeout=60,  # Query timeout (60 seconds)
                 timeout=15,  # Connection timeout (15 seconds)
                 max_cached_statement_lifetime=0,  # Disable prepared statement caching (safer for DDL)
+                ssl="require",  # Azure PostgreSQL requires encrypted connections
                 init=_init_connection,  # Register JSONB codec on every connection
             )
 
