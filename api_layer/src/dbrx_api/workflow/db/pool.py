@@ -51,6 +51,7 @@ class DomainDBPool:
         "recipient_activation_tokens",
         "shares",
         "pipelines",
+        "jobs",
         "users",
         "ad_groups",
         "databricks_objects",
@@ -158,6 +159,11 @@ class DomainDBPool:
                         from dbrx_api.workflow.db.migrations import run_incremental_migrations
 
                         await run_incremental_migrations(self.pool)
+
+                        # Run automated schema diff to catch column-level drift
+                        from dbrx_api.workflow.db.schema_diff import auto_migrate
+
+                        await auto_migrate(self.pool)
                         return
 
                     missing_tables = self.EXPECTED_TABLES - existing_tables
@@ -173,6 +179,11 @@ class DomainDBPool:
                         from dbrx_api.workflow.db.migrations import run_incremental_migrations
 
                         await run_incremental_migrations(self.pool)
+
+                        # Run automated schema diff to catch column-level drift
+                        from dbrx_api.workflow.db.schema_diff import auto_migrate
+
+                        await auto_migrate(self.pool)
                         return
 
                     if missing_tables:
@@ -203,6 +214,11 @@ class DomainDBPool:
                 from dbrx_api.workflow.db.migrations import run_incremental_migrations
 
                 await run_incremental_migrations(self.pool)
+
+                # Run automated schema diff to catch any remaining drift
+                from dbrx_api.workflow.db.schema_diff import auto_migrate
+
+                await auto_migrate(self.pool)
 
                 # Verify all expected tables exist
                 existing_tables_result = await conn.fetch(
