@@ -5,7 +5,6 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
-
 from dbrx_api.workflow.orchestrator.job_flow import delete_jobs_for_removed_assets
 
 
