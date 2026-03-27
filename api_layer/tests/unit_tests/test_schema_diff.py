@@ -2,17 +2,12 @@
 
 from pathlib import Path
 
-import pytest
-
-from dbrx_api.workflow.db.schema_diff import (
-    ColumnDef,
-    SchemaDiff,
-    _normalize_type,
-    _types_compatible,
-    generate_migration_sql,
-    parse_schema_sql,
-)
-
+from dbrx_api.workflow.db.schema_diff import ColumnDef
+from dbrx_api.workflow.db.schema_diff import SchemaDiff
+from dbrx_api.workflow.db.schema_diff import _normalize_type
+from dbrx_api.workflow.db.schema_diff import _types_compatible
+from dbrx_api.workflow.db.schema_diff import generate_migration_sql
+from dbrx_api.workflow.db.schema_diff import parse_schema_sql
 
 # ── Parser tests ──────────────────────────────────────────────────────────
 
@@ -196,25 +191,19 @@ class TestGenerateMigrationSQL:
         assert "ADD COLUMN IF NOT EXISTS new_col VARCHAR(255)" in stmts[0]
 
     def test_column_rename(self):
-        diff = SchemaDiff(
-            columns_to_rename={"tenants": [("business_line_name", "tenant_name")]}
-        )
+        diff = SchemaDiff(columns_to_rename={"tenants": [("business_line_name", "tenant_name")]})
         stmts = generate_migration_sql(diff)
         assert len(stmts) == 1
         assert "RENAME COLUMN business_line_name TO tenant_name" in stmts[0]
 
     def test_column_drop(self):
-        diff = SchemaDiff(
-            columns_to_drop={"tenants": ["owner"]}
-        )
+        diff = SchemaDiff(columns_to_drop={"tenants": ["owner"]})
         stmts = generate_migration_sql(diff)
         assert len(stmts) == 1
         assert "DROP COLUMN IF EXISTS owner" in stmts[0]
 
     def test_nullable_fix(self):
-        diff = SchemaDiff(
-            nullable_fixes={"recipients": ["share_pack_id"]}
-        )
+        diff = SchemaDiff(nullable_fixes={"recipients": ["share_pack_id"]})
         stmts = generate_migration_sql(diff)
         assert len(stmts) == 1
         assert "ALTER COLUMN share_pack_id DROP NOT NULL" in stmts[0]

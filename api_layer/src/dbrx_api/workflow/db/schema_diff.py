@@ -10,7 +10,8 @@ Usage:
 """
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from dataclasses import field
 from pathlib import Path
 from typing import Optional
 
@@ -74,7 +75,9 @@ class SchemaDiff:
 
     missing_tables: list[str] = field(default_factory=list)
     missing_columns: dict[str, list[ColumnDef]] = field(default_factory=dict)  # table -> [cols]
-    type_mismatches: dict[str, list[tuple[str, str, str]]] = field(default_factory=dict)  # table -> [(col, actual, expected)]
+    type_mismatches: dict[str, list[tuple[str, str, str]]] = field(
+        default_factory=dict
+    )  # table -> [(col, actual, expected)]
     missing_indexes: list[IndexDef] = field(default_factory=list)
     columns_to_rename: dict[str, list[tuple[str, str]]] = field(default_factory=dict)  # table -> [(old, new)]
     columns_to_drop: dict[str, list[str]] = field(default_factory=dict)  # table -> [col]
@@ -94,6 +97,7 @@ class SchemaDiff:
 
 
 # ── SQL type normalization ────────────────────────────────────────────────
+
 
 def _normalize_type(raw: str) -> str:
     """Normalize a SQL type string for comparison.
@@ -120,7 +124,7 @@ def _normalize_type(raw: str) -> str:
     for long_form, short_form in _map.items():
         if t.startswith(long_form):
             # Preserve length specifier if present, e.g. CHARACTER VARYING(255) -> VARCHAR(255)
-            remainder = t[len(long_form):]
+            remainder = t[len(long_form) :]
             return short_form + remainder
             break
 
@@ -145,6 +149,7 @@ def _normalize_expected_type(raw: str) -> str:
 
 
 # ── Schema.sql parser ─────────────────────────────────────────────────────
+
 
 def _strip_sql_comments(sql: str) -> str:
     """Strip single-line SQL comments (-- ...) from SQL text."""
@@ -218,7 +223,7 @@ def _parse_columns(body: str) -> list[ColumnDef]:
             continue
 
         # Everything after the column name
-        remainder = part[len(tokens[0]):].strip()
+        remainder = part[len(tokens[0]) :].strip()
 
         # Extract data type (first "word" which may include parentheses)
         type_match = re.match(
@@ -301,6 +306,7 @@ def _split_top_level(text: str) -> list[str]:
 
 # ── Database introspection ────────────────────────────────────────────────
 
+
 @dataclass
 class ActualColumn:
     """Column as it exists in the database."""
@@ -357,6 +363,7 @@ async def get_actual_indexes(conn: asyncpg.Connection) -> set[str]:
 
 # ── Diff computation ─────────────────────────────────────────────────────
 
+
 async def compute_diff(conn: asyncpg.Connection) -> SchemaDiff:
     """Compare expected schema (schema.sql) vs actual database state."""
     # Parse expected schema
@@ -400,9 +407,7 @@ async def compute_diff(conn: asyncpg.Connection) -> SchemaDiff:
                     continue
 
                 if not _types_compatible(expected_norm, actual_norm):
-                    diff.type_mismatches.setdefault(tdef.name, []).append(
-                        (ecol.name, actual_norm, expected_norm)
-                    )
+                    diff.type_mismatches.setdefault(tdef.name, []).append((ecol.name, actual_norm, expected_norm))
             elif ecol.name in new_to_old and new_to_old[ecol.name] in actual_cols:
                 # Column was renamed — old name still exists in DB
                 old_name = new_to_old[ecol.name]
@@ -485,6 +490,7 @@ def _types_compatible(expected: str, actual: str) -> bool:
 
 # ── SQL generation ────────────────────────────────────────────────────────
 
+
 def generate_migration_sql(diff: SchemaDiff) -> list[str]:
     """Generate safe ALTER statements from the computed diff.
 
@@ -495,9 +501,7 @@ def generate_migration_sql(diff: SchemaDiff) -> list[str]:
     # 1. Renames first (must happen before adding missing columns)
     for table, renames in diff.columns_to_rename.items():
         for old_name, new_name in renames:
-            stmts.append(
-                f"ALTER TABLE deltashare.{table} RENAME COLUMN {old_name} TO {new_name}"
-            )
+            stmts.append(f"ALTER TABLE deltashare.{table} RENAME COLUMN {old_name} TO {new_name}")
 
     # 2. Missing columns
     for table, cols in diff.missing_columns.items():
@@ -542,7 +546,10 @@ def generate_migration_sql(diff: SchemaDiff) -> list[str]:
             else:
                 logger.warning(
                     "Skipping unsafe type change: {}.{} from {} to {}",
-                    table, col_name, actual_type, expected_type,
+                    table,
+                    col_name,
+                    actual_type,
+                    expected_type,
                 )
 
     # 4. Drop obsolete columns
@@ -593,6 +600,7 @@ def _is_safe_type_change(actual: str, expected: str) -> bool:
 
 # ── Main entry point ──────────────────────────────────────────────────────
 
+
 async def auto_migrate(pool: asyncpg.Pool) -> SchemaDiff:
     """Run automated schema diff and apply safe migrations.
 
@@ -635,7 +643,9 @@ async def auto_migrate(pool: asyncpg.Pool) -> SchemaDiff:
 
         logger.info(
             "Schema diff complete: {} applied, {} failed, {} total changes",
-            applied, failed, len(stmts),
+            applied,
+            failed,
+            len(stmts),
         )
 
         # Re-check for any remaining differences

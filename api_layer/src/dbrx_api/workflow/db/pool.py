@@ -17,7 +17,9 @@ For production, consider implementing versioned migrations (e.g., Alembic, Flywa
 instead of this simple "all or nothing" approach.
 """
 
+import asyncio
 import json
+import os
 from typing import Optional
 
 import asyncpg
@@ -72,54 +74,99 @@ class DomainDBPool:
         self.pool: Optional[asyncpg.Pool] = None
         self._pool_initialized = False
 
+    # Retry settings for pool creation (Azure cold starts can be slow)
+    _MAX_RETRIES = 3
+    _RETRY_DELAYS = (5, 10, 20)  # seconds between retries (escalating backoff)
+
     async def initialize(self) -> None:
         """
         Initialize connection pool and run migrations.
 
         Creates the pool with retry logic and runs database migrations automatically.
+        On Azure Web Apps, cold starts can cause initial connection timeouts, so
+        pool creation is retried up to 3 times with escalating backoff.
         """
         if self._pool_initialized and self.pool is not None:
             logger.debug("Domain DB pool already initialized")
             return
 
-        try:
-            logger.info("Initializing workflow domain database pool")
+        # Use longer timeout on Azure Web Apps (cold start + DNS resolution)
+        is_azure = bool(os.environ.get("WEBSITE_INSTANCE_ID"))
+        connect_timeout = 30 if is_azure else 15
 
-            # Create connection pool
-            # Using larger pool size than logging DB since this is the main domain database
-            self.pool = await asyncpg.create_pool(
-                self.connection_string,
-                min_size=2,  # Minimum connections
-                max_size=10,  # Maximum connections
-                command_timeout=60,  # Query timeout (60 seconds)
-                timeout=15,  # Connection timeout (15 seconds)
-                max_cached_statement_lifetime=0,  # Disable prepared statement caching (safer for DDL)
-                ssl="require",  # Azure PostgreSQL requires encrypted connections
-                init=_init_connection,  # Register JSONB codec on every connection
-            )
+        last_error: Optional[Exception] = None
 
-            logger.info("Domain DB pool created successfully")
+        for attempt in range(1, self._MAX_RETRIES + 1):
+            try:
+                logger.info(
+                    "Initializing workflow domain database pool (attempt {}/{}, timeout={}s)",
+                    attempt,
+                    self._MAX_RETRIES,
+                    connect_timeout,
+                )
 
-            # Validate pool connection
-            async with self.pool.acquire() as conn:
-                result = await conn.fetchval("SELECT 1")
-                if result != 1:
-                    raise Exception("Pool validation query failed")
+                # Create connection pool
+                self.pool = await asyncpg.create_pool(
+                    self.connection_string,
+                    min_size=2,  # Minimum connections
+                    max_size=10,  # Maximum connections
+                    command_timeout=60,  # Query timeout (60 seconds)
+                    timeout=connect_timeout,  # Connection timeout
+                    max_cached_statement_lifetime=0,  # Disable prepared statement caching (safer for DDL)
+                    ssl="require",  # Azure PostgreSQL requires encrypted connections
+                    init=_init_connection,  # Register JSONB codec on every connection
+                )
 
-            logger.info("Domain DB pool validated")
+                logger.info("Domain DB pool created successfully")
 
-            # Run migrations
-            await self._run_migrations()
+                # Validate pool connection
+                async with self.pool.acquire() as conn:
+                    result = await conn.fetchval("SELECT 1")
+                    if result != 1:
+                        raise Exception("Pool validation query failed")
 
-            self._pool_initialized = True
-            logger.success("Workflow domain database initialized successfully")
+                logger.info("Domain DB pool validated")
 
-        except Exception as e:
-            logger.opt(exception=True).error("Failed to initialize domain DB pool: {}", str(e))
-            if self.pool:
-                await self.pool.close()
-                self.pool = None
-            raise
+                # Run migrations
+                await self._run_migrations()
+
+                self._pool_initialized = True
+                logger.success("Workflow domain database initialized successfully")
+                return
+
+            except (TimeoutError, asyncio.TimeoutError, OSError) as e:
+                last_error = e
+                if self.pool:
+                    await self.pool.close()
+                    self.pool = None
+
+                if attempt < self._MAX_RETRIES:
+                    delay = self._RETRY_DELAYS[attempt - 1]
+                    logger.warning(
+                        "Domain DB pool connection failed (attempt {}/{}): {} — retrying in {}s",
+                        attempt,
+                        self._MAX_RETRIES,
+                        str(e),
+                        delay,
+                    )
+                    await asyncio.sleep(delay)
+                else:
+                    logger.opt(exception=True).error(
+                        "Domain DB pool connection failed after {} attempts: {}",
+                        self._MAX_RETRIES,
+                        str(e),
+                    )
+
+            except Exception as e:
+                # Non-retryable error (bad credentials, etc.)
+                logger.opt(exception=True).error("Failed to initialize domain DB pool: {}", str(e))
+                if self.pool:
+                    await self.pool.close()
+                    self.pool = None
+                raise
+
+        # All retries exhausted
+        raise RuntimeError(f"Could not connect to domain database after {self._MAX_RETRIES} attempts: {last_error}")
 
     async def _run_migrations(self) -> None:
         """
@@ -198,24 +245,44 @@ class DomainDBPool:
                 else:
                     logger.info("Deltashare schema not found - running migrations")
 
-                # Read schema.sql and execute (all DDL is CREATE IF NOT EXISTS, safe to re-run)
+                # Step 1: Ensure schema exists (safety for fresh DBs)
+                await conn.execute("CREATE SCHEMA IF NOT EXISTS deltashare")
+
+                # Step 2: Run incremental migrations FIRST — renames stale columns,
+                # adds missing columns, creates tables that predate schema.sql.
+                # Must run before schema.sql because schema.sql indexes reference
+                # new column names (e.g. tenant_name) that only exist after renames.
+                from dbrx_api.workflow.db.migrations import run_incremental_migrations
+
+                await run_incremental_migrations(self.pool)
+
+                # Step 3: Execute schema.sql per-statement (creates remaining tables + indexes)
                 from pathlib import Path
+
+                from dbrx_api.workflow.db.migrations import _split_sql_statements
 
                 schema_path = Path(__file__).parent / "schema.sql"
                 if not schema_path.exists():
                     raise FileNotFoundError(f"schema.sql not found at {schema_path}")
 
                 schema_sql = schema_path.read_text()
-                await conn.execute(schema_sql)
+                stmts = _split_sql_statements(schema_sql)
+                applied = 0
+                failed = 0
+                for stmt in stmts:
+                    try:
+                        await conn.execute(stmt)
+                        applied += 1
+                    except Exception as stmt_err:
+                        failed += 1
+                        logger.warning("Schema statement skipped: {} — {}", stmt[:100], str(stmt_err))
 
-                logger.success("Workflow database migrations completed")
+                if failed:
+                    logger.warning("Schema execution: {} applied, {} skipped", applied, failed)
+                else:
+                    logger.success("Schema execution: all {} statements applied", applied)
 
-                # Run incremental migrations (add columns, etc.) on top of full schema
-                from dbrx_api.workflow.db.migrations import run_incremental_migrations
-
-                await run_incremental_migrations(self.pool)
-
-                # Run automated schema diff to catch any remaining drift
+                # Step 4: Run automated schema diff to catch any remaining drift
                 from dbrx_api.workflow.db.schema_diff import auto_migrate
 
                 await auto_migrate(self.pool)

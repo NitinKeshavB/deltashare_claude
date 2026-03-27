@@ -2,23 +2,45 @@
 
 This module handles schema initialization by executing the schema.sql file.
 All DDL is stored in schema.sql for maintainability.
+
+Migration order (critical for stale databases):
+1. CREATE SCHEMA IF NOT EXISTS deltashare  (safety for fresh DBs)
+2. Incremental migrations  (renames, column adds, table creates)
+3. schema.sql per-statement  (creates remaining tables + indexes)
 """
 
+import re
 from pathlib import Path
 
 import asyncpg
 from loguru import logger
 
 
+def _split_sql_statements(sql: str) -> list[str]:
+    """Split a SQL script into individual executable statements.
+
+    Splits on semicolons, strips comments and whitespace.
+    Safe for schema.sql which contains only CREATE statements.
+    """
+    # Remove single-line comments
+    sql = re.sub(r"--[^\n]*", "", sql)
+    statements = []
+    for stmt in sql.split(";"):
+        stmt = stmt.strip()
+        if stmt:
+            statements.append(stmt)
+    return statements
+
+
 async def run_migrations(pool: asyncpg.Pool) -> None:
     """Run database migrations to create schema and tables.
 
-    This function:
-    1. Reads the schema.sql file
-    2. Executes it against the database
-    3. Creates deltashare schema and all 16 tables if they don't exist
+    Execution order:
+    1. Ensure deltashare schema exists
+    2. Run incremental migrations (renames, column adds) — fixes stale column names
+    3. Execute schema.sql per-statement (creates missing tables + indexes)
 
-    All SQL uses CREATE TABLE IF NOT EXISTS, so it's safe to run multiple times.
+    All SQL uses IF NOT EXISTS / IF EXISTS, so it's safe to run multiple times.
 
     Parameters
     ----------
@@ -29,8 +51,6 @@ async def run_migrations(pool: asyncpg.Pool) -> None:
     ------
     FileNotFoundError
         If schema.sql file not found
-    Exception
-        If migration fails
     """
     # Get path to schema.sql (same directory as this file)
     schema_path = Path(__file__).parent / "schema.sql"
@@ -47,18 +67,36 @@ async def run_migrations(pool: asyncpg.Pool) -> None:
 
     # Execute migrations
     async with pool.acquire() as conn:
-        try:
-            await conn.execute(schema_sql)
-            logger.info("✅ Workflow database migrations completed successfully")
-            logger.info("   - Created deltashare schema")
-            logger.info("   - Created 17 tables (12 SCD2 + 5 append-only)")
-            logger.info("   - Created all indexes")
+        # Step 1: Ensure schema exists (safety for fresh DBs)
+        await conn.execute("CREATE SCHEMA IF NOT EXISTS deltashare")
 
-        except Exception as e:
-            logger.error(f"❌ Migration failed: {e}")
-            raise
-
+        # Step 2: Run incremental migrations FIRST — renames stale columns,
+        # adds missing columns, creates tables that predate schema.sql.
+        # This must run before schema.sql because schema.sql references
+        # new column names (e.g. tenant_name) that only exist after renames.
         await _run_incremental_migrations_impl(conn)
+
+        # Step 3: Execute schema.sql per-statement (creates remaining tables + indexes)
+        # Per-statement execution so one failure doesn't block everything.
+        stmts = _split_sql_statements(schema_sql)
+        applied = 0
+        failed = 0
+        for stmt in stmts:
+            try:
+                await conn.execute(stmt)
+                applied += 1
+            except Exception as e:
+                failed += 1
+                logger.warning("Schema statement skipped (non-blocking): {} — {}", stmt[:100], str(e))
+
+        if failed:
+            logger.warning(
+                "Schema execution: {} applied, {} skipped (will be retried by auto_migrate)",
+                applied,
+                failed,
+            )
+        else:
+            logger.info("Schema execution: all {} statements applied successfully", applied)
 
 
 async def run_incremental_migrations(pool: asyncpg.Pool) -> None:
