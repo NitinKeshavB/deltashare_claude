@@ -267,16 +267,51 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await app.state.domain_db_pool.initialize()
                 logger.success("Workflow database initialized")
 
-                # Start queue consumer (provisioning only)
+                # Start queue consumer with leader election.
+                # With multiple uvicorn workers, each worker tries to acquire a
+                # PostgreSQL advisory lock (session-level). Only the winner runs
+                # the consumer; other workers handle API requests only.
+                # Lock key 8675309 is held for the lifetime of the connection.
                 if hasattr(app.state, "queue_client"):
                     import asyncio
+                    import os
 
+                    import asyncpg
                     from dbrx_api.workflow.queue.queue_consumer import start_queue_consumer
 
-                    app.state.queue_consumer_task = asyncio.create_task(
-                        start_queue_consumer(app.state.queue_client, app.state.domain_db_pool)
-                    )
-                    logger.success("Share pack queue consumer started")
+                    _worker_pid = os.getpid()
+
+                    async def _leader_elected_consumer():
+                        """Acquire advisory lock on a dedicated connection, then run consumer."""
+                        lock_conn = None
+                        try:
+                            # Open a dedicated connection (outside the pool) to hold the lock.
+                            # Session-level advisory locks are released when the connection closes.
+                            lock_conn = await asyncpg.connect(
+                                app.state.domain_db_pool.connection_string,
+                                timeout=30,
+                                ssl="require",
+                            )
+                            acquired = await lock_conn.fetchval("SELECT pg_try_advisory_lock(8675309)")
+                            if acquired:
+                                logger.success("Worker {} elected as queue consumer leader", _worker_pid)
+                                await start_queue_consumer(app.state.queue_client, app.state.domain_db_pool)
+                            else:
+                                logger.info(
+                                    "Worker {} — another worker is queue consumer leader, "
+                                    "this worker handles API requests only",
+                                    _worker_pid,
+                                )
+                        except asyncio.CancelledError:
+                            logger.info("Queue consumer task cancelled (worker {})", _worker_pid)
+                        except Exception as leader_err:
+                            logger.opt(exception=True).error("Queue consumer leader election failed: {}", leader_err)
+                        finally:
+                            if lock_conn:
+                                await lock_conn.close()
+
+                    app.state.queue_consumer_task = asyncio.create_task(_leader_elected_consumer())
+                    logger.info("Queue consumer leader election started (worker {})", _worker_pid)
 
         @app.on_event("shutdown")
         async def shutdown_workflow():
