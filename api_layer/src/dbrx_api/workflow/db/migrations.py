@@ -111,6 +111,37 @@ async def run_incremental_migrations(pool: asyncpg.Pool) -> None:
 
 async def _run_incremental_migrations_impl(conn: asyncpg.Connection) -> None:
     """Shared implementation: add request_source, allow NULL FKs for API-created rows."""
+    # ── Fast-path: skip if DB is already up-to-date ──────────────────────
+    # Check for a marker column from the latest migration batch. If it exists,
+    # all earlier migrations have already run — skip the entire block.
+    # Update this check when adding new migrations.
+    try:
+        _up_to_date = await conn.fetchval(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'deltashare' AND table_name = 'jobs'
+                AND column_name = 'cluster_config'
+            )
+            """
+        )
+        if _up_to_date:
+            # Also verify JSONB backfill (quick check, no row scan)
+            _has_backfill_work = await conn.fetchval(
+                """
+                SELECT EXISTS (
+                    SELECT 1 FROM deltashare.jobs
+                    WHERE tags IS NOT NULL AND jsonb_typeof(tags) = 'string'
+                    LIMIT 1
+                )
+                """
+            )
+            if not _has_backfill_work:
+                logger.debug("Incremental migrations: DB is up-to-date, skipping")
+                return
+    except Exception:
+        pass  # Table may not exist yet — fall through to full migrations
+
     # Incremental: add request_source to SCD2 tables (existing DBs)
     for table in ("share_packs", "recipients", "shares", "pipelines"):
         try:
