@@ -6,6 +6,8 @@ FastAPI backend service for the DeltaShare Enterprise Application. Enables data 
 **Module name:** `dbrx_api` (note the discrepancy - be aware when importing)
 **Python version:** 3.12+
 
+> **Key features:** Share CRUD, Recipient management (D2D/D2O), DLT Pipeline provisioning, Databricks Jobs (merge incremental / full refresh), Tenant onboarding, Share pack workflow (NEW/UPDATE/DELETE strategies), Email notifications (SendGrid), SCD Type 2 database with automated schema migrations.
+
 ## Quick Start
 
 ### Prerequisites
@@ -45,19 +47,22 @@ api_layer/
 │   ├── errors.py                # Global error handlers
 │   ├── schemas/
 │   │   └── schemas.py           # Request/response models
-│   ├── routes/                  # FastAPI route handlers
+│   ├── routes/                  # FastAPI route handlers (10 routers)
 │   │   ├── routes_health.py     # Health check endpoints
-│   │   ├── routes_share.py      # Share management endpoints
-│   │   ├── routes_recipient.py  # Recipient management endpoints
+│   │   ├── routes_share.py      # Share management + DB sync
+│   │   ├── routes_recipient.py  # Recipient management + D2O activation tokens
 │   │   ├── routes_catalog.py    # Unity Catalog endpoints
 │   │   ├── routes_pipelines.py  # DLT pipeline management
+│   │   ├── routes_jobs.py       # Databricks job management (merge/full refresh)
 │   │   ├── routes_schedule.py   # Job schedule management
 │   │   ├── routes_metrics.py    # Pipeline metrics endpoints
-│   │   └── routes_workflow.py   # Workflow provisioning endpoints
+│   │   ├── routes_tenant.py     # Tenant/Region/Project CRUD (always registered)
+│   │   └── routes_workflow.py   # Share pack + tenant onboarding (feature-flagged)
 │   ├── dltshr/                  # Delta Sharing business logic
 │   │   ├── share.py             # Share operations (Databricks SDK)
 │   │   └── recipient.py         # Recipient operations (Databricks SDK)
 │   ├── jobs/                    # Jobs and Pipelines management
+│   │   ├── dbrx_jobs.py         # Databricks job operations (create, merge, full refresh)
 │   │   ├── dbrx_pipelines.py    # DLT pipeline operations
 │   │   ├── dbrx_schedule.py     # Job scheduling operations
 │   │   └── dbrx_catalog.py      # Unity Catalog operations
@@ -73,18 +78,28 @@ api_layer/
 │   ├── metrics/                 # Metrics collection
 │   │   └── dbrx_job_metrics.py  # Job metrics extraction
 │   └── workflow/                # Workflow provisioning system
-│       ├── enums.py             # Status/type enums
-│       ├── models/              # Pydantic models (share pack, tenant, etc.)
-│       ├── db/                  # PostgreSQL SCD2 repositories (16 tables, 17 repositories)
-│       ├── orchestrator/        # Provisioning (NEW + UPDATE strategies)
+│       ├── enums.py             # Status/type enums (20+ enums)
+│       ├── models/              # Pydantic models (share pack, tenant, job, etc.)
+│       ├── db/                  # PostgreSQL SCD2 layer (18 tables)
+│       │   ├── schema.sql       # Canonical schema definition
+│       │   ├── schema_diff.py   # Automated schema diff engine (detects drift, applies ALTER)
+│       │   ├── migrations.py    # Incremental migrations + schema.sql execution
+│       │   ├── pool.py          # Connection pool with retry logic
+│       │   └── repository_*.py  # 17 SCD2 repositories
+│       ├── orchestrator/        # Provisioning (NEW, UPDATE, DELETE strategies)
+│       ├── email/               # SendGrid email notifications
+│       │   ├── email_service.py     # Send email + HTML builders
+│       │   ├── sharepack_notifier.py # Share pack result emails
+│       │   └── d2o_notifier.py      # D2O activation URL emails
 │       ├── parsers/             # YAML + Excel share pack parsers
-│       ├── queue/               # Azure Storage Queue client
+│       ├── queue/               # Azure Storage Queue (async processing)
 │       └── validators/          # Strategy detection + validation
 ├── tests/                       # Test suite
-│   ├── unit_tests/              # Unit tests (14 test files)
+│   ├── unit_tests/              # Unit tests (20+ test files)
 │   ├── fixtures/                # Reusable test fixtures (8 fixture files)
 │   └── conftest.py              # Pytest configuration
-├── version.txt                  # Version management (0.0.1)
+├── sharepack_templates/         # Sample YAML templates + authoring guide
+├── version.txt                  # Version management
 ├── Makefile                     # Development commands
 ├── run.sh                       # Task runner script
 └── README.md                    # This file
@@ -154,6 +169,20 @@ All variables are **lowercase** and **case-insensitive**:
 | `azure_queue_connection_string` | `None` | Azure Storage Queue connection (optional, for async processing) |
 | `azure_queue_name` | `sharepack-processing` | Queue name for share pack provisioning |
 
+#### Email Notifications (SendGrid)
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `enable_notifications` | `false` | Enable email notifications via SendGrid |
+| `sendgrid_api_key` | `None` | SendGrid API key |
+| `notification_from_email` | `noreply@jll.com` | Sender email (must be verified in SendGrid) |
+
+#### Azure Web App Recommended Settings
+
+| Variable | Value | Description |
+|----------|-------|-------------|
+| `PYTHONUNBUFFERED` | `1` | Flush stdout immediately (required for Log Stream visibility of background tasks) |
+
 ### Local Development (.env file)
 
 Create a `.env` file in `api_layer/`:
@@ -181,6 +210,11 @@ dd_api_key=
 enable_workflow=false
 domain_db_connection_string=
 #azure_queue_connection_string=
+
+# Email Notifications (Optional)
+enable_notifications=false
+#sendgrid_api_key=
+notification_from_email=noreply@jll.com
 ```
 
 ### Azure Web App Deployment
@@ -333,16 +367,25 @@ tests/
 | GET | `/pipelines/{pipeline_id}/metrics` | Get pipeline execution metrics |
 | GET | `/pipelines/{name}/job-runs/metrics` | Get job run metrics by name |
 
+### Tenant Management (Always Registered)
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/tenants` | List all tenants |
+| GET | `/tenants/{id}` | Get tenant details |
+| GET | `/tenants/{id}/regions` | List regions for a tenant |
+| GET | `/tenants/{id}/projects` | List projects for a tenant |
+
 ### Workflow (Feature-Flagged: `enable_workflow=true`)
 
 > **Note:** The workflow upload endpoint does **not** require `X-Workspace-URL` header.
 > The workspace URL is read from the YAML `metadata.workspace_url` and validated against
-> the whitelisted URL registered during tenant onboarding. Mismatches are rejected with
-> a descriptive error advising the user to use the correct whitelisted URL.
+> the whitelisted URL registered during tenant onboarding.
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| POST | `/workflow/sharepack/upload_and_validate` | Upload and validate YAML/Excel share pack or tenant onboarding |
+| POST | `/workflow/tenant/upload` | Upload tenant onboarding YAML (async via queue) |
+| GET | `/workflow/tenant/pack/{id}/status` | Get tenant pack onboarding status |
+| POST | `/workflow/sharepack/upload_and_validate` | Upload share pack YAML/Excel (also auto-detects tenant YAML) |
 | GET | `/workflow/sharepack/{id}` | Get share pack status and details |
 | GET | `/workflow/health` | Workflow system health check |
 
@@ -372,9 +415,12 @@ Ocp-Apim-Subscription-Key: <your-subscription-key>
    - Authenticates via `dbrx_auth/token_manager.py` (thread-safe, in-memory caching)
 
 3. **Workflow System** (`workflow/`) - Feature-flagged
-   - Share Pack upload (YAML + Excel) with validation
-   - SCD Type 2 data model across 16 PostgreSQL tables
-   - **NEW**, **UPDATE**, and **DELETE** provisioning strategies
+   - Tenant onboarding (tenants, regions, projects)
+   - Share pack provisioning (YAML + Excel) with **NEW**, **UPDATE**, **DELETE** strategies
+   - Databricks Jobs (merge incremental SCD1/SCD2, full refresh)
+   - D2O activation token lifecycle tracking + email notifications (SendGrid)
+   - SCD Type 2 data model across 18 PostgreSQL tables
+   - Automated schema migrations (incremental → schema.sql → schema_diff)
    - Azure Storage Queue for async processing (optional)
 
 4. **Monitoring** (`monitoring/`)
@@ -430,6 +476,11 @@ pre-commit run --all-files
 | Permission denied | Check service principal has required Databricks permissions |
 | Config not loading | Check `.env` file exists in `api_layer/` directory |
 | Pre-commit isort fails | Ensure `.pre-commit-config.yaml` points to `./pyproject.toml` (not `./api_layer/pyproject.toml`) |
+| DB connection timeout on Azure | Check PostgreSQL firewall rules allow Web App IPs; `PYTHONUNBUFFERED=1` helps with log visibility |
+| Missing background task logs | Set `PYTHONUNBUFFERED=1` in Azure App Settings |
+| Emails sent but not received | Check spam folder; verify sender email in SendGrid; check `deltashare.notifications` table for status |
+| `column "X" does not exist` on startup | Schema drift — automated migrations handle this; redeploy to get latest `schema_diff.py` |
+| Slow startup migrations | Normal on first deploy; subsequent startups skip unchanged migrations |
 
 ## Share Pack Provisioning
 
@@ -465,6 +516,28 @@ pre-commit run --all-files
 - Discovery: DB records first, then Databricks search by share name
 
 See [Share Assets - Explicit Approach](sharepack_templates/SHARE_ASSETS_EXPLICIT_APPROACH.md) for `share_assets_to_add` / `share_assets_to_remove` usage.
+
+## Database Schema Migrations
+
+The workflow system uses an automated 3-step migration process that runs on every startup:
+
+1. **Incremental migrations** (`migrations.py`) — Renames stale columns, adds missing columns, creates new tables. Runs first to fix column names before schema.sql references them.
+2. **schema.sql execution** — Executes per-statement (not as a single transaction). Creates any remaining tables and indexes. `CREATE IF NOT EXISTS` makes it safe to re-run.
+3. **Schema diff** (`schema_diff.py`) — Compares expected schema (from `schema.sql`) against actual DB state via `information_schema`. Applies safe ALTER statements for any remaining drift (missing columns, type mismatches, missing indexes).
+
+### Adding a new column
+1. Add the column to the table definition in `schema.sql`
+2. Deploy — the schema diff engine will detect the missing column and add it automatically
+
+### Renaming a column
+1. Update the column name in `schema.sql`
+2. Add the rename mapping to `COLUMN_RENAMES` in `schema_diff.py`
+3. Deploy — the rename runs before schema.sql, so indexes referencing the new name succeed
+
+### Adding a new table
+1. Add the full `CREATE TABLE IF NOT EXISTS` in `schema.sql`
+2. Add the table name to `EXPECTED_TABLES` in `pool.py`
+3. Deploy — the table is created automatically
 
 ## Additional Resources
 
