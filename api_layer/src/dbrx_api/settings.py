@@ -125,7 +125,7 @@ class Settings(BaseSettings):
     smtp_password: Optional[str] = None
     """SMTP authentication password."""
 
-    notification_from_email: str = "deltashare-noreply@jll.com"
+    notification_from_email: str = "noreply@jll.com"
     """From email address for notifications."""
 
     # SendGrid Settings

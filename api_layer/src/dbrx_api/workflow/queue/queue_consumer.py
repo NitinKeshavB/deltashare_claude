@@ -180,7 +180,7 @@ async def _process_tenant_pack_message(body: dict, db_pool, queue_client, msg) -
                     sendgrid_api_key=_sg_key,
                 )
         except Exception as email_err:
-            logger.warning(f"Failed to send tenant onboarding failure email: {email_err}")
+            logger.opt(exception=True).error(f"Failed to send tenant onboarding failure email: {email_err}")
 
         if not is_retryable_error(e):
             queue_client.delete_message(msg)
