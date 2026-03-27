@@ -20,7 +20,7 @@ from uuid import uuid4
 from loguru import logger
 
 # Branding
-SENDER_EMAIL = "deltashare-noreply@jll.com"
+SENDER_EMAIL = "noreply@jll.com"
 SENDER_NAME = "JLL Delta Share"
 
 # Styles
@@ -84,7 +84,7 @@ async def send_email(
         except Exception:
             pass
     if not _notifications_enabled:
-        logger.debug(f"Notifications disabled — skipping email: {subject}")
+        logger.warning(f"Notifications disabled — skipping email: {subject}")
         return False
 
     # Priority: passed param > os.environ (Azure Web App)
@@ -92,6 +92,19 @@ async def send_email(
     if not api_key:
         logger.warning("SENDGRID_API_KEY not configured — email not sent")
         return False
+
+    # Resolve sender email: env var / Settings override the hardcoded default
+    if from_email == SENDER_EMAIL:
+        _configured = os.environ.get("NOTIFICATION_FROM_EMAIL") or os.environ.get("notification_from_email")
+        if not _configured:
+            try:
+                from dbrx_api.settings import Settings
+
+                _configured = Settings().notification_from_email
+            except Exception:
+                pass
+        if _configured:
+            from_email = _configured
 
     # Deduplicate and filter empty emails
     clean_emails = list(dict.fromkeys(e.strip() for e in to_emails if e and e.strip() and "@" in e))
@@ -150,7 +163,7 @@ async def send_email(
         response = sg_client.send(message)
 
         if response.status_code in (200, 201, 202):
-            logger.info(f"Email sent to {clean_emails} (status={response.status_code})")
+            logger.info(f"Email sent to {clean_emails} (status={response.status_code}, from={from_email})")
             if db_pool:
                 try:
                     await notif_repo.mark_sent(notification_id)
@@ -158,11 +171,12 @@ async def send_email(
                     pass
             return True
         else:
-            error_msg = f"SendGrid returned {response.status_code}"
-            logger.error(f"Email failed: {error_msg}")
+            response_body = getattr(response, "body", None) or ""
+            error_msg = f"SendGrid returned {response.status_code}: {response_body}"
+            logger.error(f"Email failed to {clean_emails} (from={from_email}): {error_msg}")
             if db_pool:
                 try:
-                    await notif_repo.mark_failed(notification_id, error_msg)
+                    await notif_repo.mark_failed(notification_id, error_msg[:500])
                 except Exception:
                     pass
             return False

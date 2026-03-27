@@ -601,6 +601,6 @@ async def _execute_tenant_onboarding(
                 sendgrid_api_key=_sg_key,
             )
     except Exception as email_err:
-        logger.warning(f"Failed to send tenant onboarding email: {email_err}")
+        logger.opt(exception=True).error(f"Failed to send tenant onboarding email: {email_err}")
 
     return result
