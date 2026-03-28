@@ -354,7 +354,7 @@ async def upload_and_validate_sharepack(
 
     # 4. Enqueue for processing
     queue_client = request.app.state.queue_client
-    queue_client.enqueue_sharepack(str(share_pack_id), share_pack_name)
+    await queue_client.enqueue_sharepack_async(str(share_pack_id), share_pack_name)
 
     logger.success(f"Share pack enqueued for provisioning: {share_pack_id}")
 
@@ -1041,7 +1041,7 @@ async def upload_tenant_onboarding(
     # 2. Enqueue for async processing
     queue_client = getattr(request.app.state, "queue_client", None)
     if queue_client:
-        queue_client.enqueue_tenant_pack(str(tenant_pack_id), tenant_name)
+        await queue_client.enqueue_tenant_pack_async(str(tenant_pack_id), tenant_name)
         logger.info(f"Tenant pack {tenant_pack_id} enqueued for async processing")
     else:
         # Fallback: no queue configured — process synchronously

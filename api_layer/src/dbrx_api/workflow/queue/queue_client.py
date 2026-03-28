@@ -4,7 +4,9 @@ Azure Storage Queue Client for Share Pack Processing
 Wraps Azure Storage Queue for enqueuing and dequeuing share pack provisioning tasks.
 """
 
+import asyncio
 import json
+from functools import partial
 from typing import Optional
 
 from loguru import logger
@@ -63,7 +65,7 @@ class SharePackQueueClient:
 
     def enqueue_sharepack(self, share_pack_id: str, share_pack_name: str) -> None:
         """
-        Enqueue a share pack for provisioning.
+        Enqueue a share pack for provisioning (synchronous).
 
         Args:
             share_pack_id: Share pack UUID (as string)
@@ -85,8 +87,13 @@ class SharePackQueueClient:
             logger.error(f"Failed to enqueue share pack {share_pack_id}: {e}")
             raise
 
+    async def enqueue_sharepack_async(self, share_pack_id: str, share_pack_name: str) -> None:
+        """Enqueue a share pack without blocking the event loop."""
+        loop = asyncio.get_event_loop()
+        await loop.run_in_executor(None, partial(self.enqueue_sharepack, share_pack_id, share_pack_name))
+
     def enqueue_tenant_pack(self, tenant_pack_id: str, tenant_name: str) -> None:
-        """Enqueue a tenant pack for async onboarding processing."""
+        """Enqueue a tenant pack for async onboarding processing (synchronous)."""
         message = {
             "message_type": "tenant_pack",
             "tenant_pack_id": tenant_pack_id,
@@ -99,13 +106,18 @@ class SharePackQueueClient:
             logger.error(f"Failed to enqueue tenant pack {tenant_pack_id}: {e}")
             raise
 
+    async def enqueue_tenant_pack_async(self, tenant_pack_id: str, tenant_name: str) -> None:
+        """Enqueue a tenant pack without blocking the event loop."""
+        loop = asyncio.get_event_loop()
+        await loop.run_in_executor(None, partial(self.enqueue_tenant_pack, tenant_pack_id, tenant_name))
+
     def receive_messages(
         self,
         max_messages: int = 1,
         visibility_timeout: int = 300,
     ):
         """
-        Receive messages from queue.
+        Receive messages from queue (synchronous).
 
         Messages become invisible for the visibility_timeout duration.
 
@@ -126,6 +138,22 @@ class SharePackQueueClient:
             logger.error(f"Failed to receive messages from queue: {e}")
             raise
 
+    async def receive_messages_async(
+        self,
+        max_messages: int = 1,
+        visibility_timeout: int = 300,
+    ):
+        """
+        Receive messages from queue without blocking the event loop.
+
+        Offloads the synchronous Azure SDK call to a thread pool.
+        """
+        loop = asyncio.get_event_loop()
+        return await loop.run_in_executor(
+            None,
+            partial(self.receive_messages, max_messages=max_messages, visibility_timeout=visibility_timeout),
+        )
+
     def delete_message(self, message) -> None:
         """
         Delete (acknowledge) a message after successful processing.
@@ -142,6 +170,11 @@ class SharePackQueueClient:
         except Exception as e:
             logger.error(f"Failed to delete message: {e}")
             raise
+
+    async def delete_message_async(self, message) -> None:
+        """Delete a message without blocking the event loop."""
+        loop = asyncio.get_event_loop()
+        await loop.run_in_executor(None, self.delete_message, message)
 
     def get_queue_length(self) -> int:
         """
