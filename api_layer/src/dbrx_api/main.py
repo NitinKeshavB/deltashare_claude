@@ -294,7 +294,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             )
                             # Retry loop: stale locks from crashed processes may linger
                             # until PostgreSQL reclaims the dead session (TCP keepalive).
-                            max_lock_attempts = 12
+                            # Phase 1: Try normally (another live worker may hold the lock).
+                            # Phase 2: If still blocked, terminate the stale backend and retry.
+                            max_lock_attempts = 6
                             lock_retry_interval = 5  # seconds
 
                             acquired = False
@@ -302,7 +304,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                 acquired = await lock_conn.fetchval("SELECT pg_try_advisory_lock(8675309)")
                                 if acquired:
                                     break
-                                logger.info(
+                                logger.debug(
                                     "Worker {} — advisory lock not available, retry {}/{} in {}s",
                                     _worker_pid,
                                     attempt,
@@ -310,6 +312,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                     lock_retry_interval,
                                 )
                                 await asyncio.sleep(lock_retry_interval)
+
+                            # Phase 2: Force-release stale lock from a dead session.
+                            if not acquired:
+                                logger.warning(
+                                    "Worker {} — lock still held after {} retries, "
+                                    "attempting to terminate stale backend",
+                                    _worker_pid,
+                                    max_lock_attempts,
+                                )
+                                stale_pid = await lock_conn.fetchval(
+                                    "SELECT pid FROM pg_locks "
+                                    "WHERE objid = 8675309 AND locktype = 'advisory' "
+                                    "AND pid != pg_backend_pid() "
+                                    "LIMIT 1"
+                                )
+                                if stale_pid:
+                                    terminated = await lock_conn.fetchval("SELECT pg_terminate_backend($1)", stale_pid)
+                                    logger.warning(
+                                        "Worker {} — terminated stale backend pid={} (result={})",
+                                        _worker_pid,
+                                        stale_pid,
+                                        terminated,
+                                    )
+                                    # Give PG a moment to clean up, then try once more
+                                    await asyncio.sleep(2)
+                                    acquired = await lock_conn.fetchval("SELECT pg_try_advisory_lock(8675309)")
 
                             if acquired:
                                 logger.success("Worker {} elected as queue consumer leader", _worker_pid)
