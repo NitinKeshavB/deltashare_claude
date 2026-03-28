@@ -292,7 +292,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                 timeout=30,
                                 ssl="require",
                             )
-                            acquired = await lock_conn.fetchval("SELECT pg_try_advisory_lock(8675309)")
+                            # Retry loop: stale locks from crashed processes may linger
+                            # until PostgreSQL reclaims the dead session (TCP keepalive).
+                            max_lock_attempts = 12
+                            lock_retry_interval = 5  # seconds
+
+                            acquired = False
+                            for attempt in range(1, max_lock_attempts + 1):
+                                acquired = await lock_conn.fetchval("SELECT pg_try_advisory_lock(8675309)")
+                                if acquired:
+                                    break
+                                logger.info(
+                                    "Worker {} — advisory lock not available, retry {}/{} in {}s",
+                                    _worker_pid,
+                                    attempt,
+                                    max_lock_attempts,
+                                    lock_retry_interval,
+                                )
+                                await asyncio.sleep(lock_retry_interval)
+
                             if acquired:
                                 logger.success("Worker {} elected as queue consumer leader", _worker_pid)
                                 await start_queue_consumer(app.state.queue_client, app.state.domain_db_pool)
@@ -315,7 +333,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         @app.on_event("shutdown")
         async def shutdown_workflow():
-            """Close workflow database connections."""
+            """Close workflow database connections and release advisory lock."""
+            import asyncio as _asyncio
+
+            # Cancel queue consumer task first — triggers finally block which
+            # closes lock_conn and releases the advisory lock cleanly.
+            if hasattr(app.state, "queue_consumer_task"):
+                app.state.queue_consumer_task.cancel()
+                try:
+                    await app.state.queue_consumer_task
+                except _asyncio.CancelledError:
+                    pass
+                logger.info("Queue consumer task cancelled")
+
             if hasattr(app.state, "domain_db_pool"):
                 await app.state.domain_db_pool.close()
                 logger.info("Workflow database closed")

@@ -92,7 +92,7 @@ async def _process_tenant_pack_message(body: dict, db_pool, queue_client, msg) -
 
     if not tenant_pack:
         logger.error(f"Tenant pack {tenant_pack_id} not found in database")
-        queue_client.delete_message(msg)
+        await queue_client.delete_message_async(msg)
         return
 
     config = tenant_pack.get("config")
@@ -111,7 +111,7 @@ async def _process_tenant_pack_message(body: dict, db_pool, queue_client, msg) -
             tenant_pack_id=UUID(tenant_pack_id),
         )
         logger.success(f"Tenant pack {tenant_pack_id} onboarded successfully: {result}")
-        queue_client.delete_message(msg)
+        await queue_client.delete_message_async(msg)
 
     except Exception as e:
         logger.opt(exception=True).error(f"Tenant pack {tenant_pack_id} onboarding failed: {e}")
@@ -183,7 +183,7 @@ async def _process_tenant_pack_message(body: dict, db_pool, queue_client, msg) -
             logger.opt(exception=True).error(f"Failed to send tenant onboarding failure email: {email_err}")
 
         if not is_retryable_error(e):
-            queue_client.delete_message(msg)
+            await queue_client.delete_message_async(msg)
         # Retryable errors: message stays in queue, becomes visible after timeout
 
 
@@ -208,8 +208,8 @@ async def start_queue_consumer(queue_client, db_pool):
     # In production, this would be more sophisticated with proper error handling
     while True:
         try:
-            # Poll for messages
-            messages = queue_client.receive_messages(max_messages=1, visibility_timeout=600)  # 10 minutes to process
+            # Poll for messages (non-blocking — offloaded to thread pool)
+            messages = await queue_client.receive_messages_async(max_messages=1, visibility_timeout=600)
 
             for msg in messages:
                 try:
@@ -237,7 +237,7 @@ async def start_queue_consumer(queue_client, db_pool):
 
                     if not share_pack:
                         logger.error(f"Share pack {share_pack_id} not found in database")
-                        queue_client.delete_message(msg)
+                        await queue_client.delete_message_async(msg)
                         continue
 
                     # Call orchestrator based on strategy with retry logic
@@ -316,7 +316,7 @@ async def start_queue_consumer(queue_client, db_pool):
                                 raise  # Re-raise to outer exception handler
 
                     # Delete message to acknowledge processing
-                    queue_client.delete_message(msg)
+                    await queue_client.delete_message_async(msg)
 
                 except Exception as e:
                     logger.error(f"Error processing message: {e}", exc_info=True)
@@ -326,7 +326,7 @@ async def start_queue_consumer(queue_client, db_pool):
                             f"Non-retryable error — deleting message to prevent re-queue: " f"{type(e).__name__}: {e}"
                         )
                         try:
-                            queue_client.delete_message(msg)
+                            await queue_client.delete_message_async(msg)
                         except Exception as del_err:
                             logger.error(f"Failed to delete message after non-retryable error: {del_err}")
                     # Retryable error: message will become visible again after visibility timeout
