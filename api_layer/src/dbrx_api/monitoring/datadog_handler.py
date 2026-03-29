@@ -145,9 +145,16 @@ class DatadogLogHandler:
                 }
 
             try:
+                asyncio.get_running_loop()
                 asyncio.create_task(self._send_log(payload))
+            except RuntimeError:
+                # Called from a thread without an event loop (e.g. run_in_executor)
+                # — silently skip Datadog logging for this entry
+                pass
             except Exception as task_error:
-                logger.error(f"Failed to create Datadog log task: {task_error}", exc_info=True)
+                import sys
+
+                print(f"Datadog log task error: {task_error}", file=sys.stderr)
         except Exception as e:
             logger.error(f"Error in Datadog log handler sink: {e}", exc_info=True)
 
