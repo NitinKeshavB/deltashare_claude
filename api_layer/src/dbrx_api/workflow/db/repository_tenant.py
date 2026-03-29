@@ -146,7 +146,7 @@ class TenantRepository(BaseRepository):
             row = await conn.fetchrow(
                 f"""
                 SELECT * FROM deltashare.{self.table}
-                WHERE tenant_name = $1 AND is_current = true AND is_deleted = false
+                WHERE LOWER(tenant_name) = LOWER($1) AND is_current = true AND is_deleted = false
                 """,
                 tenant_name,
             )
@@ -166,7 +166,7 @@ class TenantRepository(BaseRepository):
         row = await conn.fetchrow(
             f"""
             SELECT * FROM deltashare.{self.table}
-            WHERE tenant_name = $1 AND is_current = true AND is_deleted = false
+            WHERE LOWER(tenant_name) = LOWER($1) AND is_current = true AND is_deleted = false
             FOR UPDATE
             """,
             tenant_name,
@@ -199,7 +199,7 @@ class TenantRepository(BaseRepository):
             deleted_row = await conn.fetchrow(
                 f"""
                 SELECT * FROM deltashare.{self.table}
-                WHERE tenant_name = $1 AND is_current = true AND is_deleted = true
+                WHERE LOWER(tenant_name) = LOWER($1) AND is_current = true AND is_deleted = true
                 """,
                 tenant_name,
             )
