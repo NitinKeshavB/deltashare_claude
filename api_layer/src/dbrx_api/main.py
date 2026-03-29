@@ -80,8 +80,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     # Log startup (workspace URL is per-request via X-Workspace-URL header)
+    BUILD_MARKER = "2026-03-29-A"
     logger.info(
         "Starting DeltaShare API application",
+        build_marker=BUILD_MARKER,
         workspace_url_mode="per-request-header",
         reference_url=settings.dltshr_workspace_url,
     )
@@ -313,31 +315,38 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                 )
                                 await asyncio.sleep(lock_retry_interval)
 
-                            # Phase 2: Force-release stale lock from a dead session.
+                            # Phase 2: Force-release stale lock from a dead/orphaned session.
+                            # Only terminate backends that started BEFORE this app instance
+                            # to avoid killing legitimate workers from the same deployment.
                             if not acquired:
-                                logger.warning(
-                                    "Worker {} — lock still held after {} retries, "
-                                    "attempting to terminate stale backend",
-                                    _worker_pid,
-                                    max_lock_attempts,
+                                _app_start = await lock_conn.fetchval(
+                                    "SELECT backend_start FROM pg_stat_activity " "WHERE pid = pg_backend_pid()"
                                 )
                                 stale_pid = await lock_conn.fetchval(
-                                    "SELECT pid FROM pg_locks "
-                                    "WHERE objid = 8675309 AND locktype = 'advisory' "
-                                    "AND pid != pg_backend_pid() "
-                                    "LIMIT 1"
+                                    "SELECT l.pid FROM pg_locks l "
+                                    "JOIN pg_stat_activity a ON a.pid = l.pid "
+                                    "WHERE l.objid = 8675309 AND l.locktype = 'advisory' "
+                                    "AND l.pid != pg_backend_pid() "
+                                    "AND a.backend_start < $1 "
+                                    "LIMIT 1",
+                                    _app_start,
                                 )
                                 if stale_pid:
-                                    terminated = await lock_conn.fetchval("SELECT pg_terminate_backend($1)", stale_pid)
                                     logger.warning(
-                                        "Worker {} — terminated stale backend pid={} (result={})",
+                                        "Worker {} — terminating stale backend pid={} "
+                                        "(started before this deployment)",
                                         _worker_pid,
                                         stale_pid,
-                                        terminated,
                                     )
-                                    # Give PG a moment to clean up, then try once more
+                                    await lock_conn.fetchval("SELECT pg_terminate_backend($1)", stale_pid)
                                     await asyncio.sleep(2)
                                     acquired = await lock_conn.fetchval("SELECT pg_try_advisory_lock(8675309)")
+                                else:
+                                    logger.info(
+                                        "Worker {} — lock held by a current worker, "
+                                        "this worker handles API requests only",
+                                        _worker_pid,
+                                    )
 
                             if acquired:
                                 logger.success("Worker {} elected as queue consumer leader", _worker_pid)

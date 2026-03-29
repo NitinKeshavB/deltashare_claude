@@ -208,21 +208,23 @@ def _build_row(label: str, value, is_alt: bool = False) -> str:
 
 def _build_status_badge(status_label: str, is_failed: bool, has_warnings: bool) -> str:
     """Build a colored status badge."""
-    if is_failed:
-        bg, color, border = "#fef2f2", "#dc2626", "#fecaca"
-        icon = "&#10060;"
-    elif has_warnings:
-        bg, color, border = "#fffbeb", "#d97706", "#fde68a"
-        icon = "&#9888;&#65039;"
-    else:
-        bg, color, border = "#f0fdf4", "#16a34a", "#bbf7d0"
-        icon = "&#9989;"
-    return (
-        f'<div style="background: {bg}; border: 1px solid {border}; border-radius: 8px; '
-        f'padding: 14px 20px; margin: 20px 0; display: inline-block;">'
-        f'<span style="font-size: 16px; font-weight: 600; color: {color};">'
-        f"{icon}&nbsp;&nbsp;{status_label}</span></div>"
-    )
+    try:
+        _BADGE_STYLES = {
+            "failed": ("#fef2f2", "#dc2626", "#fecaca", "&#10060;"),
+            "warning": ("#fffbeb", "#d97706", "#fde68a", "&#9888;&#65039;"),
+            "success": ("#f0fdf4", "#16a34a", "#bbf7d0", "&#9989;"),
+        }
+        key = "failed" if is_failed else ("warning" if has_warnings else "success")
+        bg, color, border, icon = _BADGE_STYLES[key]
+        return (
+            f'<div style="background: {bg}; border: 1px solid {border}; border-radius: 8px; '
+            f'padding: 14px 20px; margin: 20px 0; display: inline-block;">'
+            f'<span style="font-size: 16px; font-weight: 600; color: {color};">'
+            f"{icon}&nbsp;&nbsp;{status_label}</span></div>"
+        )
+    except Exception:
+        # Fallback: plain text badge if anything goes wrong
+        return f'<div style="padding: 14px 20px; margin: 20px 0;"><strong>{status_label}</strong></div>'
 
 
 def _build_email_shell(title: str, subtitle: str, body_html: str) -> str:
@@ -274,11 +276,11 @@ def build_tenant_onboarding_email(
     """Build tenant onboarding notification email.
 
     Returns:
-        (subject, html_content) tuple
+        (subject, html_content) tuple. Always returns a valid tuple —
+        falls back to a plain-text email if HTML building fails.
     """
     is_failed = status == "FAILED"
     has_warnings = bool(warnings)
-    timestamp = datetime.now(timezone.utc).strftime("%B %d, %Y at %H:%M UTC")
 
     if is_failed:
         subject = f"[ACTION REQUIRED] Tenant Onboarding Failed — {tenant_name}"
@@ -289,6 +291,37 @@ def build_tenant_onboarding_email(
     else:
         subject = f"Tenant Onboarding Completed — {tenant_name}"
         status_label = "COMPLETED SUCCESSFULLY"
+
+    try:
+        return _build_tenant_onboarding_html(tenant_name, status, result_data, warnings, subject, status_label)
+    except Exception as build_err:
+        from loguru import logger
+
+        logger.opt(exception=True).warning(f"Email HTML build failed, using fallback: {build_err}")
+        fallback_html = (
+            f"<html><body>"
+            f"<h2>Tenant Onboarding — {tenant_name}</h2>"
+            f"<p><strong>Status:</strong> {status_label}</p>"
+            f"<p><strong>Details:</strong> {result_data}</p>"
+            f"{'<p><strong>Warnings:</strong> ' + ', '.join(warnings) + '</p>' if warnings else ''}"
+            f"{'<p><strong>Error:</strong> ' + str(result_data.get('error', '')) + '</p>' if is_failed else ''}"
+            f"</body></html>"
+        )
+        return subject, fallback_html
+
+
+def _build_tenant_onboarding_html(
+    tenant_name: str,
+    status: str,
+    result_data: Dict[str, Any],
+    warnings: List[str],
+    subject: str,
+    status_label: str,
+) -> tuple:
+    """Build the full HTML email for tenant onboarding. Separated so caller can catch errors."""
+    is_failed = status == "FAILED"
+    has_warnings = bool(warnings)
+    timestamp = datetime.now(timezone.utc).strftime("%B %d, %Y at %H:%M UTC")
 
     badge = _build_status_badge(status_label, is_failed, has_warnings)
 
@@ -382,11 +415,11 @@ def build_sharepack_email(
     """Build share pack provisioning notification email.
 
     Returns:
-        (subject, html_content) tuple
+        (subject, html_content) tuple. Always returns a valid tuple —
+        falls back to a plain-text email if HTML building fails.
     """
     is_failed = status == "FAILED"
     has_warnings = bool(warnings)
-    timestamp = datetime.now(timezone.utc).strftime("%B %d, %Y at %H:%M UTC")
 
     if is_failed:
         subject = f"[ACTION REQUIRED] Share Pack {strategy} Failed — {share_pack_name}"
@@ -397,6 +430,38 @@ def build_sharepack_email(
     else:
         subject = f"Share Pack {strategy} Completed — {share_pack_name}"
         status_label = "COMPLETED SUCCESSFULLY"
+
+    try:
+        return _build_sharepack_html(share_pack_name, strategy, status, result_data, warnings, subject, status_label)
+    except Exception as build_err:
+        from loguru import logger
+
+        logger.opt(exception=True).warning(f"Sharepack email HTML build failed, using fallback: {build_err}")
+        fallback_html = (
+            f"<html><body>"
+            f"<h2>Share Pack {strategy} — {share_pack_name}</h2>"
+            f"<p><strong>Status:</strong> {status_label}</p>"
+            f"<p><strong>Details:</strong> {result_data}</p>"
+            f"{'<p><strong>Warnings:</strong> ' + ', '.join(warnings) + '</p>' if warnings else ''}"
+            f"{'<p><strong>Error:</strong> ' + str(result_data.get('error', '')) + '</p>' if is_failed else ''}"
+            f"</body></html>"
+        )
+        return subject, fallback_html
+
+
+def _build_sharepack_html(
+    share_pack_name: str,
+    strategy: str,
+    status: str,
+    result_data: Dict[str, Any],
+    warnings: List[str],
+    subject: str,
+    status_label: str,
+) -> tuple:
+    """Build the full HTML email for share pack provisioning. Separated so caller can catch errors."""
+    is_failed = status == "FAILED"
+    has_warnings = bool(warnings)
+    timestamp = datetime.now(timezone.utc).strftime("%B %d, %Y at %H:%M UTC")
 
     badge = _build_status_badge(status_label, is_failed, has_warnings)
 
