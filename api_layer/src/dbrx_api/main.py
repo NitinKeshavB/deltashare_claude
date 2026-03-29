@@ -80,7 +80,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     # Log startup (workspace URL is per-request via X-Workspace-URL header)
-    BUILD_MARKER = "2026-03-29-A"
+    BUILD_MARKER = "2026-03-29-B"
     logger.info(
         "Starting DeltaShare API application",
         build_marker=BUILD_MARKER,

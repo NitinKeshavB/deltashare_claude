@@ -79,6 +79,36 @@ class TenantPackRepository(BaseRepository):
 
         return await self.create_or_update(tenant_pack_id, fields, updated_by, f"Status updated to {status}")
 
+    async def patch_email_outcome(
+        self,
+        tenant_pack_id: UUID,
+        email_notes: str,
+        updated_by: str = "email_notifier",
+    ) -> UUID:
+        """Patch email delivery notes without overwriting counts, status, or tenant_id."""
+        current = await self.get_current(tenant_pack_id)
+        if not current:
+            return None
+        fields = {
+            k: v
+            for k, v in current.items()
+            if k
+            not in (
+                "record_id",
+                "tenant_pack_id",
+                "effective_from",
+                "effective_to",
+                "is_current",
+                "version",
+                "created_by",
+                "change_reason",
+            )
+        }
+        fields["error_message"] = str(email_notes) if email_notes else ""
+        return await self.create_or_update(
+            tenant_pack_id, fields, updated_by, f"Email outcome: {str(email_notes)[:80]}"
+        )
+
     async def get_by_tenant(self, tenant_id: UUID) -> list:
         """List all tenant packs for a tenant."""
         async with self.pool.acquire() as conn:

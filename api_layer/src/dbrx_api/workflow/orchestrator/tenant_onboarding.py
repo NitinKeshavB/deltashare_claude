@@ -552,55 +552,112 @@ async def _execute_tenant_onboarding(
     logger.success(f"Tenant onboarding complete: {result}")
 
     # ── Send email notification ──────────────────────────────────────────
+    _email_result = None
     try:
+        import os
+
         from dbrx_api.workflow.email.email_service import build_tenant_onboarding_email
         from dbrx_api.workflow.email.email_service import send_email
 
         _email_status = "COMPLETED_WITH_WARNINGS" if warnings else "COMPLETED"
         _notif_type = "TENANT_ONBOARDING_WARNING" if warnings else "TENANT_ONBOARDING_SUCCESS"
 
-        _projects_list = [p.get("name", "") for p in projects_config if p.get("name")]
-        _clients_list = [p.get("client", "") for p in projects_config if p.get("client")]
-
-        email_data = {"requestor": requestor_email, "projects": _projects_list, "clients": _clients_list, **result}
-        subj, html = build_tenant_onboarding_email(tenant_name, _email_status, email_data, warnings)
-
-        # Collect email recipients
-        _to_emails = [requestor_email or ""] + (configurator_team or [])
-        _to_emails = [e for e in _to_emails if e and "@" in e]
-
-        # Build YAML attachment from config
-        _yaml_bytes = json.dumps(config, indent=2, default=str).encode("utf-8")
-        _attachment = {
-            "filename": "tenant_onboarding.yaml",
-            "content_bytes": _yaml_bytes,
-            "content_type": "application/x-yaml",
-        }
-
-        import os
-
-        _sg_key = os.environ.get("SENDGRID_API_KEY") or os.environ.get("sendgrid_api_key")
-        if not _sg_key:
+        # Step 1: Check notifications enabled
+        _notif_enabled = os.environ.get("ENABLE_NOTIFICATIONS", "").lower() in ("true", "1", "yes")
+        if not _notif_enabled:
             try:
                 from dbrx_api.settings import Settings
 
-                _sg_key = Settings().sendgrid_api_key
+                _notif_enabled = Settings().enable_notifications
             except Exception:
                 pass
-
-        if _to_emails:
-            await send_email(
-                _to_emails,
-                subj,
-                html,
-                attachments=[_attachment],
-                notification_type=_notif_type,
-                related_entity_type="tenant_pack",
-                related_entity_id=tenant_pack_id,
-                db_pool=pool,
-                sendgrid_api_key=_sg_key,
+        if not _notif_enabled:
+            _email_result = "NOTIFICATIONS_DISABLED"
+            logger.warning(
+                "Tenant onboarding email: notifications disabled",
+                tenant_pack_id=str(tenant_pack_id) if tenant_pack_id else None,
             )
+        else:
+            # Step 2: Resolve recipients
+            _to_emails = [requestor_email or ""] + (configurator_team or [])
+            _to_emails = [e for e in _to_emails if e and "@" in e]
+            logger.info(
+                "Tenant onboarding email: recipients={}",
+                _to_emails,
+                tenant_pack_id=str(tenant_pack_id) if tenant_pack_id else None,
+            )
+
+            if not _to_emails:
+                _email_result = f"NO_RECIPIENTS (requestor={requestor_email}, configurators={configurator_team})"
+                logger.warning(_email_result, tenant_pack_id=str(tenant_pack_id) if tenant_pack_id else None)
+            else:
+                # Step 3: Resolve SendGrid key
+                _sg_key = os.environ.get("SENDGRID_API_KEY") or os.environ.get("sendgrid_api_key")
+                if not _sg_key:
+                    try:
+                        from dbrx_api.settings import Settings
+
+                        _sg_key = Settings().sendgrid_api_key
+                    except Exception:
+                        pass
+                if not _sg_key:
+                    _email_result = "NO_SENDGRID_KEY"
+                    logger.warning(
+                        "Tenant onboarding email: SendGrid API key not found",
+                        tenant_pack_id=str(tenant_pack_id) if tenant_pack_id else None,
+                    )
+                else:
+                    # Step 4: Build email
+                    logger.info(
+                        "Tenant onboarding email: building HTML for status={}",
+                        _email_status,
+                        tenant_pack_id=str(tenant_pack_id) if tenant_pack_id else None,
+                    )
+                    _projects_list = [p.get("name", "") for p in projects_config if p.get("name")]
+                    _clients_list = [p.get("client", "") for p in projects_config if p.get("client")]
+                    email_data = {
+                        "requestor": requestor_email,
+                        "projects": _projects_list,
+                        "clients": _clients_list,
+                        **result,
+                    }
+                    subj, html = build_tenant_onboarding_email(tenant_name, _email_status, email_data, warnings)
+
+                    # Step 5: Build attachment and send
+                    _yaml_bytes = json.dumps(config, indent=2, default=str).encode("utf-8")
+                    _attachment = {
+                        "filename": "tenant_onboarding.yaml",
+                        "content_bytes": _yaml_bytes,
+                        "content_type": "application/x-yaml",
+                    }
+
+                    sent = await send_email(
+                        _to_emails,
+                        subj,
+                        html,
+                        attachments=[_attachment],
+                        notification_type=_notif_type,
+                        related_entity_type="tenant_pack",
+                        related_entity_id=tenant_pack_id,
+                        db_pool=pool,
+                        sendgrid_api_key=_sg_key,
+                    )
+                    _email_result = "SENT" if sent else "SEND_FAILED"
+                    logger.info(
+                        "Tenant onboarding email: result={}",
+                        _email_result,
+                        tenant_pack_id=str(tenant_pack_id) if tenant_pack_id else None,
+                    )
+
     except Exception as email_err:
+        _email_result = f"ERROR: {type(email_err).__name__}: {email_err}"
         logger.opt(exception=True).error(f"Failed to send tenant onboarding email: {email_err}")
+
+    # Persist email outcome to DB (safe — preserves all existing fields)
+    if tenant_pack_id and _email_result and _email_result != "SENT":
+        try:
+            await tenant_pack_repo.patch_email_outcome(tenant_pack_id, _email_result)
+        except Exception as patch_err:
+            logger.error("Failed to persist email outcome: {}", patch_err)
 
     return result
