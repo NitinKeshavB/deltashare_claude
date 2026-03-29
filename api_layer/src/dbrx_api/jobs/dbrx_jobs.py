@@ -33,7 +33,7 @@ from dbrx_api.jobs.dbrx_pipelines import validate_pipeline_keys
 from dbrx_api.jobs.dbrx_pipelines import validate_sequence_by_column
 from dbrx_api.monitoring.logger import logger
 
-MERGE_PATTERN_PYTHON_FILE = "/Workspace/Shared/dltshr/dbrx_patterns/prod/files/src/merge_pattern_load.py"
+MERGE_PATTERN_PYTHON_FILE = "/Workspace/Shared/dltshr/dbrx_patterns/files/src/merge_pattern_load.py"
 
 
 # =============================================================================
@@ -1316,7 +1316,7 @@ def update_job_libraries(
         dltshr_workspace_url: Databricks workspace URL
         job_name: Name of the job to update
         python_file: New python_file path (Workspace path, e.g.
-            ``/Workspace/Shared/dltshr/dbrx_patterns/prod/files/src/merge_pattern_load.py``)
+            ``/Workspace/Shared/dltshr/dbrx_patterns/files/src/merge_pattern_load.py``)
 
     Returns:
         dict with job details on success, error string on failure

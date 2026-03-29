@@ -890,14 +890,12 @@ def create_dlt_pipeline_serverless(
             catalog=target_catalog_name,
             target=target_schema_name,
             configuration=configuration,
-            root_path="/Workspace/Shared/dltshr/dbrx_patterns/prod/files/src",
+            root_path="/Workspace/Shared/dltshr/dbrx_patterns/files/src",
             continuous=continuous,
             serverless=serverless,
             libraries=[
                 PipelineLibrary(
-                    file=FileLibrary(
-                        path="/Workspace/Shared/dltshr/dbrx_patterns/prod/files/src/pipelines_pattern_load.py"
-                    )
+                    file=FileLibrary(path="/Workspace/Shared/dltshr/dbrx_patterns/files/src/pipelines_pattern_load.py")
                 )
             ],
             notifications=pipeline_notifications,
@@ -1113,15 +1111,13 @@ def create_dlt_pipeline_cluster(
             catalog=target_catalog_name,
             target=target_schema_name,
             configuration=configuration,
-            root_path="/Workspace/Shared/dltshr/dbrx_patterns/prod/files/src",
+            root_path="/Workspace/Shared/dltshr/dbrx_patterns/files/src",
             continuous=False,
             serverless=False,
             clusters=[cluster],
             libraries=[
                 PipelineLibrary(
-                    file=FileLibrary(
-                        path="/Workspace/Shared/dltshr/dbrx_patterns/prod/files/src/pipelines_pattern_load.py"
-                    )
+                    file=FileLibrary(path="/Workspace/Shared/dltshr/dbrx_patterns/files/src/pipelines_pattern_load.py")
                 )
             ],
             notifications=cluster_notifications,
