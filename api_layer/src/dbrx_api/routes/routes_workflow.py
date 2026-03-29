@@ -969,7 +969,7 @@ async def _do_tenant_onboarding(
 @ROUTER_WORKFLOW.post(
     "/tenant/upload",
     status_code=status.HTTP_202_ACCEPTED,
-    summary="Upload tenant onboarding YAML/Excel for async processing",
+    summary="Upload and Validate tenant pack for onboarding",
     responses={
         202: {"description": "Tenant pack uploaded, validated, and queued for processing"},
         400: {"description": "Invalid file format or validation error"},
@@ -979,7 +979,7 @@ async def upload_tenant_onboarding(
     request: Request,
     file: UploadFile = File(..., description="Tenant onboarding YAML or Excel file"),
 ):
-    """Upload tenant onboarding YAML. Validates and enqueues for async processing."""
+    """Upload and Validate tenant pack for onboarding."""
     import yaml
 
     content = await file.read()
