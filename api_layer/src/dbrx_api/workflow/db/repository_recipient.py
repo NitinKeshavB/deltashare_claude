@@ -157,7 +157,9 @@ class RecipientRepository(BaseRepository):
 
         if recipient_id is None:
             existing_list = await self.list_by_share_pack(share_pack_id)
-            match = next((r for r in existing_list if r.get("recipient_name") == recipient_name), None)
+            match = next(
+                (r for r in existing_list if (r.get("recipient_name") or "").lower() == recipient_name.lower()), None
+            )
             if not match:
                 all_records = await self.list_by_recipient_name(recipient_name)
                 match = all_records[0] if all_records else None
@@ -170,10 +172,12 @@ class RecipientRepository(BaseRepository):
             is_update = await self.exists(recipient_id)
 
         change_reason = "Updated from share pack provisioning" if is_update else "Provisioned from share pack"
+        # Preserve canonical name from DB when updating an existing row
+        _canonical_name = match.get("recipient_name", recipient_name) if match else recipient_name
 
         fields = {
             "share_pack_id": share_pack_id,
-            "recipient_name": recipient_name,
+            "recipient_name": _canonical_name,
             "recipient_databricks_id": databricks_recipient_id,
             "recipient_contact_email": recipient_contact_email,
             "recipient_type": recipient_type,
@@ -235,6 +239,8 @@ class RecipientRepository(BaseRepository):
         if existing_list:
             prev = existing_list[0]
             recipient_id = prev["recipient_id"]
+            # Preserve canonical name from DB (not the API caller's casing)
+            recipient_name = prev.get("recipient_name", recipient_name)
             change_reason = f"Updated via {request_source}"
             _expiry = token_expiry_days if token_expiry_days is not None else (prev.get("token_expiry_days") or 0)
             _rotation = (
@@ -339,7 +345,7 @@ class RecipientRepository(BaseRepository):
             rows = await conn.fetch(
                 f"""
                 SELECT * FROM deltashare.{self.table}
-                WHERE recipient_name = $1 AND is_current = true {deleted_filter}
+                WHERE LOWER(recipient_name) = LOWER($1) AND is_current = true {deleted_filter}
                 ORDER BY share_pack_id
                 """,
                 recipient_name,

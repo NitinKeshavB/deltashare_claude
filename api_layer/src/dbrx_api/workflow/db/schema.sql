@@ -451,6 +451,8 @@ CREATE TABLE IF NOT EXISTS deltashare.pipelines (
     tags                    JSONB DEFAULT '{}'::jsonb,
     serverless              BOOLEAN DEFAULT false,
     cluster_config          JSONB DEFAULT NULL,               -- Cluster configuration (NULL for serverless)
+    pre_continuous_serverless BOOLEAN DEFAULT NULL,           -- Snapshot before API continuous=true; NULL = none
+    pre_continuous_cluster_config JSONB DEFAULT NULL,       -- Cluster snapshot when pre_continuous_serverless=false
     request_source          VARCHAR(50) DEFAULT NULL,        -- Origin: share_pack, api, sync
 
     is_deleted              BOOLEAN NOT NULL DEFAULT false,

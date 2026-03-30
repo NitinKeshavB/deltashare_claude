@@ -109,7 +109,7 @@ class RecipientActivationTokenRepository(BaseRepository):
                 """
                 UPDATE deltashare.recipient_activation_tokens
                 SET email_sent = true, emailed_at = NOW()
-                WHERE recipient_name = $1 AND is_current = true AND is_deleted = false
+                WHERE LOWER(recipient_name) = LOWER($1) AND is_current = true AND is_deleted = false
                 """,
                 recipient_name,
             )
@@ -288,7 +288,7 @@ class RecipientActivationTokenRepository(BaseRepository):
             rows = await conn.fetch(
                 f"""
                 SELECT * FROM deltashare.{self.table}
-                WHERE recipient_name = $1 AND is_current = true {deleted_filter}
+                WHERE LOWER(recipient_name) = LOWER($1) AND is_current = true {deleted_filter}
                 ORDER BY effective_from DESC
                 """,
                 recipient_name,

@@ -116,6 +116,11 @@ class PipelineRepository(BaseRepository):
             "is_deleted": False,
             "request_source": "share_pack",
         }
+        # Preserve continuous API snapshot on share-pack updates (SCD2 INSERT only lists these if present).
+        current_row = await self.get_current(pipeline_id)
+        if current_row:
+            fields["pre_continuous_serverless"] = current_row.get("pre_continuous_serverless")
+            fields["pre_continuous_cluster_config"] = current_row.get("pre_continuous_cluster_config")
 
         return await self.create_or_update(pipeline_id, fields, created_by, "Provisioned from share pack")
 
@@ -152,7 +157,8 @@ class PipelineRepository(BaseRepository):
                 (
                     r
                     for r in existing_list
-                    if r.get("pipeline_name") == pipeline_name and r.get("share_id") == share_id
+                    if (r.get("pipeline_name") or "").lower() == pipeline_name.lower()
+                    and r.get("share_id") == share_id
                 ),
                 None,
             )
@@ -190,6 +196,12 @@ class PipelineRepository(BaseRepository):
             "is_deleted": False,
             "request_source": "share_pack",
         }
+        if is_update:
+            current_row = await self.get_current(pipeline_id)
+            if current_row:
+                fields["pre_continuous_serverless"] = current_row.get("pre_continuous_serverless")
+                fields["pre_continuous_cluster_config"] = current_row.get("pre_continuous_cluster_config")
+
         return await self.create_or_update(pipeline_id, fields, created_by, change_reason)
 
     async def list_by_pipeline_name(
@@ -203,7 +215,7 @@ class PipelineRepository(BaseRepository):
             rows = await conn.fetch(
                 f"""
                 SELECT * FROM deltashare.pipelines
-                WHERE pipeline_name = $1 AND is_current = true {deleted_filter}
+                WHERE LOWER(pipeline_name) = LOWER($1) AND is_current = true {deleted_filter}
                 ORDER BY share_pack_id NULLS LAST
                 """,
                 pipeline_name,
@@ -214,66 +226,169 @@ class PipelineRepository(BaseRepository):
         self,
         pipeline_name: str,
         databricks_pipeline_id: str,
-        source_table: str = "",
-        target_table: str = "",
-        schedule_type: str = "CRON",
-        cron_expression: str = "",
-        timezone: str = "UTC",
-        serverless: bool = False,
+        source_table: Optional[str] = None,
+        target_table: Optional[str] = None,
+        schedule_type: Optional[str] = None,
+        cron_expression: Optional[str] = None,
+        timezone: Optional[str] = None,
+        serverless: Optional[bool] = None,
         cluster_config: Optional[Dict[str, Any]] = None,
-        key_columns: str = "",
-        scd_type: str = "2",
+        key_columns: Optional[str] = None,
+        scd_type: Optional[str] = None,
         tags: Optional[Dict[str, str]] = None,
         notification_emails: NotificationData = None,
         created_by: str = "api",
     ) -> UUID:
         """Create or update a pipeline record from direct API/APIM.
 
-        When tags or notification_emails are provided, they replace the stored values.
+        All optional parameters use None = "not provided, carry forward from existing".
+        Explicit values (including empty string, empty dict, False) overwrite.
         This is used after any Databricks pipeline mutation to keep the DB in sync.
         """
         existing_list = await self.list_by_pipeline_name(pipeline_name)
         if existing_list:
-            pipeline_id = existing_list[0]["pipeline_id"]
+            prev = existing_list[0]
+            pipeline_id = prev["pipeline_id"]
+            # Preserve canonical name from DB (not the API caller's casing)
+            pipeline_name = prev.get("pipeline_name", pipeline_name)
             change_reason = "Updated via API"
-            existing_share_pack_id = existing_list[0].get("share_pack_id")
-            existing_share_id = existing_list[0].get("share_id")
-            existing_schedule_type = existing_list[0].get("schedule_type", "CRON") or "CRON"
-            existing_cron = existing_list[0].get("cron_expression", "") or ""
-            existing_tz = existing_list[0].get("cron_timezone", "UTC") or "UTC"
         else:
+            prev = {}
             pipeline_id = uuid4()
             change_reason = "Created via API"
-            existing_share_pack_id = None
-            existing_share_id = None
-            existing_schedule_type = "CRON"
-            existing_cron = ""
-            existing_tz = "UTC"
 
-        source = source_table or pipeline_name
-        target = target_table or pipeline_name
-        _notif_default: Any = {} if notification_emails is None else notification_emails
+        # Carry forward: None means "not provided" → use existing DB value or default.
+        _source = source_table if source_table is not None else (prev.get("source_table") or pipeline_name)
+        _target = target_table if target_table is not None else (prev.get("target_table") or pipeline_name)
+        _scd = scd_type if scd_type is not None else (prev.get("scd_type") or "2")
+        _keys = key_columns if key_columns is not None else (prev.get("key_columns") or "")
+        _sched = schedule_type if schedule_type is not None else (prev.get("schedule_type") or "CRON")
+        _cron = cron_expression if cron_expression is not None else (prev.get("cron_expression") or "")
+        _tz = timezone if timezone is not None else (prev.get("cron_timezone") or "UTC")
+        _serverless = serverless if serverless is not None else prev.get("serverless", False)
+        _cluster = _normalize_json_data(cluster_config) if cluster_config is not None else prev.get("cluster_config")
+        if tags is not None:
+            _tags = _normalize_json_data(tags)
+        else:
+            _tags_prev = prev.get("tags")
+            _tags = _normalize_json_data(_tags_prev) if _tags_prev is not None else _normalize_json_data({})
+        if notification_emails is not None:
+            _notif = _normalize_json_data(notification_emails)
+        else:
+            _notif_prev = prev.get("notification_list")
+            _notif = _normalize_json_data(_notif_prev) if _notif_prev is not None else _normalize_json_data({})
 
         fields: Dict[str, Any] = {
-            "share_pack_id": existing_share_pack_id,
-            "share_id": existing_share_id,
+            "share_pack_id": prev.get("share_pack_id"),
+            "share_id": prev.get("share_id"),
             "pipeline_name": pipeline_name,
             "databricks_pipeline_id": databricks_pipeline_id,
-            "source_table": source,
-            "target_table": target,
-            "scd_type": scd_type,
-            "key_columns": key_columns,
-            "schedule_type": schedule_type or existing_schedule_type,
-            "cron_expression": cron_expression or existing_cron,
-            "cron_timezone": timezone or existing_tz,
-            "serverless": serverless,
-            "cluster_config": _normalize_json_data(cluster_config) if cluster_config else None,
-            "tags": _normalize_json_data(tags or {}),
-            "notification_list": _normalize_json_data(_notif_default),
+            "databricks_job_id": prev.get("databricks_job_id"),
+            "source_table": _source,
+            "target_table": _target,
+            "scd_type": _scd,
+            "key_columns": _keys,
+            "schedule_type": _sched,
+            "cron_expression": _cron,
+            "cron_timezone": _tz,
+            "serverless": _serverless,
+            "cluster_config": _cluster,
+            "tags": _tags,
+            "notification_list": _notif,
+            "pre_continuous_serverless": prev.get("pre_continuous_serverless"),
+            "pre_continuous_cluster_config": prev.get("pre_continuous_cluster_config"),
             "is_deleted": False,
             "request_source": "api",
         }
         return await self.create_or_update(pipeline_id, fields, created_by, change_reason)
+
+    async def get_pre_continuous_snapshot(
+        self,
+        pipeline_name: str,
+    ) -> tuple[Optional[bool], Optional[Dict[str, Any]]]:
+        """Return snapshot (serverless, cluster_config) saved before continuous=true; (None, None) if no row."""
+        existing_list = await self.list_by_pipeline_name(pipeline_name)
+        if not existing_list:
+            return None, None
+        row = existing_list[0]
+        srv: Optional[bool] = row.get("pre_continuous_serverless")
+        cc_raw = row.get("pre_continuous_cluster_config")
+        if cc_raw is None:
+            return srv, None
+        if isinstance(cc_raw, dict):
+            return srv, cc_raw
+        return srv, dict(cc_raw) if hasattr(cc_raw, "keys") else None
+
+    async def save_pre_continuous_snapshot(
+        self,
+        pipeline_name: str,
+        pre_serverless: bool,
+        pre_cluster_config: Optional[Dict[str, Any]],
+        created_by: str,
+    ) -> UUID:
+        """Persist compute model before switching pipeline to continuous (API flow)."""
+        existing_list = await self.list_by_pipeline_name(pipeline_name)
+        if not existing_list:
+            raise ValueError(f"No workflow DB row for pipeline '{pipeline_name}'")
+        row0 = existing_list[0]
+        pipeline_id = row0["pipeline_id"]
+        current = await self.get_current(pipeline_id)
+        if not current:
+            raise ValueError(f"No current version for pipeline '{pipeline_name}'")
+        scd2_columns = {
+            "record_id",
+            "effective_from",
+            "effective_to",
+            "is_current",
+            "version",
+            "created_by",
+            "change_reason",
+            self.entity_id_col,
+        }
+        fields = {k: v for k, v in current.items() if k not in scd2_columns}
+        fields["pre_continuous_serverless"] = pre_serverless
+        if pre_serverless:
+            fields["pre_continuous_cluster_config"] = None
+        else:
+            fields["pre_continuous_cluster_config"] = (
+                _normalize_json_data(pre_cluster_config) if pre_cluster_config else None
+            )
+        return await self.create_or_update(
+            pipeline_id,
+            fields,
+            created_by,
+            "Save pre-continuous compute snapshot (API)",
+        )
+
+    async def clear_pre_continuous_snapshot(self, pipeline_name: str, created_by: str) -> None:
+        """Clear snapshot after restoring compute (continuous=false API flow)."""
+        existing_list = await self.list_by_pipeline_name(pipeline_name)
+        if not existing_list:
+            return
+        row0 = existing_list[0]
+        pipeline_id = row0["pipeline_id"]
+        current = await self.get_current(pipeline_id)
+        if not current:
+            return
+        scd2_columns = {
+            "record_id",
+            "effective_from",
+            "effective_to",
+            "is_current",
+            "version",
+            "created_by",
+            "change_reason",
+            self.entity_id_col,
+        }
+        fields = {k: v for k, v in current.items() if k not in scd2_columns}
+        fields["pre_continuous_serverless"] = None
+        fields["pre_continuous_cluster_config"] = None
+        await self.create_or_update(
+            pipeline_id,
+            fields,
+            created_by,
+            "Clear pre-continuous compute snapshot (API)",
+        )
 
     async def update_schedule_from_api(
         self,
@@ -288,10 +403,9 @@ class PipelineRepository(BaseRepository):
         No-op if no such pipeline exists. Used after schedule create/update via direct API.
         """
         existing_list = await self.list_by_pipeline_name(pipeline_name)
-        api_rows = [r for r in existing_list if r.get("request_source") == "api"]
-        if not api_rows:
+        if not existing_list:
             return
-        pipeline_id = api_rows[0][self.entity_id_col]
+        pipeline_id = existing_list[0][self.entity_id_col]
         current = await self.get_current(pipeline_id)
         if not current:
             return
@@ -371,7 +485,7 @@ class PipelineRepository(BaseRepository):
                 SELECT p.* FROM deltashare.{self.table} p
                 WHERE p.share_id IN (
                     SELECT DISTINCT share_id FROM deltashare.shares
-                    WHERE share_name = $1
+                    WHERE LOWER(share_name) = LOWER($1)
                 )
                 AND p.is_current = true {deleted_filter}
                 ORDER BY p.pipeline_name
@@ -409,6 +523,26 @@ class PipelineRepository(BaseRepository):
                 ORDER BY pipeline_name
                 """,
                 databricks_pipeline_id,
+            )
+            return [_normalize_row(dict(row)) for row in rows]
+
+    async def list_by_target_table(
+        self,
+        target_table: str,
+        include_deleted: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """Get all current pipeline records writing to this target table (case-insensitive)."""
+        deleted_filter = "" if include_deleted else "AND is_deleted = false"
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                f"""
+                SELECT * FROM deltashare.{self.table}
+                WHERE LOWER(target_table) = LOWER($1)
+                  AND is_current = true
+                  {deleted_filter}
+                ORDER BY pipeline_name
+                """,
+                target_table,
             )
             return [_normalize_row(dict(row)) for row in rows]
 

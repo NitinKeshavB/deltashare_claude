@@ -138,7 +138,7 @@ class JobRepository(BaseRepository):
             return None
         pack_rows = await self.list_by_share_pack(share_pack_id)
         for row in pack_rows:
-            if row.get("job_name") == job_name and row.get("share_id") == share_id:
+            if (row.get("job_name") or "").lower() == job_name.lower() and row.get("share_id") == share_id:
                 return row
         by_name = await self.list_by_job_name(job_name)
         same_share = [r for r in by_name if r.get("share_id") == share_id]
@@ -278,7 +278,7 @@ class JobRepository(BaseRepository):
             rows = await conn.fetch(
                 f"""
                 SELECT * FROM deltashare.jobs
-                WHERE job_name = $1 AND is_current = true {deleted_filter}
+                WHERE LOWER(job_name) = LOWER($1) AND is_current = true {deleted_filter}
                 ORDER BY share_pack_id NULLS LAST
                 """,
                 job_name,
@@ -441,7 +441,7 @@ class JobRepository(BaseRepository):
                 SELECT j.* FROM deltashare.jobs j
                 WHERE j.share_id IN (
                     SELECT DISTINCT share_id FROM deltashare.shares
-                    WHERE share_name = $1
+                    WHERE LOWER(share_name) = LOWER($1)
                       AND is_current = true
                       AND is_deleted = false
                 )

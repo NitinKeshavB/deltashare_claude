@@ -1,10 +1,13 @@
 from datetime import datetime
 from datetime import timezone
+from typing import Any
+from typing import Optional
 from typing import Union
 
 from databricks.sdk.service.pipelines import CreatePipelineResponse
 from databricks.sdk.service.pipelines import GetPipelineResponse
 from dbrx_api.dependencies import get_workspace_url
+from dbrx_api.jobs.dbrx_pipelines import compute_snapshot_before_continuous_flip
 from dbrx_api.jobs.dbrx_pipelines import create_dlt_pipeline_cluster as create_pipeline_cluster_sdk
 from dbrx_api.jobs.dbrx_pipelines import create_dlt_pipeline_serverless as create_pipeline_serverless_sdk
 from dbrx_api.jobs.dbrx_pipelines import delete_pipeline as delete_pipeline_sdk
@@ -12,7 +15,8 @@ from dbrx_api.jobs.dbrx_pipelines import get_pipeline_by_name as get_pipeline_by
 from dbrx_api.jobs.dbrx_pipelines import list_pipelines as list_pipelines_sdk
 from dbrx_api.jobs.dbrx_pipelines import list_pipelines_with_search_criteria as list_pipelines_with_search_criteria_sdk
 from dbrx_api.jobs.dbrx_pipelines import pipeline_full_refresh as pipeline_full_refresh_sdk
-from dbrx_api.jobs.dbrx_pipelines import update_pipeline_continuous as update_pipeline_continuous_sdk
+from dbrx_api.jobs.dbrx_pipelines import update_pipeline_continuous_with_compute_policy_disable
+from dbrx_api.jobs.dbrx_pipelines import update_pipeline_continuous_with_compute_policy_enable
 from dbrx_api.jobs.dbrx_pipelines import update_pipeline_target_configuration as update_pipeline_configuration_sdk
 from dbrx_api.schemas.schemas import CreatePipelineRequest
 from dbrx_api.schemas.schemas import GetPipelinesQueryParams
@@ -20,6 +24,7 @@ from dbrx_api.schemas.schemas import UpdatePipelineConfigurationModel
 from dbrx_api.schemas.schemas import UpdatePipelineContinuousModel
 from dbrx_api.schemas.schemas import UpdatePipelineLibrariesModel
 from dbrx_api.schemas.schemas import UpdatePipelineNotificationsModel
+from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
 from fastapi import APIRouter
 from fastapi import Depends
 from fastapi import HTTPException
@@ -69,24 +74,51 @@ async def _sync_pipeline_to_db(request: Request, pipeline_name: str, workspace_u
             key_columns = config.get("pipelines.keys", "") or ""
             scd_type = config.get("pipelines.scd_type", "2") or "2"
             serverless = bool(full.spec.serverless) if full.spec else False
-            notification_emails: list = []
+            # Mirror tags and notifications from Databricks so the workflow DB matches
+            # the workspace after each successful API mutation (same shape as create path).
+            tags_from_dbx: dict = {}
+            if full.spec and full.spec.tags:
+                tags_from_dbx = dict(full.spec.tags)
+            notification_emails_from_dbx: list = []
             if full.spec and full.spec.notifications:
                 for n in full.spec.notifications:
                     if n.email_recipients:
-                        notification_emails.extend(list(n.email_recipients))
-            tags: dict = {}
-            if full.spec and full.spec.tags:
-                tags = dict(full.spec.tags)
+                        notification_emails_from_dbx.extend(list(n.email_recipients))
+            cluster_config: Optional[dict] = None
+            if not serverless and full.spec and full.spec.clusters:
+                for cl in full.spec.clusters:
+                    if getattr(cl, "label", None) in ("default", None):
+                        cluster_config = {}
+                        if getattr(cl, "node_type_id", None):
+                            cluster_config["node_type_id"] = cl.node_type_id
+                        if getattr(cl, "num_workers", None) is not None:
+                            cluster_config["num_workers"] = cl.num_workers
+                        if getattr(cl, "autoscale", None):
+                            cluster_config["min_workers"] = getattr(cl.autoscale, "min_workers", 1)
+                            cluster_config["max_workers"] = getattr(cl.autoscale, "max_workers", 5)
+                        break
+            # Detect schedule type from Databricks (continuous vs triggered).
+            # Non-continuous pipelines must map to CRON even when spec.trigger is absent
+            # (manual / not-yet-scheduled); otherwise carry-forward would leave CONTINUOUS in DB.
+            schedule_type: Optional[str] = None
+            if full.spec:
+                if bool(getattr(full.spec, "continuous", False)):
+                    schedule_type = "CONTINUOUS"
+                else:
+                    schedule_type = "CRON"
+            # schedule_type=None only when spec missing → carry forward from DB
             await repo.create_or_upsert_from_api(
                 pipeline_name=pipeline_name,
                 databricks_pipeline_id=pipeline.pipeline_id,
                 source_table=source_table,
                 target_table=target_table,
                 serverless=serverless,
+                cluster_config=cluster_config,
                 key_columns=key_columns,
                 scd_type=scd_type,
-                tags=tags,
-                notification_emails=notification_emails,
+                schedule_type=schedule_type,
+                tags=tags_from_dbx,
+                notification_emails=notification_emails_from_dbx,
                 created_by="api",
             )
             logger.info("Synced pipeline state to workflow DB after API update", pipeline_name=pipeline_name)
@@ -359,6 +391,28 @@ async def create_dlt_pipeline(
             detail=f"Pipeline already exists: {pipeline_name}",
         )
 
+    # Check for target asset collision in DB
+    target_table = configuration_dict.get("pipelines.target_table")
+    if target_table and hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None:
+        try:
+            from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
+
+            _repo = PipelineRepository(request.app.state.domain_db_pool.pool)
+            _existing_by_target = await _repo.list_by_target_table(target_table)
+            if _existing_by_target:
+                _existing_name = _existing_by_target[0].get("pipeline_name", "unknown")
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        f"A pipeline already exists for target asset '{target_table}': "
+                        f"'{_existing_name}'. Use a different target_table or delete the existing pipeline."
+                    ),
+                )
+        except HTTPException:
+            raise
+        except Exception as _check_err:
+            logger.debug(f"Target collision check skipped: {_check_err}")
+
     # Dispatch to serverless or cluster SDK based on request
     if create_request.serverless:
         logger.info("Creating serverless pipeline", pipeline_name=pipeline_name, continuous=create_request.continuous)
@@ -400,19 +454,32 @@ async def create_dlt_pipeline(
 
     response.status_code = status.HTTP_201_CREATED
     logger.info("Pipeline created successfully", pipeline_name=pipeline_name, pipeline_id=pipeline.pipeline_id)
+    # On creation, pass tags and notifications from the request directly — _sync_pipeline_to_db
+    # omits these (for carry-forward on updates), but on first create there's no DB record to carry from.
     if hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None:
         try:
             from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
 
             repo = PipelineRepository(request.app.state.domain_db_pool.pool)
             config = create_request.configuration.model_dump(by_alias=True)
-            source_table = config.get("pipelines.source_table", pipeline_name) or pipeline_name
-            target_table = config.get("pipelines.target_table", pipeline_name) or pipeline_name
+            _source = config.get("pipelines.source_table", pipeline_name) or pipeline_name
+            _target = config.get("pipelines.target_table", pipeline_name) or pipeline_name
+            _keys = config.get("pipelines.keys", "") or ""
+            _scd = config.get("pipelines.scd_type", "2") or "2"
+            _cluster = create_request.cluster_config.model_dump() if create_request.cluster_config else None
+            _schedule_type = "CONTINUOUS" if create_request.continuous else "CRON"
             await repo.create_or_upsert_from_api(
                 pipeline_name=pipeline_name,
                 databricks_pipeline_id=pipeline.pipeline_id,
-                source_table=source_table,
-                target_table=target_table,
+                source_table=_source,
+                target_table=_target,
+                serverless=create_request.serverless,
+                cluster_config=_cluster,
+                key_columns=_keys,
+                scd_type=_scd,
+                schedule_type=_schedule_type,
+                tags=create_request.tags or {},
+                notification_emails=create_request.notifications_list or [],
                 created_by="api",
             )
             logger.info("Logged pipeline to workflow DB", pipeline_name=pipeline_name)
@@ -422,6 +489,7 @@ async def create_dlt_pipeline(
                 pipeline_name=pipeline_name,
                 error=str(db_err),
             )
+            response.headers["X-DB-Sync-Status"] = "failed"
     return pipeline
 
 
@@ -762,6 +830,14 @@ async def update_pipeline_parameters(
     storage = full_pipeline.spec.storage if full_pipeline.spec else None
     serverless = full_pipeline.spec.serverless if full_pipeline.spec else None
     development = full_pipeline.spec.development if full_pipeline.spec else None
+    # Preserve existing notifications, tags, and clusters (Databricks PUT is full replacement)
+    existing_notifications = (
+        list(full_pipeline.spec.notifications) if full_pipeline.spec and full_pipeline.spec.notifications else None
+    )
+    existing_tags = dict(full_pipeline.spec.tags) if full_pipeline.spec and full_pipeline.spec.tags else None
+    existing_clusters = (
+        list(full_pipeline.spec.clusters) if full_pipeline.spec and full_pipeline.spec.clusters else None
+    )
 
     logger.info(
         "Merged configuration",
@@ -791,6 +867,9 @@ async def update_pipeline_parameters(
         storage=storage,
         serverless=serverless,
         development=development,
+        notifications=existing_notifications,
+        tags=existing_tags,
+        clusters=existing_clusters,
     )
 
     # Handle the result
@@ -982,6 +1061,13 @@ async def update_pipeline_libraries(
     # but we can pass it if the API supports it or keep existing
     # For now, we'll keep existing development settings unless we need to change
     existing_development = full_pipeline.spec.development if full_pipeline.spec else None
+    existing_notifications = (
+        list(full_pipeline.spec.notifications) if full_pipeline.spec and full_pipeline.spec.notifications else None
+    )
+    existing_tags = dict(full_pipeline.spec.tags) if full_pipeline.spec and full_pipeline.spec.tags else None
+    existing_clusters = (
+        list(full_pipeline.spec.clusters) if full_pipeline.spec and full_pipeline.spec.clusters else None
+    )
 
     logger.info(
         "Libraries/root path update details",
@@ -997,13 +1083,16 @@ async def update_pipeline_libraries(
         dltshr_workspace_url=workspace_url,
         pipeline_id=existing_pipeline.pipeline_id,
         pipeline_name=pipeline_name,
-        configuration=existing_config,  # Preserve existing configuration
-        catalog=existing_catalog,  # Preserve existing catalog
-        target=existing_target,  # Preserve existing target
-        libraries=new_libraries,  # Updated libraries
-        storage=existing_storage,  # Preserve existing storage
-        serverless=existing_serverless,  # Preserve existing serverless setting
-        development=existing_development,  # Preserve existing development settings
+        configuration=existing_config,
+        catalog=existing_catalog,
+        target=existing_target,
+        libraries=new_libraries,
+        storage=existing_storage,
+        serverless=existing_serverless,
+        development=existing_development,
+        notifications=existing_notifications,
+        tags=existing_tags,
+        clusters=existing_clusters,
     )
 
     # Handle the result
@@ -1223,6 +1312,10 @@ async def update_pipeline_notifications_add(
     existing_storage = full_pipeline.spec.storage if full_pipeline.spec else None
     existing_serverless = full_pipeline.spec.serverless if full_pipeline.spec else None
     existing_development = full_pipeline.spec.development if full_pipeline.spec else None
+    existing_tags = dict(full_pipeline.spec.tags) if full_pipeline.spec and full_pipeline.spec.tags else None
+    existing_clusters = (
+        list(full_pipeline.spec.clusters) if full_pipeline.spec and full_pipeline.spec.clusters else None
+    )
 
     # Get existing notifications and merge with new ones
     existing_notifications_list = []
@@ -1296,6 +1389,8 @@ async def update_pipeline_notifications_add(
         serverless=existing_serverless,  # Preserve existing serverless setting
         development=existing_development,  # Preserve existing development settings
         notifications=new_notifications,  # Updated notifications
+        tags=existing_tags,
+        clusters=existing_clusters,
     )
 
     # Handle the result
@@ -1539,6 +1634,10 @@ async def update_pipeline_notifications_remove(
     existing_storage = full_pipeline.spec.storage if full_pipeline.spec else None
     existing_serverless = full_pipeline.spec.serverless if full_pipeline.spec else None
     existing_development = full_pipeline.spec.development if full_pipeline.spec else None
+    existing_tags = dict(full_pipeline.spec.tags) if full_pipeline.spec and full_pipeline.spec.tags else None
+    existing_clusters = (
+        list(full_pipeline.spec.clusters) if full_pipeline.spec and full_pipeline.spec.clusters else None
+    )
 
     # Get existing notifications
     existing_notifications_list = []
@@ -1633,6 +1732,8 @@ async def update_pipeline_notifications_remove(
         serverless=existing_serverless,  # Preserve existing serverless setting
         development=existing_development,  # Preserve existing development settings
         notifications=new_notifications,  # Updated notifications (with removals)
+        tags=existing_tags,
+        clusters=existing_clusters,
     )
 
     # Handle the result
@@ -1798,8 +1899,9 @@ async def update_pipeline_continuous_mode(
     - Enable continuous mode: {"continuous": true}
     - Switch to triggered mode: {"continuous": false}
 
-    Note: This operation only updates the continuous mode setting. All other pipeline
-    configurations remain unchanged.
+    Note: Requires a workflow DB row for this pipeline. Enabling continuous sets compute
+    to serverless first, then continuous; the prior serverless/cluster model is stored for
+    restore when you disable continuous via this API.
     """
     # Validate no leading or trailing spaces
     if pipeline_name != pipeline_name.strip():
@@ -1831,12 +1933,50 @@ async def update_pipeline_continuous_mode(
         workspace_url=workspace_url,
     )
 
-    # Call SDK function to update continuous mode (handles pipeline existence check internally)
-    update_result = update_pipeline_continuous_sdk(
-        dltshr_workspace_url=workspace_url,
-        pipeline_name=pipeline_name,
-        continuous=continuous_update.continuous,
-    )
+    if not (hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Workflow database is required for continuous mode (compute snapshot).",
+        )
+
+    repo = PipelineRepository(request.app.state.domain_db_pool.pool)
+    existing_rows = await repo.list_by_pipeline_name(pipeline_name)
+    if not existing_rows:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "Pipeline must exist in the workflow database before changing continuous mode. "
+                "Create or sync the pipeline so a domain row exists."
+            ),
+        )
+
+    update_result: Any = None
+    if continuous_update.continuous:
+        _, full_pipe, _ = _get_pipeline_with_full_spec(workspace_url, pipeline_name)
+        if full_pipe.spec and bool(getattr(full_pipe.spec, "continuous", False)) and bool(full_pipe.spec.serverless):
+            update_result = None
+        else:
+            snap_srv, snap_cc = compute_snapshot_before_continuous_flip(full_pipe)
+            await repo.save_pre_continuous_snapshot(pipeline_name, snap_srv, snap_cc, "api")
+            update_result = update_pipeline_continuous_with_compute_policy_enable(workspace_url, pipeline_name)
+    else:
+        snap_srv, snap_cc = await repo.get_pre_continuous_snapshot(pipeline_name)
+        if snap_srv is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "No pre-continuous compute snapshot found. "
+                    "Enable continuous mode via this API first so the prior compute model can be restored."
+                ),
+            )
+        update_result = update_pipeline_continuous_with_compute_policy_disable(
+            workspace_url,
+            pipeline_name,
+            snap_srv,
+            snap_cc,
+        )
+        if not isinstance(update_result, str):
+            await repo.clear_pre_continuous_snapshot(pipeline_name, "api")
 
     # Handle the result
     if update_result is None or (hasattr(update_result, "pipeline_id") and update_result.pipeline_id):

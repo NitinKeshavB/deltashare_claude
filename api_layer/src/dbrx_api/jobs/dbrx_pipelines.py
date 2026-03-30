@@ -1329,6 +1329,8 @@ def update_pipeline_target_configuration(
     notifications: Optional[list] = None,
     tags: Optional[dict] = None,
     cluster_config: Optional[dict] = None,
+    clusters: Optional[list] = None,
+    continuous: Optional[bool] = None,
 ) -> None | str:
     """
     Update the target and configuration of a DLT pipeline.
@@ -1348,6 +1350,7 @@ def update_pipeline_target_configuration(
         tags: Optional tags dictionary (key-value pairs for resource tagging)
         cluster_config: Optional cluster configuration dict (node_type_id, autoscale, etc.)
             Required when switching from serverless to cluster compute.
+        continuous: When set, updates pipeline continuous processing flag alongside compute.
 
     Returns:
         None on success, error message string on failure
@@ -1383,6 +1386,9 @@ def update_pipeline_target_configuration(
         if serverless is not None:
             update_params["serverless"] = serverless
 
+        if continuous is not None:
+            update_params["continuous"] = continuous
+
         # Include development if provided (preserves root_path and dev settings)
         if development is not None:
             update_params["development"] = development
@@ -1405,8 +1411,9 @@ def update_pipeline_target_configuration(
             update_params["clusters"] = []
             if tags is not None:
                 update_params["tags"] = tags
-        elif serverless is False or cluster_config:
-            cfg = cluster_config or {}
+        elif cluster_config:
+            # Explicit cluster_config provided → build new PipelineCluster
+            cfg = cluster_config
             autoscale_cfg = cfg.get("autoscale", {})
             cluster = PipelineCluster(
                 label="default",
@@ -1426,6 +1433,24 @@ def update_pipeline_target_configuration(
                 min_workers=autoscale_cfg.get("min_workers", 1),
                 max_workers=autoscale_cfg.get("max_workers", 5),
             )
+        elif clusters:
+            # No cluster_config but existing clusters passed → preserve as-is
+            update_params["clusters"] = clusters
+            if tags is not None:
+                update_params["tags"] = tags
+        elif serverless is False:
+            # Non-serverless but no cluster info available → build default (fallback)
+            cluster = PipelineCluster(
+                label="default",
+                node_type_id="Standard_D4s_v3",
+                autoscale=PipelineClusterAutoscale(
+                    min_workers=1,
+                    max_workers=5,
+                    mode=PipelineClusterAutoscaleMode("ENHANCED"),
+                ),
+                custom_tags=tags,
+            )
+            update_params["clusters"] = [cluster]
         elif tags is not None:
             update_params["clusters"] = [PipelineCluster(label="default", custom_tags=tags)]
 
@@ -1701,6 +1726,177 @@ def update_pipeline_continuous(dltshr_workspace_url: str, pipeline_name: str, co
 
     except Exception as e:
         return _handle_pipeline_error(e, "update_continuous", pipeline_name)
+
+
+def configuration_dict_to_pipeline_list(configuration: Optional[Dict[str, Any]]) -> List[Dict[str, str]]:
+    """Convert pipeline configuration mapping to list form for pipelines.update API."""
+    if not configuration:
+        return []
+    return [{"key": k, "value": str(v)} for k, v in dict(configuration).items()]
+
+
+def compute_snapshot_before_continuous_flip(
+    full_pipeline: GetPipelineResponse,
+) -> Tuple[bool, Optional[Dict[str, Any]]]:
+    """Capture (serverless, cluster_config) from current Databricks spec before enabling continuous via API."""
+    if not full_pipeline.spec:
+        return True, None
+    serverless = bool(full_pipeline.spec.serverless)
+    if serverless:
+        return True, None
+    cluster_config: Optional[Dict[str, Any]] = None
+    if full_pipeline.spec.clusters:
+        for cl in full_pipeline.spec.clusters:
+            if getattr(cl, "label", None) in ("default", None):
+                cluster_config = {}
+                if getattr(cl, "node_type_id", None):
+                    cluster_config["node_type_id"] = cl.node_type_id
+                if getattr(cl, "num_workers", None) is not None:
+                    cluster_config["num_workers"] = cl.num_workers
+                if getattr(cl, "autoscale", None):
+                    cluster_config["min_workers"] = getattr(cl.autoscale, "min_workers", 1)
+                    cluster_config["max_workers"] = getattr(cl.autoscale, "max_workers", 5)
+                break
+    return False, cluster_config
+
+
+def update_pipeline_continuous_with_compute_policy_enable(
+    dltshr_workspace_url: str,
+    pipeline_name: str,
+) -> None | str:
+    """Enable continuous: serverless + triggered first, then serverless + continuous (API policy)."""
+    if not DATABRICKS_SDK_AVAILABLE:
+        raise ImportError("Databricks SDK is not available")
+    try:
+        existing_pipeline = get_pipeline_by_name(dltshr_workspace_url, pipeline_name)
+        if existing_pipeline is None:
+            return f"Pipeline not found: {pipeline_name}"
+        session_token = get_auth_token(datetime.now(timezone.utc))[0]
+        w_client = WorkspaceClient(host=dltshr_workspace_url, token=session_token)
+        full = w_client.pipelines.get(pipeline_id=existing_pipeline.pipeline_id)
+        if not full.spec:
+            return "Pipeline specification is missing"
+
+        pid = existing_pipeline.pipeline_id
+        if bool(getattr(full.spec, "continuous", False)) and bool(full.spec.serverless):
+            return None
+
+        config_list = configuration_dict_to_pipeline_list(
+            dict(full.spec.configuration) if full.spec.configuration else None
+        )
+        r1 = update_pipeline_target_configuration(
+            dltshr_workspace_url=dltshr_workspace_url,
+            pipeline_id=pid,
+            pipeline_name=pipeline_name,
+            configuration=config_list,
+            catalog=full.spec.catalog,
+            target=full.spec.target,
+            libraries=list(full.spec.libraries) if full.spec.libraries else None,
+            storage=full.spec.storage,
+            notifications=list(full.spec.notifications) if full.spec.notifications else None,
+            tags=dict(full.spec.tags) if full.spec.tags else None,
+            serverless=True,
+            cluster_config=None,
+            continuous=False,
+        )
+        if isinstance(r1, str):
+            return r1
+
+        full2 = w_client.pipelines.get(pipeline_id=pid)
+        if not full2.spec:
+            return "Pipeline specification missing after compute update"
+        config_list2 = configuration_dict_to_pipeline_list(
+            dict(full2.spec.configuration) if full2.spec.configuration else None
+        )
+        r2 = update_pipeline_target_configuration(
+            dltshr_workspace_url=dltshr_workspace_url,
+            pipeline_id=pid,
+            pipeline_name=pipeline_name,
+            configuration=config_list2,
+            catalog=full2.spec.catalog,
+            target=full2.spec.target,
+            libraries=list(full2.spec.libraries) if full2.spec.libraries else None,
+            storage=full2.spec.storage,
+            notifications=list(full2.spec.notifications) if full2.spec.notifications else None,
+            tags=dict(full2.spec.tags) if full2.spec.tags else None,
+            serverless=True,
+            cluster_config=None,
+            continuous=True,
+        )
+        if isinstance(r2, str):
+            return r2
+        return None
+    except Exception as e:
+        return _handle_pipeline_error(e, "update_continuous_policy_enable", pipeline_name)
+
+
+def update_pipeline_continuous_with_compute_policy_disable(
+    dltshr_workspace_url: str,
+    pipeline_name: str,
+    restore_serverless: bool,
+    restore_cluster_config: Optional[Dict[str, Any]],
+) -> None | str:
+    """Disable continuous: triggered + serverless first, then restore prior compute from snapshot."""
+    if not DATABRICKS_SDK_AVAILABLE:
+        raise ImportError("Databricks SDK is not available")
+    try:
+        existing_pipeline = get_pipeline_by_name(dltshr_workspace_url, pipeline_name)
+        if existing_pipeline is None:
+            return f"Pipeline not found: {pipeline_name}"
+        session_token = get_auth_token(datetime.now(timezone.utc))[0]
+        w_client = WorkspaceClient(host=dltshr_workspace_url, token=session_token)
+        full = w_client.pipelines.get(pipeline_id=existing_pipeline.pipeline_id)
+        if not full.spec:
+            return "Pipeline specification is missing"
+        pid = existing_pipeline.pipeline_id
+
+        config_list = configuration_dict_to_pipeline_list(
+            dict(full.spec.configuration) if full.spec.configuration else None
+        )
+        r1 = update_pipeline_target_configuration(
+            dltshr_workspace_url=dltshr_workspace_url,
+            pipeline_id=pid,
+            pipeline_name=pipeline_name,
+            configuration=config_list,
+            catalog=full.spec.catalog,
+            target=full.spec.target,
+            libraries=list(full.spec.libraries) if full.spec.libraries else None,
+            storage=full.spec.storage,
+            notifications=list(full.spec.notifications) if full.spec.notifications else None,
+            tags=dict(full.spec.tags) if full.spec.tags else None,
+            serverless=True,
+            cluster_config=None,
+            continuous=False,
+        )
+        if isinstance(r1, str):
+            return r1
+
+        full2 = w_client.pipelines.get(pipeline_id=pid)
+        if not full2.spec:
+            return "Pipeline specification missing after disabling continuous"
+        config_list2 = configuration_dict_to_pipeline_list(
+            dict(full2.spec.configuration) if full2.spec.configuration else None
+        )
+        r2 = update_pipeline_target_configuration(
+            dltshr_workspace_url=dltshr_workspace_url,
+            pipeline_id=pid,
+            pipeline_name=pipeline_name,
+            configuration=config_list2,
+            catalog=full2.spec.catalog,
+            target=full2.spec.target,
+            libraries=list(full2.spec.libraries) if full2.spec.libraries else None,
+            storage=full2.spec.storage,
+            notifications=list(full2.spec.notifications) if full2.spec.notifications else None,
+            tags=dict(full2.spec.tags) if full2.spec.tags else None,
+            serverless=restore_serverless,
+            cluster_config=None if restore_serverless else restore_cluster_config,
+            continuous=False,
+        )
+        if isinstance(r2, str):
+            return r2
+        return None
+    except Exception as e:
+        return _handle_pipeline_error(e, "update_continuous_policy_disable", pipeline_name)
 
 
 def pipeline_full_refresh(

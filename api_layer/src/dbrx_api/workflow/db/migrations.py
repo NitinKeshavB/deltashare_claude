@@ -111,7 +111,25 @@ async def run_incremental_migrations(pool: asyncpg.Pool) -> None:
 
 async def _run_incremental_migrations_impl(conn: asyncpg.Connection) -> None:
     """Shared implementation: add request_source, allow NULL FKs for API-created rows."""
+    # Always-on idempotent columns (must run even when fast-path skips legacy block below).
+    # Includes pipelines.pre_continuous_* (continuous API compute snapshot); not gated on jobs.cluster_config.
+    for stmt in (
+        """
+        ALTER TABLE deltashare.pipelines
+        ADD COLUMN IF NOT EXISTS pre_continuous_serverless BOOLEAN DEFAULT NULL
+        """,
+        """
+        ALTER TABLE deltashare.pipelines
+        ADD COLUMN IF NOT EXISTS pre_continuous_cluster_config JSONB DEFAULT NULL
+        """,
+    ):
+        try:
+            await conn.execute(stmt)
+        except Exception as pc_err:
+            logger.warning("pipelines pre_continuous columns (may already exist): {}", pc_err)
+
     # ── Fast-path: skip if DB is already up-to-date ──────────────────────
+    # Note: pipelines.pre_continuous_* columns are applied in the always-on block above, not here.
     # Check for a marker column from the latest migration batch. If it exists,
     # all earlier migrations have already run — skip the entire block.
     # Update this check when adding new migrations.
@@ -638,6 +656,20 @@ async def _run_incremental_migrations_impl(conn: asyncpg.Connection) -> None:
             logger.info("Migrated idx_jobs_name: UNIQUE(job_name) → UNIQUE(share_id, job_name)")
     except Exception as idx_err:
         logger.debug(f"Job index migration skipped (may already be migrated): {idx_err}")
+
+    # ── Case-insensitive functional indexes for LOWER() lookups ──────────
+    _ci_indexes = [
+        "CREATE INDEX IF NOT EXISTS idx_shares_name_lower ON deltashare.shares(LOWER(share_name)) WHERE is_current = true AND is_deleted = false",
+        "CREATE INDEX IF NOT EXISTS idx_recipients_name_lower ON deltashare.recipients(LOWER(recipient_name)) WHERE is_current = true AND is_deleted = false",
+        "CREATE INDEX IF NOT EXISTS idx_pipelines_name_lower ON deltashare.pipelines(LOWER(pipeline_name)) WHERE is_current = true AND is_deleted = false",
+        "CREATE INDEX IF NOT EXISTS idx_jobs_name_lower ON deltashare.jobs(LOWER(job_name)) WHERE is_current = true AND is_deleted = false",
+        "CREATE INDEX IF NOT EXISTS idx_activation_tokens_recipient_lower ON deltashare.recipient_activation_tokens(LOWER(recipient_name)) WHERE is_current = true AND is_deleted = false",
+    ]
+    for idx_sql in _ci_indexes:
+        try:
+            await conn.execute(idx_sql)
+        except Exception:
+            pass
 
 
 async def verify_schema(pool: asyncpg.Pool) -> dict:
