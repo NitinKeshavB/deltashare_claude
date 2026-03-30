@@ -79,8 +79,13 @@ def configure_logger(
     logger.remove()  # remove the default logger
 
     # Add stdout handler (always enabled for console output)
+    # Flush after every write so background asyncio tasks (queue consumer) appear in Azure's log stream.
+    def _flushing_stdout(message):
+        sys.stdout.write(message)
+        sys.stdout.flush()
+
     logger.add(
-        sink=sys.stdout,
+        sink=_flushing_stdout,
         diagnose=False,
         format="<green>{time:YYYY-MM-DD HH:mm:ss.SSS}</green> | <level>{level: <8}</level> | <cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> | <bold><white>{message}</white></bold> | <dim>{extra}</dim> {stacktrace}",
         filter=process_log_record,
