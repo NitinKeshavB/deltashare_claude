@@ -50,7 +50,9 @@ async def health_check(request: Request):
         "status": "healthy",
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "service": "Delta Share API",
-        "version": "v1",
+        "version": getattr(request.app.state, "version", "v1"),
+        "build_marker": getattr(request.app.state, "build_marker", "unknown"),
+        "git_sha": getattr(request.app.state, "git_sha", "unknown"),
         "workspace_url": settings.dltshr_workspace_url,
     }
 

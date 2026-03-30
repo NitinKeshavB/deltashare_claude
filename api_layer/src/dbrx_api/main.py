@@ -80,17 +80,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     # Log startup (workspace URL is per-request via X-Workspace-URL header)
-    BUILD_MARKER = "2026-03-29-B"
+    BUILD_MARKER = "2026-03-29-C"
+
+    # Read version.txt for actual semantic version
+    _VERSION = "0.0.1"
+    try:
+        _version_path = Path(__file__).resolve().parent.parent.parent / "version.txt"
+        if _version_path.exists():
+            _VERSION = _version_path.read_text().strip()
+    except Exception:
+        pass
+
+    # Read git commit SHA if available (set by CI/CD or as Azure App Setting)
+    _GIT_SHA = os.environ.get("GIT_SHA", "unknown")
+
     logger.info(
         "Starting DeltaShare API application",
         build_marker=BUILD_MARKER,
+        version=_VERSION,
+        git_sha=_GIT_SHA,
         workspace_url_mode="per-request-header",
         reference_url=settings.dltshr_workspace_url,
     )
 
     app = FastAPI(
         title="Delta Share API",
-        version="v1",
+        version=_VERSION,
         description=dedent(
             """
         ![Maintained by](https://img.shields.io/badge/Maintained_by-EDP%20Delta%20share_Team-green?style=for-the-badge)
@@ -114,6 +129,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         },
     )
     app.state.settings = settings
+    app.state.build_marker = BUILD_MARKER
+    app.state.version = _VERSION
+    app.state.git_sha = _GIT_SHA
 
     # Initialize TokenManager for in-memory token caching (thread-safe)
     # This eliminates the need for environment variable caching

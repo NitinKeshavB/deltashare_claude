@@ -52,20 +52,25 @@ async def upload_and_validate_sharepack(
 
     content = await file.read()
 
-    # ── Detect file type: tenant onboarding vs share pack ──────────────────
-    _is_tenant_onboarding = False
+    # ── Block tenant onboarding YAML from being uploaded here ──────────────
     try:
         import yaml
 
         if file.filename and file.filename.lower().endswith((".yaml", ".yml")):
             _raw = yaml.safe_load(content)
             if isinstance(_raw, dict) and "tenant" in _raw:
-                _is_tenant_onboarding = True
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        "This file is a tenant onboarding YAML (contains 'tenant' key). "
+                        "Please upload it via the Tenant Onboarding API: "
+                        "POST /api/workflow/tenant/upload"
+                    ),
+                )
+    except HTTPException:
+        raise
     except Exception:
         pass  # Not YAML or parse error — fall through to share pack parsing
-
-    if _is_tenant_onboarding:
-        return await _process_tenant_onboarding(request, _raw, file.filename)
 
     try:
         config = await parse_sharepack_file(content, file.filename)
@@ -996,6 +1001,16 @@ async def upload_tenant_onboarding(
         raise HTTPException(status_code=400, detail=f"Invalid file format: {e}")
 
     if not isinstance(parsed, dict) or "tenant" not in parsed:
+        # Check if this is a share pack YAML uploaded to the wrong endpoint
+        if isinstance(parsed, dict) and "metadata" in parsed:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "This file is a share pack YAML (contains 'metadata' key). "
+                    "Please upload it via the Share Pack API: "
+                    "POST /api/workflow/sharepack/upload_and_validate"
+                ),
+            )
         raise HTTPException(status_code=400, detail="Not a tenant onboarding file: missing 'tenant' key")
 
     # 1. Store tenant_pack in DB (IN_PROGRESS)

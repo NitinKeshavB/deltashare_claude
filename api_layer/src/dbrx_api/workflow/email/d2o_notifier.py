@@ -85,27 +85,34 @@ async def notify_d2o_activation(
             sendgrid_api_key=sendgrid_api_key,
         )
 
-        # Log email_sent to activation_tokens table
-        if sent and activation_token_id and pool:
+        # Log email_sent to activation_tokens table (using recipient_name for reliable matching)
+        if sent and pool:
             try:
+                from dbrx_api.workflow.db.repository_activation_token import RecipientActivationTokenRepository
+
                 actual_pool = pool.pool if hasattr(pool, "pool") else pool
-                async with actual_pool.acquire() as conn:
-                    await conn.execute(
-                        """
-                        UPDATE deltashare.recipient_activation_tokens
-                        SET email_sent = true, emailed_at = NOW()
-                        WHERE activation_token_id = $1 AND is_current = true
-                        """,
-                        activation_token_id,
+                token_repo = RecipientActivationTokenRepository(actual_pool)
+                updated = await token_repo.mark_email_sent(recipient_name)
+                if updated:
+                    logger.info(
+                        f"D2O activation email sent for '{recipient_name}' ({event_type}) "
+                        f"to {configurator_emails} — email_sent marked in activation_tokens"
                     )
-                logger.info(
-                    f"D2O activation email sent for '{recipient_name}' ({event_type}) "
-                    f"to {configurator_emails} — logged to activation_tokens"
-                )
+                else:
+                    logger.warning(
+                        f"D2O activation email sent for '{recipient_name}' ({event_type}) "
+                        f"to {configurator_emails} — but email_sent update matched 0 rows "
+                        f"(no is_current=true record for this recipient)"
+                    )
             except Exception as db_err:
-                logger.warning(f"Email sent but failed to log email_sent to DB: {db_err}")
+                logger.opt(exception=True).error(
+                    f"Email sent but failed to mark email_sent for '{recipient_name}': {db_err}"
+                )
         elif sent:
-            logger.info(f"D2O activation email sent for '{recipient_name}' ({event_type}) to {configurator_emails}")
+            logger.warning(
+                f"D2O activation email sent for '{recipient_name}' ({event_type}) to {configurator_emails} "
+                f"but could NOT update activation_tokens table (pool={'set' if pool else 'MISSING'})"
+            )
 
     except Exception as e:
         logger.warning(f"Failed to send D2O activation email for '{recipient_name}': {e}")

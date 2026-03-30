@@ -231,8 +231,9 @@ async def _send_d2o_activation_email(
         if not activation_url:
             return
 
-        # Read actual token expiry from the DB (persisted just before this call)
+        # Read actual token expiry and activation_token_id from the DB (persisted just before this call)
         token_expiry = "Never expires"
+        activation_token_id = None
         try:
             from dbrx_api.workflow.db.repository_activation_token import ActivationTokenRepository
 
@@ -240,6 +241,7 @@ async def _send_d2o_activation_email(
             token_repo = ActivationTokenRepository(pool)
             db_tokens = await token_repo.list_by_recipient_name(recipient_name)
             if db_tokens:
+                activation_token_id = db_tokens[0].get("activation_token_id")
                 _db_expiry = db_tokens[0].get("token_expiry_in_databricks")
                 if _db_expiry and (not isinstance(_db_expiry, datetime) or _db_expiry.year < 9999):
                     token_expiry = (
@@ -287,6 +289,7 @@ async def _send_d2o_activation_email(
             event_type=event_type,
             requestor="api",
             configurator_emails=configurator_emails,
+            activation_token_id=activation_token_id,
             sendgrid_api_key=sg_key,
         )
     except Exception as e:
@@ -1343,4 +1346,6 @@ async def update_recipients_expiration_time(
             await _sync_activation_token_expiry_extension_to_db(
                 request, recipient, recipient_name, expiration_time_in_days
             )
+            # Send D2O activation URL email to configurators
+            await _send_d2o_activation_email(request, recipient, recipient_name, "EXTENDED")
         return recipient

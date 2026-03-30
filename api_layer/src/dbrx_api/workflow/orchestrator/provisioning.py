@@ -3088,6 +3088,11 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
 
         # Inject configurator_emails into recipient_db_entries for D2O activation email
         _configurator_str = config.get("metadata", {}).get("configurator", "")
+        logger.info(
+            f"D2O email injection: configurator='{_configurator_str}', "
+            f"recipient_db_entries={len(recipient_db_entries)}, "
+            f"activation_tokens={len(activation_token_entries)}"
+        )
         if _configurator_str and recipient_db_entries:
             _config_emails = [e.strip() for e in _configurator_str.split(",") if e.strip() and "@" in e]
             if _config_emails:
@@ -3099,10 +3104,11 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
         if activation_token_entries:
             current_step = "Step 9/11: Persisting activation tokens to database"
             await tracker.update(current_step)
-            _tids = await persist_activation_tokens_to_db(
+            _tids, _email_warns = await persist_activation_tokens_to_db(
                 activation_token_entries, recipient_db_entries, activation_token_repo, created_by
             )
             persisted_db_ids["activation_token_ids"].extend(_tids)
+            token_warnings.extend(_email_warns)
             logger.info(f"Persisted {len(_tids)} activation token(s) to DB after Step 8")
         else:
             await tracker.update("Step 9/11: No activation tokens to persist")
@@ -3239,10 +3245,11 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                         logger.warning(f"Deferred token ops failed during post-refresh recovery: {tok_err}")
 
                 if activation_token_entries and not persisted_db_ids["activation_token_ids"]:
-                    _tids = await persist_activation_tokens_to_db(
+                    _tids, _email_warns = await persist_activation_tokens_to_db(
                         activation_token_entries, recipient_db_entries, activation_token_repo, created_by
                     )
                     persisted_db_ids["activation_token_ids"].extend(_tids)
+                    token_warnings.extend(_email_warns)
                 logger.info("Post-refresh recovery: incremental DB state is consistent.")
             except Exception as db_err:
                 logger.error(f"Post-refresh recovery persist failed: {db_err}", exc_info=True)
