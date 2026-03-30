@@ -220,8 +220,13 @@ async def persist_activation_tokens_to_db(
     recipient_db_entries: List[Dict[str, Any]],
     activation_token_repo: Any,
     created_by: str = "orchestrator",
-) -> List[UUID]:
-    """Persist D2O activation token entries. Returns list of persisted activation_token_ids.
+) -> tuple:
+    """Persist D2O activation token entries.
+
+    Returns (persisted_ids, email_warnings) where:
+        persisted_ids: List of persisted activation_token_id UUIDs
+        email_warnings: List of warning strings for D2O recipients whose activation
+                        email could not be sent (no configurator emails configured)
 
     Resolves recipient_id from recipient_db_entries by matching on recipient_name.
     For token rotations, marks the previous token as ROTATED before recording the new one.
@@ -233,6 +238,7 @@ async def persist_activation_tokens_to_db(
         created_by: Who triggered the operation (requestor email for share packs, 'api' for API)
     """
     persisted_ids: List[UUID] = []
+    email_warnings: List[str] = []
     _emailed_recipients: set = set()  # Track recipients already emailed (one email per recipient)
     # Build name -> recipient_id mapping from recipient_db_entries
     name_to_recipient_id: Dict[str, UUID] = {}
@@ -276,12 +282,14 @@ async def persist_activation_tokens_to_db(
                     old_token_expires_at=_old_expires_at,
                 )
 
-            activation_token_id = None
+            _record_id = None
+            _entity_activation_token_id = None
             if is_expiry_extension:
                 existing_tokens = await activation_token_repo.list_by_recipient_name(recipient_name)
                 if existing_tokens:
                     current = existing_tokens[0]
-                    activation_token_id = await activation_token_repo.record_token(
+                    _entity_activation_token_id = current.get("activation_token_id")
+                    _record_id = await activation_token_repo.record_token(
                         recipient_id=recipient_id,
                         recipient_name=recipient_name,
                         activation_url=current.get("activation_url"),
@@ -294,10 +302,10 @@ async def persist_activation_tokens_to_db(
                         request_source=token_entry.get("request_source", "share_pack"),
                         created_by=created_by,
                         change_reason=change_reason,
-                        activation_token_id=current.get("activation_token_id"),
+                        activation_token_id=_entity_activation_token_id,
                     )
                 else:
-                    activation_token_id = await activation_token_repo.record_token(
+                    _record_id = await activation_token_repo.record_token(
                         recipient_id=recipient_id,
                         recipient_name=recipient_name,
                         activation_url=token_entry.get("activation_url"),
@@ -328,7 +336,7 @@ async def persist_activation_tokens_to_db(
                 if _activated is None:
                     _activated = _prev.get("activated", False)
 
-                activation_token_id = await activation_token_repo.record_token(
+                _record_id = await activation_token_repo.record_token(
                     recipient_id=recipient_id,
                     recipient_name=recipient_name,
                     activation_url=_act_url,
@@ -344,8 +352,17 @@ async def persist_activation_tokens_to_db(
                     change_reason=change_reason,
                 )
 
-            if activation_token_id:
-                persisted_ids.append(activation_token_id)
+            # Resolve entity activation_token_id if not yet known (non-expiry-extension path)
+            if not _entity_activation_token_id and _record_id:
+                try:
+                    _persisted_tokens = await activation_token_repo.list_by_recipient_name(recipient_name)
+                    if _persisted_tokens:
+                        _entity_activation_token_id = _persisted_tokens[0].get("activation_token_id")
+                except Exception:
+                    pass
+
+            if _record_id:
+                persisted_ids.append(_record_id)
             logger.info(f"Persisted activation token for '{recipient_name}' ({change_reason})")
 
             # Send D2O activation URL email — one email per recipient
@@ -395,10 +412,16 @@ async def persist_activation_tokens_to_db(
                                         break
 
                             if not _config_emails:
-                                logger.warning(
-                                    f"D2O email skipped for '{recipient_name}': no configurator_emails available"
+                                _warn = (
+                                    f"D2O activation email NOT sent for recipient '{recipient_name}': "
+                                    f"no configurator emails configured. "
+                                    f"Please request credentials from your admin or add a configurator "
+                                    f"to the tenant/project via tenant onboarding."
                                 )
-                            else:
+                                email_warnings.append(_warn)
+                                logger.warning(_warn)
+
+                            if _config_emails:
                                 await notify_d2o_activation(
                                     pool=activation_token_repo.pool,
                                     recipient_name=recipient_name,
@@ -407,15 +430,15 @@ async def persist_activation_tokens_to_db(
                                     event_type=_event,
                                     requestor=created_by,
                                     configurator_emails=_config_emails,
-                                    activation_token_id=activation_token_id,
+                                    activation_token_id=_entity_activation_token_id,
                                 )
                                 _emailed_recipients.add(recipient_name)
                         except Exception as email_err:
-                            logger.warning(f"D2O email failed for '{recipient_name}': {email_err}")
+                            logger.opt(exception=True).error(f"D2O email failed for '{recipient_name}': {email_err}")
 
         except Exception as db_err:
             logger.opt(exception=True).warning(f"Failed to persist activation token for '{recipient_name}': {db_err}")
-    return persisted_ids
+    return persisted_ids, email_warnings
 
 
 async def persist_shares_to_db(

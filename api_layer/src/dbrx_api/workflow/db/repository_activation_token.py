@@ -95,6 +95,27 @@ class RecipientActivationTokenRepository(BaseRepository):
             change_reason,
         )
 
+    async def mark_email_sent(self, recipient_name: str) -> bool:
+        """Mark the current activation token record as emailed.
+
+        Uses recipient_name (always available) rather than activation_token_id
+        to avoid UUID mismatch issues between record_id and entity key.
+
+        Returns:
+            True if a row was updated, False if no matching row found.
+        """
+        async with self.pool.acquire() as conn:
+            result = await conn.execute(
+                """
+                UPDATE deltashare.recipient_activation_tokens
+                SET email_sent = true, emailed_at = NOW()
+                WHERE recipient_name = $1 AND is_current = true AND is_deleted = false
+                """,
+                recipient_name,
+            )
+            rows = int(result.split(" ")[-1]) if isinstance(result, str) else 0
+            return rows > 0
+
     async def update_databricks_expiry(
         self,
         recipient_name: str,
