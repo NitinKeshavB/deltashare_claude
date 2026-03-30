@@ -319,3 +319,26 @@ class TenantRegionRepository(BaseRepository):
                 tenant_id,
             )
             return [_normalize_row(dict(row)) for row in rows]
+
+    async def get_tenant_by_workspace_url(self, workspace_url: str) -> Optional[Dict[str, Any]]:
+        """Look up tenant by workspace URL via tenant_regions.
+
+        Args:
+            workspace_url: Databricks workspace URL (trailing slash insensitive)
+
+        Returns:
+            Tenant dict or None if no tenant owns this workspace URL.
+        """
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """
+                SELECT t.* FROM deltashare.tenants t
+                JOIN deltashare.tenant_regions tr ON tr.tenant_id = t.tenant_id
+                  AND tr.is_current = true AND tr.is_deleted = false
+                WHERE LOWER(RTRIM(tr.workspace_url, '/')) = LOWER(RTRIM($1, '/'))
+                  AND t.is_current = true AND t.is_deleted = false
+                LIMIT 1
+                """,
+                workspace_url.strip().rstrip("/"),
+            )
+            return _normalize_row(dict(row)) if row else None

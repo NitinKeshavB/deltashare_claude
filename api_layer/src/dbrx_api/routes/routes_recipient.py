@@ -32,6 +32,32 @@ from loguru import logger
 ROUTER_RECIPIENT = APIRouter(tags=["Recipients"])
 
 
+async def _resolve_contact_email_from_workspace(request: Request, workspace_url: str) -> Optional[str]:
+    """Resolve configurator email for the tenant owning this workspace URL.
+
+    Lookup: workspace_url → tenant_regions → tenant → configurator_team.
+    Returns comma-separated emails or None if not resolvable.
+    """
+    if not (hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None):
+        return None
+    try:
+        import json as _j
+
+        from dbrx_api.workflow.db.repository_tenant import TenantRegionRepository
+
+        pool = request.app.state.domain_db_pool.pool
+        region_repo = TenantRegionRepository(pool)
+        tenant = await region_repo.get_tenant_by_workspace_url(workspace_url)
+        if not tenant:
+            return None
+        ct = tenant.get("configurator_team", [])
+        if isinstance(ct, str):
+            ct = _j.loads(ct)
+        return ", ".join(ct) if ct else None
+    except Exception:
+        return None
+
+
 async def _sync_recipient_to_db(
     request: Request,
     recipient_name: str,
@@ -79,10 +105,12 @@ async def _sync_recipient_to_db(
             dbrx_org = None
             if rtype == "D2D" and hasattr(updated, "data_recipient_global_metastore_id"):
                 dbrx_org = updated.data_recipient_global_metastore_id
+            _contact = await _resolve_contact_email_from_workspace(request, workspace_url)
             await repo.create_or_upsert_from_api(
                 recipient_name=recipient_name,
                 databricks_recipient_id=databricks_id,
                 recipient_type=rtype,
+                recipient_contact_email=_contact,
                 ip_access_list=current_ips if rtype == "D2O" else None,
                 description=desc,
                 recipient_databricks_org=dbrx_org,
@@ -651,11 +679,12 @@ async def create_recipient_databricks_to_databricks(
 
                 repo = RecipientRepository(request.app.state.domain_db_pool.pool)
                 databricks_id = getattr(recipient, "id", recipient_name) or recipient_name
+                _contact = await _resolve_contact_email_from_workspace(request, workspace_url)
                 await repo.create_or_upsert_from_api(
                     recipient_name=recipient_name,
                     databricks_recipient_id=str(databricks_id),
                     recipient_type="D2D",
-                    recipient_contact_email=None,
+                    recipient_contact_email=_contact,
                     recipient_databricks_org=recipient_identifier,
                     ip_access_list=None,
                     description=description,
@@ -768,11 +797,12 @@ async def create_recipient_databricks_to_opensharing(
 
                 repo = RecipientRepository(request.app.state.domain_db_pool.pool)
                 databricks_id = getattr(recipient, "id", recipient_name) or recipient_name
+                _contact = await _resolve_contact_email_from_workspace(request, workspace_url)
                 await repo.create_or_upsert_from_api(
                     recipient_name=recipient_name,
                     databricks_recipient_id=str(databricks_id),
                     recipient_type="D2O",
-                    recipient_contact_email=None,
+                    recipient_contact_email=_contact,
                     recipient_databricks_org=None,
                     ip_access_list=parsed_ip_list,
                     description=description,
