@@ -624,6 +624,7 @@ class TestUpdatePipelineTargetConfigServerlessSwitch:
         assert result is None
         body = wc._api_client.do.call_args[1]["body"]
         assert body["serverless"] is False
+        assert body["tags"] == {"env": "dev"}
         assert len(body["clusters"]) == 1
         cluster = body["clusters"][0]
         assert cluster["label"] == "default"
@@ -660,6 +661,7 @@ class TestUpdatePipelineTargetConfigServerlessSwitch:
         assert result is None
         body = wc._api_client.do.call_args[1]["body"]
         assert body["serverless"] is False
+        assert body["tags"] == {"env": "staging"}
         assert len(body["clusters"]) == 1
         cluster = body["clusters"][0]
         assert cluster["node_type_id"] == "Standard_D8s_v3"
@@ -687,6 +689,42 @@ class TestUpdatePipelineTargetConfigServerlessSwitch:
 
         body = wc._api_client.do.call_args[1]["body"]
         assert body["clusters"] == []
+
+    @patch("dbrx_api.jobs.dbrx_pipelines.get_auth_token", return_value=("tok", None))
+    @patch("dbrx_api.jobs.dbrx_pipelines.WorkspaceClient")
+    def test_raw_put_injects_notifications_tags_from_get_when_omitted(self, mock_wc_cls, _mock_auth):
+        """Full PUT must include notifications/tags from fresh GET when caller passed None (preserve)."""
+        wc = MagicMock()
+        mock_wc_cls.return_value = wc
+        _mock_wc_with_verify(wc, True)
+
+        notif_obj = MagicMock()
+        notif_obj.as_dict.return_value = {"email_recipients": ["keep@example.com"]}
+        preserve_full = MagicMock()
+        preserve_full.spec = MagicMock()
+        preserve_full.spec.serverless = True
+        preserve_full.spec.notifications = [notif_obj]
+        preserve_full.spec.tags = {"team": "data"}
+        preserve_full.spec.clusters = []
+
+        wc.pipelines.get.side_effect = [preserve_full, preserve_full]
+
+        from dbrx_api.jobs.dbrx_pipelines import update_pipeline_target_configuration
+
+        result = update_pipeline_target_configuration(
+            dltshr_workspace_url="https://ws.test",
+            pipeline_id="pipe-preserve",
+            pipeline_name="preserve_pipe",
+            configuration={"pipelines.source_table": "cat.sch.tbl"},
+            catalog="cat",
+            target="sch",
+            serverless=True,
+        )
+
+        assert result is None
+        body = wc._api_client.do.call_args[1]["body"]
+        assert body["notifications"] == [{"email_recipients": ["keep@example.com"]}]
+        assert body["tags"] == {"team": "data"}
 
     @patch("dbrx_api.jobs.dbrx_pipelines.get_auth_token", return_value=("tok", None))
     @patch("dbrx_api.jobs.dbrx_pipelines.WorkspaceClient")
@@ -727,6 +765,7 @@ class TestUpdatePipelineTargetConfigServerlessSwitch:
         )
 
         body = wc._api_client.do.call_args[1]["body"]
+        assert body["tags"] == {"env": "prod"}
         assert len(body["clusters"]) == 1
         assert body["clusters"][0]["label"] == "default"
         assert body["clusters"][0]["custom_tags"] == {"env": "prod"}

@@ -1,10 +1,16 @@
 """Schedule API routes for managing Databricks pipeline schedules."""
 
 import re
+from datetime import datetime
+from datetime import timezone
+from typing import Any
 from typing import Dict
 from typing import List
+from typing import Literal
 from typing import Optional
 
+from databricks.sdk import WorkspaceClient
+from dbrx_api.dbrx_auth.token_gen import get_auth_token
 from dbrx_api.dependencies import get_workspace_url
 from dbrx_api.jobs.dbrx_pipelines import get_pipeline_by_name as get_pipeline_by_name_sdk
 from dbrx_api.jobs.dbrx_pipelines import list_pipelines_with_search_criteria as list_pipelines_with_search_sdk
@@ -19,6 +25,7 @@ from dbrx_api.jobs.dbrx_schedule import update_timezone_for_schedule as update_t
 from dbrx_api.schemas.schemas import AddJobNotificationsRequest
 from dbrx_api.schemas.schemas import PauseJobScheduleRequest
 from dbrx_api.schemas.schemas import RemoveJobNotificationsRequest
+from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
 from fastapi import APIRouter
 from fastapi import Depends
 from fastapi import HTTPException
@@ -60,6 +67,192 @@ def validate_quartz_cron(cron_expression: str) -> bool:
     return True
 
 
+_DETAIL_SHARE_PACK_SCHEDULE_CREATE = (
+    "This pipeline is managed by a share pack. Create schedules by uploading an "
+    "updated share pack YAML via the workflow API, not via this endpoint."
+)
+_DETAIL_SHARE_PACK_SCHEDULE_NOTIFICATIONS = (
+    "This pipeline is managed by a share pack. Change schedule notifications by uploading an "
+    "updated share pack YAML via the workflow API, not via this endpoint."
+)
+
+
+async def _require_not_share_pack_schedule_api(
+    request: Request,
+    pipeline_name: str,
+    workspace_url: str,
+    *,
+    operation: Literal["create", "notifications"],
+) -> None:
+    """Raise 409 when workflow DB classifies pipeline as share-pack managed."""
+    if not (hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None):
+        return
+    pool = request.app.state.domain_db_pool
+    workspace_pl = get_pipeline_by_name_sdk(workspace_url, pipeline_name)
+    if workspace_pl is None:
+        return
+    repo = PipelineRepository(pool.pool)
+    if await repo.is_share_pack_managed(pipeline_name, workspace_pl.pipeline_id):
+        detail = (
+            _DETAIL_SHARE_PACK_SCHEDULE_CREATE if operation == "create" else _DETAIL_SHARE_PACK_SCHEDULE_NOTIFICATIONS
+        )
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
+
+
+def _dlt_pipeline_spec_continuous(workspace_url: str, pipeline_id: str) -> bool:
+    """Return True when the DLT pipeline spec has continuous mode enabled."""
+    try:
+        session_token = get_auth_token(datetime.now(timezone.utc))[0]
+        w_client = WorkspaceClient(host=workspace_url, token=session_token)
+        full = w_client.pipelines.get(pipeline_id=pipeline_id)
+        return bool(full.spec and getattr(full.spec, "continuous", False))
+    except Exception as exc:
+        logger.warning(
+            "Could not read pipeline spec for schedule_type (defaulting to non-continuous)",
+            pipeline_id=pipeline_id,
+            error=str(exc),
+        )
+        return False
+
+
+def _db_schedule_type_from_listing(schedule_row: Dict[str, Any]) -> str:
+    """Map list_schedules_sdk row to deltashare.pipelines.schedule_type."""
+    cs = schedule_row.get("cron_schedule") or {}
+    raw = str(cs.get("pause_status") or "").strip()
+    if not raw:
+        return "CRON"
+    # list_schedules uses str(enum) e.g. "PauseStatus.UNPAUSED". UNPAUSED contains
+    # the substring "PAUSED"; do not use substring checks.
+    token = raw.split(".")[-1].strip().upper()
+    if token == "PAUSED":
+        return "PAUSED"
+    return "CRON"
+
+
+async def _persist_schedule_db_after_job_deleted(
+    request: Request,
+    workspace_url: str,
+    pipeline_name: str,
+    pipeline_id: str,
+) -> None:
+    """After a schedule job was removed, sync job id, cron/tz, and schedule_type in workflow DB."""
+    if not (hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None):
+        return
+    schedules = list_schedules_sdk(
+        dltshr_workspace_url=workspace_url,
+        pipeline_ids=[pipeline_id],
+    )
+    repo = PipelineRepository(request.app.state.domain_db_pool.pool)
+    if not schedules:
+        schedule_type = "CONTINUOUS" if _dlt_pipeline_spec_continuous(workspace_url, pipeline_id) else "DELETED"
+        await repo.update_schedule_from_api(
+            pipeline_name=pipeline_name,
+            databricks_job_id="",
+            cron_expression="",
+            timezone_str="UTC",
+            schedule_type=schedule_type,
+            created_by="api",
+        )
+        logger.info(
+            "Workflow DB schedule cleared after delete",
+            pipeline_name=pipeline_name,
+            schedule_type=schedule_type,
+        )
+        return
+    row = schedules[0]
+    job_id = str(row.get("job_id", "") or "")
+    cs = row.get("cron_schedule") or {}
+    await repo.update_schedule_from_api(
+        pipeline_name=pipeline_name,
+        databricks_job_id=job_id,
+        cron_expression=cs.get("cron_expression") or "",
+        timezone_str=cs.get("timezone") or "UTC",
+        schedule_type=_db_schedule_type_from_listing(row),
+        created_by="api",
+    )
+
+
+async def _persist_schedule_db_from_listing_row(
+    request: Request,
+    pipeline_name: str,
+    schedule_row: Dict[str, Any],
+) -> None:
+    """Update workflow DB from a single list_schedules_sdk row."""
+    if not (hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None):
+        return
+    job_id = str(schedule_row.get("job_id", "") or "")
+    cs = schedule_row.get("cron_schedule") or {}
+    repo = PipelineRepository(request.app.state.domain_db_pool.pool)
+    await repo.update_schedule_from_api(
+        pipeline_name=pipeline_name,
+        databricks_job_id=job_id,
+        cron_expression=cs.get("cron_expression"),
+        timezone_str=cs.get("timezone"),
+        schedule_type=_db_schedule_type_from_listing(schedule_row),
+        created_by="api",
+    )
+
+
+async def _persist_schedule_snapshot_from_listing(
+    request: Request,
+    workspace_url: str,
+    pipeline_name: str,
+    pipeline_id: str,
+    job_name: Optional[str] = None,
+) -> None:
+    """Re-list schedule from Databricks and persist full snapshot to pipeline DB.
+
+    Writes: databricks_job_id, cron, timezone, schedule_type,
+    notification_list (structured), tags. All other pipeline fields carry-forward.
+    """
+    if not (hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None):
+        return
+
+    schedules = list_schedules_sdk(
+        dltshr_workspace_url=workspace_url,
+        pipeline_ids=[pipeline_id],
+    )
+    repo = PipelineRepository(request.app.state.domain_db_pool.pool)
+
+    if not schedules:
+        # No schedule remains — delegate to existing delete handler
+        schedule_type = "CONTINUOUS" if _dlt_pipeline_spec_continuous(workspace_url, pipeline_id) else "DELETED"
+        await repo.update_schedule_from_api(
+            pipeline_name=pipeline_name,
+            databricks_job_id="",
+            cron_expression="",
+            timezone_str="UTC",
+            schedule_type=schedule_type,
+            created_by="api",
+        )
+        return
+
+    # Find target row by job_name if provided, else first
+    row = schedules[0]
+    if job_name:
+        row = next((s for s in schedules if s.get("job_name") == job_name), schedules[0])
+
+    # Extract structured notifications from listing
+    email_notifs = (row.get("notifications") or {}).get("email_notifications") or {}
+    notif_structured = {
+        "on_success": email_notifs.get("on_success") or [],
+        "on_failure": email_notifs.get("on_failure") or [],
+        "on_start": email_notifs.get("on_start") or [],
+    }
+
+    cs = row.get("cron_schedule") or {}
+    await repo.update_schedule_from_api(
+        pipeline_name=pipeline_name,
+        databricks_job_id=str(row.get("job_id", "") or ""),
+        cron_expression=cs.get("cron_expression") or "",
+        timezone_str=cs.get("timezone") or "UTC",
+        schedule_type=_db_schedule_type_from_listing(row),
+        notification_list=notif_structured,
+        tags=row.get("tags") or {},
+        created_by="api",
+    )
+
+
 class CreateScheduleRequest(BaseModel):
     """Request model for creating a schedule for a pipeline."""
 
@@ -80,6 +273,10 @@ class CreateScheduleRequest(BaseModel):
         default=None, description="List of email addresses for notifications"
     )
     tags: Optional[Dict[str, str]] = Field(default=None, description="Dictionary of tags for the job")
+    notification_types: Optional[List[str]] = Field(
+        default=None,
+        description="Event types: 'success', 'failure', 'start'. Default: all three when emails provided.",
+    )
 
     @field_validator("job_name")
     @classmethod
@@ -277,8 +474,18 @@ async def list_schedules_for_pipeline(
             "content": {"application/json": {"example": {"detail": "Pipeline not found: my-pipeline"}}},
         },
         status.HTTP_409_CONFLICT: {
-            "description": "Schedule already exists or job name conflict",
-            "content": {"application/json": {"example": {"detail": "Schedule already exists: my-scheduled-job"}}},
+            "description": "Conflict (duplicate schedule/job, or share-pack–managed pipeline)",
+            "content": {
+                "application/json": {
+                    "examples": {
+                        "duplicate": {"summary": "Duplicate", "value": {"detail": "Schedule already exists"}},
+                        "share_pack": {
+                            "summary": "Share-pack managed",
+                            "value": {"detail": _DETAIL_SHARE_PACK_SCHEDULE_CREATE},
+                        },
+                    }
+                }
+            },
         },
         status.HTTP_400_BAD_REQUEST: {
             "description": "Failed to create schedule",
@@ -326,23 +533,23 @@ async def create_schedule_for_pipeline(
 
     pipeline_id = pipeline.pipeline_id
 
-    # Check if a schedule with the same cron expression already exists for this pipeline
+    # Enforce one schedule per pipeline
     existing_schedules = list_schedules_sdk(
         dltshr_workspace_url=workspace_url,
         pipeline_ids=[pipeline_id],
     )
+    if existing_schedules:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Pipeline '{pipeline_name}' already has a schedule. " "Only one schedule per pipeline is allowed."
+            ),
+        )
 
-    # Clean the cron expression for comparison
+    # Clean the cron expression
     cron_clean = schedule_request.cron_expression.strip().strip('"').strip("'")
 
-    for schedule in existing_schedules:
-        if schedule.get("cron_schedule", {}).get("cron_expression") == cron_clean:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"A schedule with cron expression '{cron_clean}' already exists for pipeline '{pipeline_name}'",
-            )
-
-    # Create the schedule
+    # Create the schedule (pass notification_types through to SDK)
     result = create_schedule_for_pipeline_sdk(
         dltshr_workspace_url=workspace_url,
         pipeline_id=pipeline_id,
@@ -352,6 +559,7 @@ async def create_schedule_for_pipeline(
         paused=schedule_request.paused,
         email_notifications=schedule_request.email_notifications,
         tags=schedule_request.tags,
+        notification_types=schedule_request.notification_types,
     )
 
     # Handle result (SDK returns string messages)
@@ -367,39 +575,23 @@ async def create_schedule_for_pipeline(
                 detail=result,
             )
 
-    # Log schedule to workflow DB for API-created pipelines (best-effort)
-    if hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None:
-        try:
-            schedules_after = list_schedules_sdk(
-                dltshr_workspace_url=workspace_url,
-                pipeline_ids=[pipeline_id],
-            )
-            job_id = None
-            for s in schedules_after:
-                if s.get("job_name") == schedule_request.job_name:
-                    job_id = str(s.get("job_id", ""))
-                    break
-            if job_id:
-                from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
-
-                repo = PipelineRepository(request.app.state.domain_db_pool.pool)
-                await repo.update_schedule_from_api(
-                    pipeline_name=pipeline_name,
-                    databricks_job_id=job_id,
-                    cron_expression=cron_clean,
-                    timezone_str=schedule_request.time_zone,
-                    created_by="api",
-                )
-                logger.info(
-                    "Logged schedule to workflow DB", pipeline_name=pipeline_name, job_name=schedule_request.job_name
-                )
-        except Exception as db_err:
-            logger.warning(
-                "Failed to log schedule to workflow DB (Databricks create succeeded)",
-                pipeline_name=pipeline_name,
-                job_name=schedule_request.job_name,
-                error=str(db_err),
-            )
+    # Persist full schedule snapshot to workflow DB (re-list from Databricks)
+    try:
+        await _persist_schedule_snapshot_from_listing(
+            request,
+            workspace_url,
+            pipeline_name,
+            pipeline_id,
+            job_name=schedule_request.job_name,
+        )
+        logger.info("Logged schedule to workflow DB", pipeline_name=pipeline_name, job_name=schedule_request.job_name)
+    except Exception as db_err:
+        logger.warning(
+            "Failed to log schedule to workflow DB (Databricks create succeeded)",
+            pipeline_name=pipeline_name,
+            job_name=schedule_request.job_name,
+            error=str(db_err),
+        )
 
     return JSONResponse(
         status_code=status.HTTP_201_CREATED,
@@ -548,18 +740,15 @@ async def update_cron_expression_for_schedule(
                 detail=result,
             )
 
-    # Log schedule update to workflow DB for API-created pipelines (best-effort)
     if hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None:
         try:
-            from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
-
-            repo = PipelineRepository(request.app.state.domain_db_pool.pool)
-            await repo.update_schedule_from_api(
-                pipeline_name=pipeline_name,
-                databricks_job_id=str(job_id),
-                cron_expression=cron_expression,
-                created_by="api",
+            schedules_after = list_schedules_sdk(
+                dltshr_workspace_url=workspace_url,
+                pipeline_ids=[pipeline_id],
             )
+            row = next((s for s in schedules_after if s.get("job_name") == job_name), None)
+            if row:
+                await _persist_schedule_db_from_listing_row(request, pipeline_name, row)
             logger.info(
                 "Logged schedule cron update to workflow DB",
                 pipeline_name=pipeline_name,
@@ -698,18 +887,15 @@ async def update_timezone_for_schedule(
                 detail=result,
             )
 
-    # Log schedule update to workflow DB for API-created pipelines (best-effort)
     if hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None:
         try:
-            from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
-
-            repo = PipelineRepository(request.app.state.domain_db_pool.pool)
-            await repo.update_schedule_from_api(
-                pipeline_name=pipeline_name,
-                databricks_job_id=str(job_id),
-                timezone_str=time_zone,
-                created_by="api",
+            schedules_after = list_schedules_sdk(
+                dltshr_workspace_url=workspace_url,
+                pipeline_ids=[pipeline_id],
             )
+            row = next((s for s in schedules_after if s.get("job_name") == job_name), None)
+            if row:
+                await _persist_schedule_db_from_listing_row(request, pipeline_name, row)
             logger.info(
                 "Logged schedule timezone update to workflow DB",
                 pipeline_name=pipeline_name,
@@ -833,18 +1019,14 @@ async def delete_schedule_by_job_name(
 
     if hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None:
         try:
-            from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
-
-            repo = PipelineRepository(request.app.state.domain_db_pool.pool)
-            await repo.update_schedule_from_api(
-                pipeline_name=pipeline_name,
-                databricks_job_id="",
-                cron_expression="",
-                timezone_str="UTC",
-                created_by="api",
+            await _persist_schedule_db_after_job_deleted(
+                request,
+                workspace_url,
+                pipeline_name,
+                pipeline_id,
             )
             logger.info(
-                "Cleared schedule in workflow DB after deletion",
+                "Updated workflow DB after schedule deletion",
                 pipeline_name=pipeline_name,
                 job_name=job_name,
             )
@@ -922,18 +1104,14 @@ async def delete_all_schedules_for_pipeline(
 
     if hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None:
         try:
-            from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
-
-            repo = PipelineRepository(request.app.state.domain_db_pool.pool)
-            await repo.update_schedule_from_api(
-                pipeline_name=pipeline_name,
-                databricks_job_id="",
-                cron_expression="",
-                timezone_str="UTC",
-                created_by="api",
+            await _persist_schedule_db_after_job_deleted(
+                request,
+                workspace_url,
+                pipeline_name,
+                pipeline_id,
             )
             logger.info(
-                "Cleared all schedules in workflow DB after deletion",
+                "Updated workflow DB after deleting all schedules",
                 pipeline_name=pipeline_name,
             )
         except Exception as db_err:
@@ -987,6 +1165,12 @@ async def delete_all_schedules_for_pipeline(
                 "application/json": {
                     "example": {"detail": "The following AD groups were not found in the workspace: fake-group"}
                 }
+            },
+        },
+        status.HTTP_409_CONFLICT: {
+            "description": "Share-pack managed: use workflow YAML for schedule notifications",
+            "content": {
+                "application/json": {"example": {"detail": _DETAIL_SHARE_PACK_SCHEDULE_NOTIFICATIONS}},
             },
         },
     },
@@ -1071,6 +1255,23 @@ async def add_schedule_notifications_route(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=result)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=result)
 
+    # Persist schedule snapshot (including structured notifications) to workflow DB
+    try:
+        await _persist_schedule_snapshot_from_listing(
+            request,
+            workspace_url,
+            pipeline_name,
+            pipeline_id,
+            job_name=job_name,
+        )
+    except Exception as db_err:
+        logger.warning(
+            "Failed to sync schedule notifications to DB (Databricks update succeeded)",
+            pipeline_name=pipeline_name,
+            job_name=job_name,
+            error=str(db_err),
+        )
+
     logger.info(
         "Schedule notifications added successfully",
         pipeline_name=pipeline_name,
@@ -1115,6 +1316,12 @@ async def add_schedule_notifications_route(
             "description": "Pipeline or schedule not found",
             "content": {
                 "application/json": {"example": {"detail": "Schedule not found: my-schedule for pipeline my-pipeline"}}
+            },
+        },
+        status.HTTP_409_CONFLICT: {
+            "description": "Share-pack managed: use workflow YAML for schedule notifications",
+            "content": {
+                "application/json": {"example": {"detail": _DETAIL_SHARE_PACK_SCHEDULE_NOTIFICATIONS}},
             },
         },
     },
@@ -1196,6 +1403,23 @@ async def remove_schedule_notifications_route(
         if "not found" in result.lower():
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=result)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=result)
+
+    # Persist schedule snapshot (including structured notifications) to workflow DB
+    try:
+        await _persist_schedule_snapshot_from_listing(
+            request,
+            workspace_url,
+            pipeline_name,
+            pipeline_id,
+            job_name=job_name,
+        )
+    except Exception as db_err:
+        logger.warning(
+            "Failed to sync schedule notifications to DB (Databricks update succeeded)",
+            pipeline_name=pipeline_name,
+            job_name=job_name,
+            error=str(db_err),
+        )
 
     logger.info(
         "Schedule notifications removed successfully",
@@ -1350,6 +1574,27 @@ async def pause_or_unpause_pipeline_schedule(
         job_name=job_name,
         job_id=result.get("job_id"),
     )
+
+    if hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None:
+        try:
+            schedule_st = "PAUSED" if result.get("paused") else "CRON"
+            repo = PipelineRepository(request.app.state.domain_db_pool.pool)
+            await repo.update_schedule_from_api(
+                pipeline_name=pipeline_name,
+                databricks_job_id=str(job_id),
+                cron_expression=result.get("cron_expression"),
+                timezone_str=result.get("timezone"),
+                schedule_type=schedule_st,
+                created_by="api",
+            )
+        except Exception as db_err:
+            logger.warning(
+                "Failed to log pause/unpause to workflow DB (Databricks update succeeded)",
+                pipeline_name=pipeline_name,
+                job_name=job_name,
+                error=str(db_err),
+            )
+
     return JSONResponse(
         status_code=status.HTTP_200_OK,
         content={

@@ -349,10 +349,12 @@ def create_schedule_for_pipeline(
                 on_failure=email_notifications if "failure" in types else None,
             )
 
-        print(f"DEBUG: Creating job/schedule {job_name}")
-        print(f"DEBUG: - Description being passed: '{description}'")
-        print(f"DEBUG: - Pipeline ID: {pipeline_id}")
-        print(f"DEBUG: - Cron: {cron_expression}")
+        logger.debug(
+            "Creating schedule job",
+            job_name=job_name,
+            pipeline_id=pipeline_id,
+            cron_expression=cron_expression,
+        )
 
         job = w_client.jobs.create(
             name=job_name,
@@ -372,7 +374,7 @@ def create_schedule_for_pipeline(
             email_notifications=job_email_notifications,
             tags=tags,
         )
-        print(f"DEBUG: Job created, job_id: {job.job_id}")
+        logger.info("Schedule job created", job_name=job_name, job_id=job.job_id)
         return f"Schedule created successfully {job_name}"
     except Exception as e:
         return f"Error creating schedule for pipeline {pipeline_id}: {str(e)}"

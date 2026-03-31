@@ -6,7 +6,6 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
-
 from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
 
 

@@ -265,6 +265,153 @@ class JobRepository(BaseRepository):
                 job_id,
             )
 
+    # ── API sync methods ──────────────────────────────────────────────────
+
+    async def create_or_upsert_from_api(
+        self,
+        job_name: str,
+        databricks_job_id: str,
+        source_asset: str,
+        target_asset: str,
+        job_type: str,
+        load_strategy: str,
+        key_columns: Optional[str] = None,
+        watermark_column: Optional[str] = None,
+        schedule_type: Optional[str] = None,
+        cron_expression: Optional[str] = None,
+        cron_timezone: Optional[str] = None,
+        serverless: Optional[bool] = None,
+        cluster_config: Optional[Dict[str, Any]] = None,
+        tags: Optional[Dict[str, str]] = None,
+        notification_list: NotificationData = None,
+        source_schema: Optional[str] = None,
+        created_by: str = "api",
+    ) -> UUID:
+        """Create or update a job record from direct API call.
+
+        All optional parameters use None = "not provided, carry forward from existing".
+        Explicit values (including empty string, empty dict, False) overwrite.
+        """
+        existing_list = await self.list_by_job_name(job_name)
+        if existing_list:
+            # Prefer row matching databricks_job_id (handles cross-share duplicates)
+            prev = next(
+                (r for r in existing_list if str(r.get("databricks_job_id", "")) == str(databricks_job_id)),
+                existing_list[0],
+            )
+            job_id = prev["job_id"]
+            change_reason = "Updated via API"
+        else:
+            prev = {}
+            job_id = uuid4()
+            change_reason = "Created via API"
+
+        # Carry forward: None means "not provided" → use existing DB value or default
+        _key_cols = key_columns if key_columns is not None else (prev.get("key_columns") or "")
+        _watermark = watermark_column if watermark_column is not None else (prev.get("watermark_column") or "")
+        _sched = schedule_type if schedule_type is not None else prev.get("schedule_type")
+        _cron = cron_expression if cron_expression is not None else (prev.get("cron_expression") or "")
+        _tz = cron_timezone if cron_timezone is not None else (prev.get("cron_timezone") or "UTC")
+        _serverless = serverless if serverless is not None else prev.get("serverless", True)
+        _cluster = _normalize_json_data(cluster_config) if cluster_config is not None else prev.get("cluster_config")
+        _src_schema = source_schema if source_schema is not None else prev.get("source_schema")
+        if tags is not None:
+            _tags = _normalize_json_data(tags)
+        else:
+            _tags = prev.get("tags") or _normalize_json_data({})
+        if notification_list is not None:
+            _notif = _normalize_json_data(notification_list)
+        else:
+            _notif = prev.get("notification_list") or _normalize_json_data({})
+
+        fields: Dict[str, Any] = {
+            "share_pack_id": prev.get("share_pack_id"),
+            "share_id": prev.get("share_id"),
+            "job_name": job_name,
+            "databricks_job_id": databricks_job_id,
+            "source_asset": source_asset,
+            "target_asset": target_asset,
+            "source_schema": _src_schema,
+            "job_type": job_type,
+            "load_strategy": load_strategy,
+            "key_columns": _key_cols,
+            "watermark_column": _watermark,
+            "schedule_type": _sched,
+            "cron_expression": _cron,
+            "cron_timezone": _tz,
+            "serverless": _serverless,
+            "cluster_config": _cluster,
+            "tags": _tags,
+            "notification_list": _notif,
+            # Carry forward upgrade/initial-run columns
+            "initial_run_status": prev.get("initial_run_status"),
+            "initial_run_at": prev.get("initial_run_at"),
+            "initial_run_error": prev.get("initial_run_error"),
+            "previous_job_name": prev.get("previous_job_name"),
+            "previous_databricks_job_id": prev.get("previous_databricks_job_id"),
+            "previous_load_strategy": prev.get("previous_load_strategy"),
+            "upgrade_reason": prev.get("upgrade_reason"),
+            "is_deleted": False,
+            "request_source": "api",
+        }
+        return await self.create_or_update(job_id, fields, created_by, change_reason)
+
+    async def update_schedule_from_api(
+        self,
+        job_name: str,
+        databricks_job_id: str,
+        cron_expression: Optional[str] = None,
+        cron_timezone: Optional[str] = None,
+        schedule_type: Optional[str] = None,
+        notification_list: Optional[Dict[str, Any]] = None,
+        tags: Optional[Dict[str, str]] = None,
+        created_by: str = "api",
+    ) -> None:
+        """Update schedule/notification fields after job API changes.
+
+        All optional params use None = carry-forward from existing DB row.
+        """
+        existing_list = await self.list_by_job_name(job_name)
+        if not existing_list:
+            return
+        # Prefer row matching databricks_job_id
+        prev = next(
+            (r for r in existing_list if str(r.get("databricks_job_id", "")) == str(databricks_job_id)),
+            existing_list[0],
+        )
+        job_id = prev[self.entity_id_col]
+        current = await self.get_current(job_id)
+        if not current:
+            return
+        scd2_columns = {
+            "record_id",
+            "effective_from",
+            "effective_to",
+            "is_current",
+            "version",
+            "created_by",
+            "change_reason",
+            self.entity_id_col,
+        }
+        fields = {k: v for k, v in current.items() if k not in scd2_columns}
+        fields["databricks_job_id"] = databricks_job_id
+        if cron_expression is not None:
+            fields["cron_expression"] = cron_expression
+        if cron_timezone is not None:
+            fields["cron_timezone"] = cron_timezone
+        if schedule_type is not None:
+            fields["schedule_type"] = schedule_type
+        if notification_list is not None:
+            fields["notification_list"] = _normalize_json_data(notification_list)
+        if tags is not None:
+            fields["tags"] = _normalize_json_data(tags)
+        await self.create_or_update(
+            job_id,
+            fields,
+            created_by,
+            "Schedule updated via API",
+        )
+
     # ── Query methods ────────────────────────────────────────────────────
 
     async def list_by_job_name(

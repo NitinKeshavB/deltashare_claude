@@ -35,6 +35,131 @@ from dbrx_api.dbrx_auth.token_gen import get_auth_token
 from dbrx_api.monitoring.logger import logger
 
 
+class UnresolvedPipelineTargetFqnError(ValueError):
+    """Raised when UC catalog and schema cannot form a 3-tier pipeline target FQN."""
+
+
+def build_uc_pipeline_target_fqn(
+    catalog: Optional[str],
+    schema: Optional[str],
+    short_table: str,
+) -> str:
+    """Build Unity Catalog ``catalog.schema.table`` for pipeline target collision checks.
+
+    DLT pipeline spec exposes the UC catalog as ``spec.catalog`` and the schema as
+    ``spec.target``; ``pipelines.target_table`` holds the table name only.
+
+    Args:
+        catalog: Pipeline spec catalog name.
+        schema: Pipeline spec target schema name.
+        short_table: Value of ``pipelines.target_table`` (no dots).
+
+    Returns:
+        Three-part FQN string.
+
+    Raises:
+        UnresolvedPipelineTargetFqnError: If catalog, schema, or table is missing/blank.
+    """
+    if short_table is None or not str(short_table).strip():
+        raise UnresolvedPipelineTargetFqnError("pipelines.target_table is empty; cannot resolve target FQN.")
+    _tbl = str(short_table).strip()
+    _cat = (catalog or "").strip()
+    _sch = (schema or "").strip()
+    if not _cat or not _sch:
+        raise UnresolvedPipelineTargetFqnError(
+            "Cannot resolve 3-tier target FQN: pipeline spec is missing catalog or target (schema). "
+            "Uniqueness against the workflow database cannot be verified."
+        )
+    return f"{_cat}.{_sch}.{_tbl}"
+
+
+def merge_pipeline_tags_from_get_response(full: Any) -> dict[str, str]:
+    """Merge ``spec.tags`` with the default cluster's ``custom_tags`` (spec wins on duplicates).
+
+    Cluster-backed pipelines often store tags only on ``clusters[].custom_tags``; serverless
+    specs use ``spec.tags``. Continuous compute transitions must pass the merged map into
+    ``update_pipeline_target_configuration`` so Databricks does not drop tags between phases.
+
+    Args:
+        full: Result of ``w_client.pipelines.get`` (or any object with a ``spec``).
+
+    Returns:
+        Combined tag map (possibly empty).
+    """
+    spec_obj = getattr(full, "spec", None)
+    spec_tags: dict[str, str] = {}
+    if spec_obj and getattr(spec_obj, "tags", None):
+        spec_tags = dict(spec_obj.tags)
+    cluster_tags: dict[str, str] = {}
+    if spec_obj and getattr(spec_obj, "clusters", None):
+        for cl in spec_obj.clusters:
+            if getattr(cl, "label", None) in ("default", None):
+                ct = getattr(cl, "custom_tags", None)
+                if ct and hasattr(ct, "items"):
+                    cluster_tags = dict(ct)
+                break
+    return {**cluster_tags, **spec_tags}
+
+
+def _fill_missing_notifications_tags_from_pipeline_get_raw_put(
+    w_client: Any,
+    pipeline_id: str,
+    pipeline_name: str,
+    body: dict[str, Any],
+) -> None:
+    """Re-fetch pipeline so raw PUT body includes notifications/tags when omitted (PUT replaces full spec)."""
+    try:
+        existing_full = w_client.pipelines.get(pipeline_id=pipeline_id)
+        if "notifications" not in body:
+            if existing_full.spec and getattr(existing_full.spec, "notifications", None):
+                serialized: list[Any] = []
+                for n in existing_full.spec.notifications:
+                    try:
+                        serialized.append(n.as_dict() if hasattr(n, "as_dict") else n)
+                    except Exception as ser_err:
+                        logger.warning(
+                            "Pipeline {}: skip notification serialization before raw PUT: {}",
+                            pipeline_name,
+                            ser_err,
+                        )
+                if serialized:
+                    body["notifications"] = serialized
+        if "tags" not in body:
+            merged = merge_pipeline_tags_from_get_response(existing_full)
+            if merged:
+                body["tags"] = dict(merged)
+    except Exception as e:
+        logger.warning(
+            "Pipeline {}: failed to preserve notifications/tags from GET before raw PUT: {}",
+            pipeline_name,
+            e,
+        )
+
+
+def _fill_missing_notifications_tags_in_update_params(
+    w_client: Any,
+    pipeline_id: str,
+    pipeline_name: str,
+    update_params: dict[str, Any],
+) -> None:
+    """Before ``pipelines.update``, fill notifications/tags from GET when caller omitted them."""
+    try:
+        existing_full = w_client.pipelines.get(pipeline_id=pipeline_id)
+        if "notifications" not in update_params:
+            if existing_full.spec and getattr(existing_full.spec, "notifications", None):
+                update_params["notifications"] = list(existing_full.spec.notifications)
+        if "tags" not in update_params:
+            merged = merge_pipeline_tags_from_get_response(existing_full)
+            if merged:
+                update_params["tags"] = dict(merged)
+    except Exception as e:
+        logger.warning(
+            "Pipeline {}: failed to preserve notifications/tags from GET before pipelines.update: {}",
+            pipeline_name,
+            e,
+        )
+
+
 def list_pipelines(
     dltshr_workspace_url: str,
     max_results: Optional[int] = None,
@@ -1454,6 +1579,11 @@ def update_pipeline_target_configuration(
         elif tags is not None:
             update_params["clusters"] = [PipelineCluster(label="default", custom_tags=tags)]
 
+        # Full PUT replaces the pipeline spec. If we only set clusters[].custom_tags
+        # and omit top-level ``tags``, Databricks clears pipeline-level tags (UI + API).
+        if "clusters" in update_params and tags is not None and "tags" not in update_params:
+            update_params["tags"] = tags
+
         # Always use the raw REST API when clusters are in the payload.
         # The SDK's pipelines.update() may merge clusters by label with the
         # existing pipeline definition, preserving stale/invalid labels that
@@ -1473,6 +1603,12 @@ def update_pipeline_target_configuration(
                     body["notifications"] = [n.as_dict() if hasattr(n, "as_dict") else n for n in v]
                 else:
                     body[k] = v
+            _fill_missing_notifications_tags_from_pipeline_get_raw_put(
+                w_client=w_client,
+                pipeline_id=pipeline_id,
+                pipeline_name=pipeline_name,
+                body=body,
+            )
             logger.info(
                 f"Raw PUT for pipeline {pipeline_name} — "
                 f"cluster labels: {[c.get('label') for c in body.get('clusters', [])]}"
@@ -1493,6 +1629,12 @@ def update_pipeline_target_configuration(
             )
             return None
 
+        _fill_missing_notifications_tags_in_update_params(
+            w_client=w_client,
+            pipeline_id=pipeline_id,
+            pipeline_name=pipeline_name,
+            update_params=update_params,
+        )
         sdk_result = w_client.pipelines.update(**update_params)
 
         if serverless is not None:
@@ -1763,8 +1905,16 @@ def compute_snapshot_before_continuous_flip(
 def update_pipeline_continuous_with_compute_policy_enable(
     dltshr_workspace_url: str,
     pipeline_name: str,
+    tags_fallback: Optional[Dict[str, str]] = None,
 ) -> None | str:
-    """Enable continuous: serverless + triggered first, then serverless + continuous (API policy)."""
+    """Enable continuous: serverless + triggered first, then serverless + continuous (API policy).
+
+    Args:
+        dltshr_workspace_url: Databricks workspace URL.
+        pipeline_name: Pipeline name.
+        tags_fallback: Optional tags from workflow DB when ``pipelines.get`` omits spec/cluster tags
+            (e.g. after cluster→serverless). Merged as ``{**fallback, **from_get}`` so live GET wins.
+    """
     if not DATABRICKS_SDK_AVAILABLE:
         raise ImportError("Databricks SDK is not available")
     try:
@@ -1781,6 +1931,10 @@ def update_pipeline_continuous_with_compute_policy_enable(
         if bool(getattr(full.spec, "continuous", False)) and bool(full.spec.serverless):
             return None
 
+        merged_from_get = merge_pipeline_tags_from_get_response(full)
+        effective_tags: dict[str, str] = {**(tags_fallback or {}), **merged_from_get}
+        tags_for_update = dict(effective_tags) if effective_tags else None
+
         config_list = configuration_dict_to_pipeline_list(
             dict(full.spec.configuration) if full.spec.configuration else None
         )
@@ -1794,7 +1948,7 @@ def update_pipeline_continuous_with_compute_policy_enable(
             libraries=list(full.spec.libraries) if full.spec.libraries else None,
             storage=full.spec.storage,
             notifications=list(full.spec.notifications) if full.spec.notifications else None,
-            tags=dict(full.spec.tags) if full.spec.tags else None,
+            tags=tags_for_update,
             serverless=True,
             cluster_config=None,
             continuous=False,
@@ -1818,7 +1972,7 @@ def update_pipeline_continuous_with_compute_policy_enable(
             libraries=list(full2.spec.libraries) if full2.spec.libraries else None,
             storage=full2.spec.storage,
             notifications=list(full2.spec.notifications) if full2.spec.notifications else None,
-            tags=dict(full2.spec.tags) if full2.spec.tags else None,
+            tags=tags_for_update,
             serverless=True,
             cluster_config=None,
             continuous=True,
@@ -1835,8 +1989,14 @@ def update_pipeline_continuous_with_compute_policy_disable(
     pipeline_name: str,
     restore_serverless: bool,
     restore_cluster_config: Optional[Dict[str, Any]],
+    tags_fallback: Optional[Dict[str, str]] = None,
 ) -> None | str:
-    """Disable continuous: triggered + serverless first, then restore prior compute from snapshot."""
+    """Disable continuous: triggered + serverless first, then restore prior compute from snapshot.
+
+    Args:
+        tags_fallback: Optional tags from workflow DB when ``pipelines.get`` omits tags on serverless
+            continuous specs. Merged as ``{**fallback, **from_get}`` so live GET wins.
+    """
     if not DATABRICKS_SDK_AVAILABLE:
         raise ImportError("Databricks SDK is not available")
     try:
@@ -1849,6 +2009,10 @@ def update_pipeline_continuous_with_compute_policy_disable(
         if not full.spec:
             return "Pipeline specification is missing"
         pid = existing_pipeline.pipeline_id
+
+        merged_from_get = merge_pipeline_tags_from_get_response(full)
+        effective_tags: dict[str, str] = {**(tags_fallback or {}), **merged_from_get}
+        tags_for_update = dict(effective_tags) if effective_tags else None
 
         config_list = configuration_dict_to_pipeline_list(
             dict(full.spec.configuration) if full.spec.configuration else None
@@ -1863,7 +2027,7 @@ def update_pipeline_continuous_with_compute_policy_disable(
             libraries=list(full.spec.libraries) if full.spec.libraries else None,
             storage=full.spec.storage,
             notifications=list(full.spec.notifications) if full.spec.notifications else None,
-            tags=dict(full.spec.tags) if full.spec.tags else None,
+            tags=tags_for_update,
             serverless=True,
             cluster_config=None,
             continuous=False,
@@ -1887,7 +2051,7 @@ def update_pipeline_continuous_with_compute_policy_disable(
             libraries=list(full2.spec.libraries) if full2.spec.libraries else None,
             storage=full2.spec.storage,
             notifications=list(full2.spec.notifications) if full2.spec.notifications else None,
-            tags=dict(full2.spec.tags) if full2.spec.tags else None,
+            tags=tags_for_update,
             serverless=restore_serverless,
             cluster_config=None if restore_serverless else restore_cluster_config,
             continuous=False,

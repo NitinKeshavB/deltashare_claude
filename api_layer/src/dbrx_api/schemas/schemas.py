@@ -630,12 +630,22 @@ class UpdatePipelineNotificationsModel(BaseModel):
         description="List of email addresses or AD group names for notifications",
         min_length=1,
     )
+    notification_type: Optional[List[str]] = Field(
+        default=None,
+        description=(
+            "Event types to apply: 'on_success', 'on_failure', 'on_start'. " "Default (None): all three types."
+        ),
+    )
 
     model_config = ConfigDict(
         populate_by_name=True,
         json_schema_extra={
             "examples": [
                 {"notifications_list": ["user@example.com", "data-engineering-team"]},
+                {
+                    "notifications_list": ["admin@company.com"],
+                    "notification_type": ["on_failure"],
+                },
                 {
                     "notifications_list": [
                         "admin@company.com",
@@ -647,6 +657,17 @@ class UpdatePipelineNotificationsModel(BaseModel):
             ]
         },
     )
+
+    @field_validator("notification_type")
+    @classmethod
+    def validate_notification_type(cls, v: Optional[List[str]]) -> Optional[List[str]]:
+        """Validate notification_type values."""
+        if v is not None:
+            valid = {"on_success", "on_failure", "on_start"}
+            invalid = set(v) - valid
+            if invalid:
+                raise ValueError(f"Invalid notification_type(s): {invalid}. " f"Valid values: {sorted(valid)}")
+        return v
 
     @field_validator("notifications_list")
     @classmethod

@@ -222,6 +222,27 @@ class PipelineRepository(BaseRepository):
             )
             return [_normalize_row(dict(row)) for row in rows]
 
+    async def is_share_pack_managed(
+        self,
+        pipeline_name: str,
+        databricks_pipeline_id: Optional[str] = None,
+    ) -> bool:
+        """True when the workflow DB row for this pipeline is tied to a share pack.
+
+        API-created pipelines have ``share_pack_id`` NULL; provisioned share packs set it.
+        """
+        rows = await self.list_by_pipeline_name(pipeline_name)
+        if not rows:
+            return False
+        row: Dict[str, Any] = rows[0]
+        if databricks_pipeline_id:
+            for r in rows:
+                rid = r.get("databricks_pipeline_id")
+                if rid is not None and str(rid).strip() == str(databricks_pipeline_id).strip():
+                    row = r
+                    break
+        return row.get("share_pack_id") is not None
+
     async def create_or_upsert_from_api(
         self,
         pipeline_name: str,
@@ -247,7 +268,11 @@ class PipelineRepository(BaseRepository):
         """
         existing_list = await self.list_by_pipeline_name(pipeline_name)
         if existing_list:
-            prev = existing_list[0]
+            # Prefer row matching databricks_pipeline_id to handle duplicates correctly
+            prev = next(
+                (r for r in existing_list if str(r.get("databricks_pipeline_id", "")) == str(databricks_pipeline_id)),
+                existing_list[0],
+            )
             pipeline_id = prev["pipeline_id"]
             # Preserve canonical name from DB (not the API caller's casing)
             pipeline_name = prev.get("pipeline_name", pipeline_name)
@@ -396,11 +421,15 @@ class PipelineRepository(BaseRepository):
         databricks_job_id: str,
         cron_expression: Optional[str] = None,
         timezone_str: Optional[str] = None,
+        schedule_type: Optional[str] = None,
+        notification_list: Optional[Dict[str, Any]] = None,
+        tags: Optional[Dict[str, str]] = None,
         created_by: str = "api",
     ) -> None:
-        """
-        Update schedule fields on an API-created pipeline (share_pack_id IS NULL, request_source=api).
-        No-op if no such pipeline exists. Used after schedule create/update via direct API.
+        """Update schedule fields after schedule API or Databricks schedule changes.
+
+        Applies to any pipeline row with this name (API- or share-pack–created).
+        All optional params use None = carry-forward from existing DB row.
         """
         existing_list = await self.list_by_pipeline_name(pipeline_name)
         if not existing_list:
@@ -426,6 +455,12 @@ class PipelineRepository(BaseRepository):
         if timezone_str is not None:
             fields.pop("timezone", None)
             fields["cron_timezone"] = timezone_str
+        if schedule_type is not None:
+            fields["schedule_type"] = schedule_type
+        if notification_list is not None:
+            fields["notification_list"] = _normalize_json_data(notification_list)
+        if tags is not None:
+            fields["tags"] = _normalize_json_data(tags)
         await self.create_or_update(
             pipeline_id,
             fields,
@@ -531,7 +566,11 @@ class PipelineRepository(BaseRepository):
         target_table: str,
         include_deleted: bool = False,
     ) -> List[Dict[str, Any]]:
-        """Get all current pipeline records writing to this target table (case-insensitive)."""
+        """Get current pipeline records for this target (case-insensitive full FQN or short name).
+
+        Used for pre-flight validation to detect if another pipeline already writes
+        to the same target asset (across all shares).
+        """
         deleted_filter = "" if include_deleted else "AND is_deleted = false"
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(
@@ -567,29 +606,5 @@ class PipelineRepository(BaseRepository):
                 ORDER BY pipeline_name
                 """,
                 source_table,
-            )
-            return [_normalize_row(dict(row)) for row in rows]
-
-    async def list_by_target_table(
-        self,
-        target_table: str,
-        include_deleted: bool = False,
-    ) -> List[Dict[str, Any]]:
-        """Get all current pipeline records for a target table.
-
-        Used for pre-flight validation to detect if a pipeline already writes
-        to the same target asset (across all shares).
-        """
-        async with self.pool.acquire() as conn:
-            deleted_filter = "" if include_deleted else "AND is_deleted = false"
-            rows = await conn.fetch(
-                f"""
-                SELECT * FROM deltashare.{self.table}
-                WHERE target_table = $1
-                  AND is_current = true
-                  {deleted_filter}
-                ORDER BY pipeline_name
-                """,
-                target_table,
             )
             return [_normalize_row(dict(row)) for row in rows]

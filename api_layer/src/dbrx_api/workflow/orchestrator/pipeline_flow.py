@@ -208,50 +208,13 @@ async def _recover_notifications_from_db(
     pipeline_name: str,
     pipeline_repo: Optional["PipelineRepository"],
 ) -> List[str]:
-    """Recover notification emails from DB (current or history) when Databricks has none.
-
-    Returns a flat deduplicated list of email addresses, or [] if nothing found.
-    """
-    import json as _json
-
+    """Recover notification emails from DB (current or history) when Databricks has none."""
     if pipeline_repo is None:
         return []
 
-    try:
-        current_records = await pipeline_repo.list_by_pipeline_name(pipeline_name)
-        for rec in current_records:
-            raw = rec.get("notification_list") or rec.get("notification_emails") or "{}"
-            parsed = _json.loads(raw) if isinstance(raw, str) else (raw or {})
-            emails: list[str] = []
-            if isinstance(parsed, dict):
-                for v in parsed.values():
-                    if isinstance(v, list):
-                        emails.extend(v)
-            if emails:
-                return list(dict.fromkeys(emails))
+    from dbrx_api.workflow.db.pipeline_notification_recovery import recover_notification_emails_from_db
 
-        if current_records:
-            pipeline_id = current_records[0].get("pipeline_id")
-            if pipeline_id:
-                history = await pipeline_repo.get_history(pipeline_id)
-                for version in reversed(history):
-                    raw = version.get("notification_list") or version.get("notification_emails") or "{}"
-                    parsed = _json.loads(raw) if isinstance(raw, str) else (raw or {})
-                    emails = []
-                    if isinstance(parsed, dict):
-                        for v in parsed.values():
-                            if isinstance(v, list):
-                                emails.extend(v)
-                    if emails:
-                        logger.info(
-                            f"Pipeline '{pipeline_name}': recovered {len(emails)} notification "
-                            f"email(s) from DB history (version={version.get('version')})"
-                        )
-                        return list(dict.fromkeys(emails))
-    except Exception as e:
-        logger.warning(f"Pipeline '{pipeline_name}': failed to recover notifications from DB: {e}")
-
-    return []
+    return await recover_notification_emails_from_db(pipeline_name, pipeline_repo)
 
 
 async def _recover_tags_from_db(

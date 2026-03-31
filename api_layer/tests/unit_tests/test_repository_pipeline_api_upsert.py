@@ -6,7 +6,6 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
-
 from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
 
 
@@ -45,3 +44,35 @@ async def test_create_or_upsert_from_api_carries_forward_list_notifications() ->
             )
     fields = mock_cu.call_args[0][1]
     assert fields["notification_list"] == ["alpha@jll.com", "zebra@jll.com"]
+
+
+@pytest.mark.asyncio
+async def test_is_share_pack_managed_false_when_no_rows() -> None:
+    pool = MagicMock()
+    repo = PipelineRepository(pool)
+    with patch.object(repo, "list_by_pipeline_name", new_callable=AsyncMock, return_value=[]):
+        assert await repo.is_share_pack_managed("any", "id-1") is False
+
+
+@pytest.mark.asyncio
+async def test_is_share_pack_managed_matches_databricks_pipeline_id() -> None:
+    pool = MagicMock()
+    repo = PipelineRepository(pool)
+    rows = [
+        {"databricks_pipeline_id": "other", "share_pack_id": uuid4()},
+        {"databricks_pipeline_id": "ws-1", "share_pack_id": None},
+    ]
+    with patch.object(repo, "list_by_pipeline_name", new_callable=AsyncMock, return_value=rows):
+        assert await repo.is_share_pack_managed("p", "ws-1") is False
+        assert await repo.is_share_pack_managed("p", "other") is True
+
+
+@pytest.mark.asyncio
+async def test_is_share_pack_managed_falls_back_to_first_row() -> None:
+    pool = MagicMock()
+    repo = PipelineRepository(pool)
+    rows = [
+        {"databricks_pipeline_id": "a", "share_pack_id": uuid4()},
+    ]
+    with patch.object(repo, "list_by_pipeline_name", new_callable=AsyncMock, return_value=rows):
+        assert await repo.is_share_pack_managed("p", "no-such-id") is True

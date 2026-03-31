@@ -1,8 +1,14 @@
 """Test suite for DLT Pipeline API endpoints."""
 
+from unittest.mock import AsyncMock
 from unittest.mock import MagicMock
 from unittest.mock import patch
+from uuid import uuid4
 
+import pytest
+from dbrx_api.routes import routes_pipelines
+from dbrx_api.routes.routes_pipelines import _sync_pipeline_to_db
+from dbrx_api.routes.routes_pipelines import _tags_from_databricks_get_response
 from fastapi import status
 from tests.consts import API_BASE
 
@@ -27,12 +33,47 @@ class TestUpdatePipelineContinuousEndpoint:
     def test_update_continuous_to_true_success(
         self,
         client,
+        app,
         mock_auth_token,
         sample_update_continuous_request,
     ):
         """Test successfully updating pipeline to continuous mode."""
-        with patch("dbrx_api.routes.routes_pipelines.update_pipeline_continuous_sdk") as mock_update:
-            mock_update.return_value = None  # Success
+        app.state.domain_db_pool = MagicMock()
+        app.state.domain_db_pool.pool = MagicMock()
+        app.state.domain_db_pool.close = AsyncMock()
+        row = {"pipeline_id": uuid4()}
+        full_pipe = MagicMock()
+        full_pipe.spec = MagicMock()
+        full_pipe.spec.serverless = False
+        full_pipe.spec.continuous = False
+        with (
+            patch("dbrx_api.routes.routes_pipelines.PipelineRepository") as mock_repo_cls,
+            patch(
+                "dbrx_api.routes.routes_pipelines.get_pipeline_by_name_sdk",
+                return_value=MagicMock(pipeline_id="ws-pid-1"),
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines._get_pipeline_with_full_spec",
+                return_value=(MagicMock(), full_pipe, MagicMock()),
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines.compute_snapshot_before_continuous_flip",
+                return_value=(True, None),
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines.update_pipeline_continuous_with_compute_policy_enable",
+                return_value=None,
+            ) as mock_enable,
+            patch(
+                "dbrx_api.routes.routes_pipelines._sync_pipeline_to_db",
+                new_callable=AsyncMock,
+                return_value={"synced": True, "error": None},
+            ),
+        ):
+            inst = mock_repo_cls.return_value
+            inst.is_share_pack_managed = AsyncMock(return_value=False)
+            inst.list_by_pipeline_name = AsyncMock(return_value=[row])
+            inst.save_pre_continuous_snapshot = AsyncMock()
 
             response = client.put(
                 f"{API_BASE}/pipelines/test-pipeline/continuous",
@@ -44,16 +85,96 @@ class TestUpdatePipelineContinuousEndpoint:
             assert data["pipeline_name"] == "test-pipeline"
             assert data["continuous"] is True
             assert data["mode"] == "continuous"
-            mock_update.assert_called_once()
+            mock_enable.assert_called_once()
+            eargs, _ = mock_enable.call_args
+            assert eargs[2] is None
+
+    def test_update_continuous_to_true_passes_db_tags_fallback(
+        self,
+        client,
+        app,
+        mock_auth_token,
+        sample_update_continuous_request,
+    ):
+        """Enable path forwards normalized tags from the pipeline DB row."""
+        app.state.domain_db_pool = MagicMock()
+        app.state.domain_db_pool.pool = MagicMock()
+        app.state.domain_db_pool.close = AsyncMock()
+        row = {"pipeline_id": uuid4(), "tags": {"cost_center": "99"}}
+        full_pipe = MagicMock()
+        full_pipe.spec = MagicMock()
+        full_pipe.spec.serverless = False
+        full_pipe.spec.continuous = False
+        with (
+            patch("dbrx_api.routes.routes_pipelines.PipelineRepository") as mock_repo_cls,
+            patch(
+                "dbrx_api.routes.routes_pipelines.get_pipeline_by_name_sdk",
+                return_value=MagicMock(pipeline_id="ws-pid-1"),
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines._get_pipeline_with_full_spec",
+                return_value=(MagicMock(), full_pipe, MagicMock()),
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines.compute_snapshot_before_continuous_flip",
+                return_value=(True, None),
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines.update_pipeline_continuous_with_compute_policy_enable",
+                return_value=None,
+            ) as mock_enable,
+            patch(
+                "dbrx_api.routes.routes_pipelines._sync_pipeline_to_db",
+                new_callable=AsyncMock,
+                return_value={"synced": True, "error": None},
+            ),
+        ):
+            inst = mock_repo_cls.return_value
+            inst.is_share_pack_managed = AsyncMock(return_value=False)
+            inst.list_by_pipeline_name = AsyncMock(return_value=[row])
+            inst.save_pre_continuous_snapshot = AsyncMock()
+
+            client.put(
+                f"{API_BASE}/pipelines/test-pipeline/continuous",
+                json=sample_update_continuous_request,
+            )
+
+            mock_enable.assert_called_once()
+            eargs, _ = mock_enable.call_args
+            assert eargs[2] == {"cost_center": "99"}
 
     def test_update_continuous_to_false_success(
         self,
         client,
+        app,
         mock_auth_token,
     ):
         """Test successfully updating pipeline to triggered mode."""
-        with patch("dbrx_api.routes.routes_pipelines.update_pipeline_continuous_sdk") as mock_update:
-            mock_update.return_value = None  # Success
+        app.state.domain_db_pool = MagicMock()
+        app.state.domain_db_pool.pool = MagicMock()
+        app.state.domain_db_pool.close = AsyncMock()
+        row = {"pipeline_id": uuid4()}
+        with (
+            patch("dbrx_api.routes.routes_pipelines.PipelineRepository") as mock_repo_cls,
+            patch(
+                "dbrx_api.routes.routes_pipelines.get_pipeline_by_name_sdk",
+                return_value=MagicMock(pipeline_id="ws-pid-1"),
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines.update_pipeline_continuous_with_compute_policy_disable",
+                return_value=None,
+            ) as mock_disable,
+            patch(
+                "dbrx_api.routes.routes_pipelines._sync_pipeline_to_db",
+                new_callable=AsyncMock,
+                return_value={"synced": True, "error": None},
+            ),
+        ):
+            inst = mock_repo_cls.return_value
+            inst.is_share_pack_managed = AsyncMock(return_value=False)
+            inst.list_by_pipeline_name = AsyncMock(return_value=[row])
+            inst.get_pre_continuous_snapshot = AsyncMock(return_value=(True, None))
+            inst.clear_pre_continuous_snapshot = AsyncMock()
 
             response = client.put(
                 f"{API_BASE}/pipelines/test-pipeline/continuous",
@@ -64,20 +185,142 @@ class TestUpdatePipelineContinuousEndpoint:
             data = response.json()
             assert data["continuous"] is False
             assert data["mode"] == "triggered"
+            mock_disable.assert_called_once()
+            _args, _kwargs = mock_disable.call_args
+            assert _args[4] is None
+
+    def test_update_continuous_to_false_passes_db_tags_fallback(
+        self,
+        client,
+        app,
+        mock_auth_token,
+    ):
+        """Disable path forwards normalized tags from the pipeline DB row."""
+        app.state.domain_db_pool = MagicMock()
+        app.state.domain_db_pool.pool = MagicMock()
+        app.state.domain_db_pool.close = AsyncMock()
+        row = {"pipeline_id": uuid4(), "tags": {"team": "data"}}
+        with (
+            patch("dbrx_api.routes.routes_pipelines.PipelineRepository") as mock_repo_cls,
+            patch(
+                "dbrx_api.routes.routes_pipelines.get_pipeline_by_name_sdk",
+                return_value=MagicMock(pipeline_id="ws-pid-1"),
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines.update_pipeline_continuous_with_compute_policy_disable",
+                return_value=None,
+            ) as mock_disable,
+            patch(
+                "dbrx_api.routes.routes_pipelines._sync_pipeline_to_db",
+                new_callable=AsyncMock,
+                return_value={"synced": True, "error": None},
+            ),
+        ):
+            inst = mock_repo_cls.return_value
+            inst.is_share_pack_managed = AsyncMock(return_value=False)
+            inst.list_by_pipeline_name = AsyncMock(return_value=[row])
+            inst.get_pre_continuous_snapshot = AsyncMock(return_value=(True, None))
+            inst.clear_pre_continuous_snapshot = AsyncMock()
+
+            client.put(
+                f"{API_BASE}/pipelines/test-pipeline/continuous",
+                json={"continuous": False},
+            )
+
+            mock_disable.assert_called_once()
+            dargs, _ = mock_disable.call_args
+            assert dargs[4] == {"team": "data"}
+
+    def test_update_continuous_tags_fallback_uses_row_matching_workspace_pipeline_id(
+        self,
+        client,
+        app,
+        mock_auth_token,
+    ):
+        """When multiple DB rows share a name, tags fallback uses the row matching workspace id."""
+        app.state.domain_db_pool = MagicMock()
+        app.state.domain_db_pool.pool = MagicMock()
+        app.state.domain_db_pool.close = AsyncMock()
+        row_other = {"pipeline_id": uuid4(), "databricks_pipeline_id": "other-id", "tags": {}}
+        row_match = {
+            "pipeline_id": uuid4(),
+            "databricks_pipeline_id": "ws-target-id",
+            "tags": {"env": "prod"},
+        }
+        with (
+            patch("dbrx_api.routes.routes_pipelines.PipelineRepository") as mock_repo_cls,
+            patch(
+                "dbrx_api.routes.routes_pipelines.get_pipeline_by_name_sdk",
+                return_value=MagicMock(pipeline_id="ws-target-id"),
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines.update_pipeline_continuous_with_compute_policy_disable",
+                return_value=None,
+            ) as mock_disable,
+            patch(
+                "dbrx_api.routes.routes_pipelines._sync_pipeline_to_db",
+                new_callable=AsyncMock,
+                return_value={"synced": True, "error": None},
+            ),
+        ):
+            inst = mock_repo_cls.return_value
+            inst.is_share_pack_managed = AsyncMock(return_value=False)
+            inst.list_by_pipeline_name = AsyncMock(return_value=[row_other, row_match])
+            inst.get_pre_continuous_snapshot = AsyncMock(return_value=(True, None))
+            inst.clear_pre_continuous_snapshot = AsyncMock()
+
+            client.put(
+                f"{API_BASE}/pipelines/test-pipeline/continuous",
+                json={"continuous": False},
+            )
+
+            assert mock_disable.call_args[0][4] == {"env": "prod"}
 
     def test_update_continuous_pipeline_not_found(
         self,
         client,
+        app,
         mock_auth_token,
         sample_update_continuous_request,
     ):
-        """Test updating continuous mode when pipeline doesn't exist."""
-        with patch("dbrx_api.routes.routes_pipelines.update_pipeline_continuous_sdk") as mock_update:
-            mock_update.return_value = "Pipeline not found: nonexistent-pipeline"
+        """No workflow DB row => 400 before Databricks (name is domain, not workspace listing)."""
+        app.state.domain_db_pool = MagicMock()
+        app.state.domain_db_pool.pool = MagicMock()
+        app.state.domain_db_pool.close = AsyncMock()
+        with patch("dbrx_api.routes.routes_pipelines.PipelineRepository") as mock_repo_cls:
+            inst = mock_repo_cls.return_value
+            inst.is_share_pack_managed = AsyncMock(return_value=False)
+            inst.list_by_pipeline_name = AsyncMock(return_value=[])
 
             response = client.put(
                 f"{API_BASE}/pipelines/nonexistent-pipeline/continuous",
                 json=sample_update_continuous_request,
+            )
+
+            assert response.status_code == status.HTTP_400_BAD_REQUEST
+            assert "workflow database" in response.json()["detail"].lower()
+
+    def test_update_continuous_workspace_pipeline_not_found(
+        self,
+        client,
+        app,
+        mock_auth_token,
+    ):
+        """DB row exists but pipeline missing in workspace => 404."""
+        app.state.domain_db_pool = MagicMock()
+        app.state.domain_db_pool.pool = MagicMock()
+        app.state.domain_db_pool.close = AsyncMock()
+        with (
+            patch("dbrx_api.routes.routes_pipelines.PipelineRepository") as mock_repo_cls,
+            patch("dbrx_api.routes.routes_pipelines.get_pipeline_by_name_sdk", return_value=None),
+        ):
+            inst = mock_repo_cls.return_value
+            inst.is_share_pack_managed = AsyncMock(return_value=False)
+            inst.list_by_pipeline_name = AsyncMock(return_value=[{"pipeline_id": uuid4()}])
+
+            response = client.put(
+                f"{API_BASE}/pipelines/ghost-pipeline/continuous",
+                json={"continuous": False},
             )
 
             assert response.status_code == status.HTTP_404_NOT_FOUND
@@ -86,12 +329,42 @@ class TestUpdatePipelineContinuousEndpoint:
     def test_update_continuous_permission_denied(
         self,
         client,
+        app,
         mock_auth_token,
         sample_update_continuous_request,
     ):
-        """Test updating continuous mode with permission denied."""
-        with patch("dbrx_api.routes.routes_pipelines.update_pipeline_continuous_sdk") as mock_update:
-            mock_update.return_value = "Permission denied: User is not an owner"
+        """Test updating continuous mode with permission denied from enable helper."""
+        app.state.domain_db_pool = MagicMock()
+        app.state.domain_db_pool.pool = MagicMock()
+        app.state.domain_db_pool.close = AsyncMock()
+        row = {"pipeline_id": uuid4()}
+        full_pipe = MagicMock()
+        full_pipe.spec = MagicMock()
+        full_pipe.spec.serverless = False
+        full_pipe.spec.continuous = False
+        with (
+            patch("dbrx_api.routes.routes_pipelines.PipelineRepository") as mock_repo_cls,
+            patch(
+                "dbrx_api.routes.routes_pipelines.get_pipeline_by_name_sdk",
+                return_value=MagicMock(pipeline_id="ws-pid-1"),
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines._get_pipeline_with_full_spec",
+                return_value=(MagicMock(), full_pipe, MagicMock()),
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines.compute_snapshot_before_continuous_flip",
+                return_value=(True, None),
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines.update_pipeline_continuous_with_compute_policy_enable",
+                return_value="Permission denied: User is not an owner",
+            ),
+        ):
+            inst = mock_repo_cls.return_value
+            inst.is_share_pack_managed = AsyncMock(return_value=False)
+            inst.list_by_pipeline_name = AsyncMock(return_value=[row])
+            inst.save_pre_continuous_snapshot = AsyncMock()
 
             response = client.put(
                 f"{API_BASE}/pipelines/test-pipeline/continuous",
@@ -126,6 +399,51 @@ class TestUpdatePipelineContinuousEndpoint:
         )
 
         assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
+class TestSharePackManagedPipelineApiGuards:
+    """Share-pack managed pipelines are now allowed for notifications and continuous.
+
+    The _require_not_share_pack_pipeline guard was removed from notification
+    add/remove and continuous endpoints so share-pack-managed pipelines can
+    be updated via the API as well.  These tests confirm the guard is gone.
+    """
+
+    def test_notifications_add_no_longer_blocked_for_share_pack(
+        self,
+        client,
+        mock_auth_token,
+    ):
+        """Notification add is no longer blocked for share-pack managed pipelines."""
+        response = client.put(
+            f"{API_BASE}/pipelines/test-pipeline/notifications/add",
+            json={"notifications_list": ["new@example.com"]},
+        )
+        # Should NOT be 409; actual status depends on pipeline existence (404 typical in test)
+        assert response.status_code != status.HTTP_409_CONFLICT
+
+    def test_notifications_remove_no_longer_blocked_for_share_pack(
+        self,
+        client,
+        mock_auth_token,
+    ):
+        response = client.put(
+            f"{API_BASE}/pipelines/test-pipeline/notifications/remove",
+            json={"notifications_list": ["user@example.com"]},
+        )
+        assert response.status_code != status.HTTP_409_CONFLICT
+
+    def test_continuous_no_longer_blocked_for_share_pack(
+        self,
+        client,
+        mock_auth_token,
+        sample_update_continuous_request,
+    ):
+        response = client.put(
+            f"{API_BASE}/pipelines/test-pipeline/continuous",
+            json=sample_update_continuous_request,
+        )
+        assert response.status_code != status.HTTP_409_CONFLICT
 
 
 class TestPipelineFullRefreshEndpoint:
@@ -423,6 +741,144 @@ class TestUpdatePipelineConfigurationEndpoint:
 
             assert response.status_code == status.HTTP_400_BAD_REQUEST
 
+    def test_update_configuration_target_fqn_conflict_other_pipeline_409(
+        self,
+        client,
+        app,
+        mock_auth_token,
+        mock_pipeline_state_info,
+        mock_get_pipeline_response,
+    ):
+        """409 when another managed pipeline already writes to the resolved UC target."""
+        app.state.domain_db_pool = MagicMock()
+        app.state.domain_db_pool.pool = MagicMock()
+        app.state.domain_db_pool.close = AsyncMock()
+        existing = mock_pipeline_state_info()
+        full = mock_get_pipeline_response(
+            catalog="ext_cat",
+            target="ext_schema",
+            configuration={
+                "pipelines.source_table": "catalog.schema.table",
+                "pipelines.keys": "id",
+                "pipelines.target_table": "old_table",
+                "pipelines.sequence_by": "_commit_version",
+                "pipelines.delete_expr": "_change_type = 'delete'",
+            },
+        )
+        mock_pipe_inst = MagicMock()
+        mock_pipe_inst.list_by_target_table = AsyncMock(
+            return_value=[{"pipeline_name": "other_pipeline"}],
+        )
+        mock_job_inst = MagicMock()
+        mock_job_inst.list_by_target_asset = AsyncMock(return_value=[])
+        with (
+            patch("dbrx_api.routes.routes_pipelines._get_pipeline_with_full_spec") as mock_get,
+            patch("dbrx_api.workflow.db.repository_pipeline.PipelineRepository", return_value=mock_pipe_inst),
+            patch("dbrx_api.workflow.db.repository_job.JobRepository", return_value=mock_job_inst),
+        ):
+            mock_get.return_value = (existing, full, MagicMock())
+            response = client.put(
+                f"{API_BASE}/pipelines/test-pipeline/configuration",
+                json={"pipelines.target_table": "new_table"},
+            )
+        assert response.status_code == status.HTTP_409_CONFLICT
+        assert "other_pipeline" in response.json()["detail"]
+        assert "ext_cat.ext_schema.new_table" in response.json()["detail"]
+
+    def test_update_configuration_target_fqn_conflict_job_409(
+        self,
+        client,
+        app,
+        mock_auth_token,
+        mock_pipeline_state_info,
+        mock_get_pipeline_response,
+    ):
+        """409 when a managed job already writes to the resolved UC target."""
+        app.state.domain_db_pool = MagicMock()
+        app.state.domain_db_pool.pool = MagicMock()
+        app.state.domain_db_pool.close = AsyncMock()
+        existing = mock_pipeline_state_info()
+        full = mock_get_pipeline_response(
+            catalog="ext_cat",
+            target="ext_schema",
+            configuration={
+                "pipelines.source_table": "catalog.schema.table",
+                "pipelines.keys": "id",
+                "pipelines.target_table": "old_table",
+                "pipelines.sequence_by": "_commit_version",
+                "pipelines.delete_expr": "_change_type = 'delete'",
+            },
+        )
+        mock_pipe_inst = MagicMock()
+        mock_pipe_inst.list_by_target_table = AsyncMock(return_value=[])
+        mock_job_inst = MagicMock()
+        mock_job_inst.list_by_target_asset = AsyncMock(return_value=[{"job_name": "sync_job_1"}])
+        with (
+            patch("dbrx_api.routes.routes_pipelines._get_pipeline_with_full_spec") as mock_get,
+            patch("dbrx_api.routes.routes_pipelines.update_pipeline_configuration_sdk") as mock_update,
+            patch("dbrx_api.routes.routes_pipelines._sync_pipeline_to_db", new_callable=AsyncMock),
+            patch("dbrx_api.workflow.db.repository_pipeline.PipelineRepository", return_value=mock_pipe_inst),
+            patch("dbrx_api.workflow.db.repository_job.JobRepository", return_value=mock_job_inst),
+        ):
+            mock_get.return_value = (existing, full, MagicMock())
+            mock_update.return_value = None
+            response = client.put(
+                f"{API_BASE}/pipelines/test-pipeline/configuration",
+                json={"pipelines.target_table": "new_table"},
+            )
+        assert response.status_code == status.HTTP_409_CONFLICT
+        assert "sync_job_1" in response.json()["detail"]
+
+    def test_update_configuration_target_fqn_same_pipeline_allowed(
+        self,
+        client,
+        app,
+        mock_auth_token,
+        mock_pipeline_state_info,
+        mock_get_pipeline_response,
+    ):
+        """DB row for same pipeline_name does not block target_table update."""
+        app.state.domain_db_pool = MagicMock()
+        app.state.domain_db_pool.pool = MagicMock()
+        app.state.domain_db_pool.close = AsyncMock()
+        existing = mock_pipeline_state_info(pipeline_name="test-pipeline")
+        full = mock_get_pipeline_response(
+            pipeline_name="test-pipeline",
+            catalog="ext_cat",
+            target="ext_schema",
+            configuration={
+                "pipelines.source_table": "catalog.schema.table",
+                "pipelines.keys": "id",
+                "pipelines.target_table": "old_table",
+                "pipelines.sequence_by": "_commit_version",
+                "pipelines.delete_expr": "_change_type = 'delete'",
+            },
+        )
+        mock_pipe_inst = MagicMock()
+        mock_pipe_inst.list_by_target_table = AsyncMock(
+            return_value=[{"pipeline_name": "test-pipeline"}],
+        )
+        mock_job_inst = MagicMock()
+        mock_job_inst.list_by_target_asset = AsyncMock(return_value=[])
+        with (
+            patch("dbrx_api.routes.routes_pipelines._get_pipeline_with_full_spec") as mock_get,
+            patch("dbrx_api.routes.routes_pipelines.update_pipeline_configuration_sdk") as mock_update,
+            patch(
+                "dbrx_api.routes.routes_pipelines._sync_pipeline_to_db",
+                new_callable=AsyncMock,
+                return_value={"synced": True, "error": None},
+            ),
+            patch("dbrx_api.workflow.db.repository_pipeline.PipelineRepository", return_value=mock_pipe_inst),
+            patch("dbrx_api.workflow.db.repository_job.JobRepository", return_value=mock_job_inst),
+        ):
+            mock_get.return_value = (existing, full, MagicMock())
+            mock_update.return_value = None
+            response = client.put(
+                f"{API_BASE}/pipelines/test-pipeline/configuration",
+                json={"pipelines.target_table": "new_table"},
+            )
+        assert response.status_code == status.HTTP_200_OK
+
 
 class TestUpdatePipelineLibrariesEndpoint:
     """Tests for PUT /pipelines/{pipeline_name}/libraries endpoint."""
@@ -539,7 +995,10 @@ class TestUpdatePipelineNotificationsRemoveEndpoint:
 
         existing = mock_pipeline_state_info()
         full = mock_get_pipeline_response(
-            notifications=Notifications(email_recipients=["admin@example.com", "user@example.com"])
+            notifications=Notifications(
+                email_recipients=["admin@example.com", "user@example.com"],
+                alerts=["on-update-success", "on-update-failure", "on-update-fatal-failure", "on-flow-failure"],
+            )
         )
         # Route expects full_pipeline.spec.notifications as list
         if full.spec and full.spec.notifications is not None:
@@ -808,3 +1267,132 @@ class TestCreatePipelineWithCluster:
             assert response.status_code == status.HTTP_201_CREATED
             mock_create.assert_called_once()
             mock_cluster.assert_not_called()
+
+
+class TestTagsFromDatabricksGetResponse:
+    """Tests for merging spec.tags with cluster custom_tags during DB sync."""
+
+    def test_uses_default_cluster_custom_tags_when_spec_tags_empty(self) -> None:
+        """Cluster pipelines may expose tags only on custom_tags after serverless→cluster."""
+        full = MagicMock()
+        full.spec = MagicMock()
+        full.spec.tags = None
+        cl = MagicMock()
+        cl.label = "default"
+        cl.custom_tags = {"env": "prod", "team": "data"}
+        full.spec.clusters = [cl]
+
+        assert _tags_from_databricks_get_response(full) == {"env": "prod", "team": "data"}
+
+    def test_spec_tags_win_on_duplicate_keys(self) -> None:
+        """Pipeline-level tags override duplicate keys from cluster custom_tags."""
+        full = MagicMock()
+        full.spec = MagicMock()
+        full.spec.tags = {"a": "spec", "b": "from_spec"}
+        cl = MagicMock()
+        cl.label = "default"
+        cl.custom_tags = {"a": "cluster", "c": "from_cluster"}
+        full.spec.clusters = [cl]
+
+        assert _tags_from_databricks_get_response(full) == {
+            "a": "spec",
+            "b": "from_spec",
+            "c": "from_cluster",
+        }
+
+    def test_empty_when_no_tags(self) -> None:
+        """No spec tags and no cluster custom_tags yields empty dict."""
+        full = MagicMock()
+        full.spec = MagicMock()
+        full.spec.tags = None
+        cl = MagicMock()
+        cl.label = "default"
+        cl.custom_tags = None
+        full.spec.clusters = [cl]
+
+        assert _tags_from_databricks_get_response(full) == {}
+
+
+class TestSyncPipelineToDbTags:
+    """Tests for _sync_pipeline_to_db tag carry-forward when Databricks merge is empty."""
+
+    @pytest.mark.asyncio
+    async def test_empty_merged_tags_passes_none_to_upsert(self) -> None:
+        """Empty merged tag map must not wipe DB: upsert receives tags=None."""
+        app = MagicMock()
+        app.state.domain_db_pool = MagicMock()
+        app.state.domain_db_pool.pool = MagicMock()
+        app.state.domain_db_pool.close = AsyncMock()
+        req = MagicMock()
+        req.app = app
+
+        mock_pl = MagicMock(pipeline_id="pid1")
+        full = MagicMock()
+        full.spec = MagicMock()
+        full.spec.configuration = {}
+        full.spec.tags = None
+        full.spec.clusters = []
+        full.spec.serverless = True
+        full.spec.continuous = False
+        full.spec.notifications = None
+        full.spec.libraries = []
+
+        mock_repo_inst = MagicMock()
+        mock_repo_inst.create_or_upsert_from_api = AsyncMock()
+
+        with patch.object(routes_pipelines, "get_pipeline_by_name_sdk", return_value=mock_pl):
+            with patch("databricks.sdk.WorkspaceClient") as mock_ws:
+                mock_ws.return_value.pipelines.get.return_value = full
+                with patch(
+                    "dbrx_api.dbrx_auth.token_gen.get_auth_token",
+                    return_value=("t", None),
+                ):
+                    with patch(
+                        "dbrx_api.workflow.db.repository_pipeline.PipelineRepository",
+                        return_value=mock_repo_inst,
+                    ):
+                        await _sync_pipeline_to_db(req, "p1", "https://x.azuredatabricks.net/")
+
+        call_kw = mock_repo_inst.create_or_upsert_from_api.call_args[1]
+        assert call_kw["tags"] is None
+        assert call_kw["notification_emails"] is None
+
+    @pytest.mark.asyncio
+    async def test_empty_pipeline_notifications_passes_none_to_upsert(self) -> None:
+        """No spec.notifications must not wipe DB notification_list: pass None for carry-forward."""
+        app = MagicMock()
+        app.state.domain_db_pool = MagicMock()
+        app.state.domain_db_pool.pool = MagicMock()
+        app.state.domain_db_pool.close = AsyncMock()
+        req = MagicMock()
+        req.app = app
+
+        mock_pl = MagicMock(pipeline_id="pid1")
+        full = MagicMock()
+        full.spec = MagicMock()
+        full.spec.configuration = {}
+        full.spec.tags = None
+        full.spec.clusters = []
+        full.spec.serverless = True
+        full.spec.continuous = False
+        full.spec.notifications = None
+        full.spec.libraries = []
+
+        mock_repo_inst = MagicMock()
+        mock_repo_inst.create_or_upsert_from_api = AsyncMock()
+
+        with patch.object(routes_pipelines, "get_pipeline_by_name_sdk", return_value=mock_pl):
+            with patch("databricks.sdk.WorkspaceClient") as mock_ws:
+                mock_ws.return_value.pipelines.get.return_value = full
+                with patch(
+                    "dbrx_api.dbrx_auth.token_gen.get_auth_token",
+                    return_value=("t", None),
+                ):
+                    with patch(
+                        "dbrx_api.workflow.db.repository_pipeline.PipelineRepository",
+                        return_value=mock_repo_inst,
+                    ):
+                        await _sync_pipeline_to_db(req, "p1", "https://x.azuredatabricks.net/")
+
+        call_kw = mock_repo_inst.create_or_upsert_from_api.call_args[1]
+        assert call_kw["notification_emails"] is None
