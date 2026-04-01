@@ -14,6 +14,7 @@ from dbrx_api.dbrx_auth.token_gen import get_auth_token
 from dbrx_api.dependencies import get_workspace_url
 from dbrx_api.jobs.dbrx_pipelines import get_pipeline_by_name as get_pipeline_by_name_sdk
 from dbrx_api.jobs.dbrx_pipelines import list_pipelines_with_search_criteria as list_pipelines_with_search_sdk
+from dbrx_api.jobs.dbrx_pipelines import update_pipeline_notifications
 from dbrx_api.jobs.dbrx_schedule import add_schedule_notifications as add_schedule_notifications_sdk
 from dbrx_api.jobs.dbrx_schedule import create_schedule_for_pipeline as create_schedule_for_pipeline_sdk
 from dbrx_api.jobs.dbrx_schedule import delete_schedule_for_pipeline as delete_schedule_for_pipeline_sdk
@@ -25,6 +26,9 @@ from dbrx_api.jobs.dbrx_schedule import update_timezone_for_schedule as update_t
 from dbrx_api.schemas.schemas import AddJobNotificationsRequest
 from dbrx_api.schemas.schemas import PauseJobScheduleRequest
 from dbrx_api.schemas.schemas import RemoveJobNotificationsRequest
+from dbrx_api.workflow.db.pipeline_notification_structured import pipeline_notifications_from_get_spec
+from dbrx_api.workflow.db.pipeline_notification_structured import schedule_request_notifications_structured
+from dbrx_api.workflow.db.pipeline_notification_structured import union_notification_structured
 from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
 from fastapi import APIRouter
 from fastapi import Depends
@@ -254,7 +258,11 @@ async def _persist_schedule_snapshot_from_listing(
 
 
 class CreateScheduleRequest(BaseModel):
-    """Request model for creating a schedule for a pipeline."""
+    """Body for the first (only) pipeline-linked job: Quartz cron, optional tags and job emails.
+
+    On create, existing DLT pipeline notification recipients merge onto the job per channel;
+    pipeline-level DLT alerts are then cleared. Omit ``notification_type`` with recipients → all channels.
+    """
 
     job_name: str = Field(
         ...,
@@ -270,12 +278,24 @@ class CreateScheduleRequest(BaseModel):
     time_zone: str = Field(default="UTC", description="Timezone for the schedule (e.g., 'America/New_York', 'UTC')")
     paused: bool = Field(default=False, description="Whether the schedule should be paused initially")
     email_notifications: Optional[List[str]] = Field(
-        default=None, description="List of email addresses for notifications"
-    )
-    tags: Optional[Dict[str, str]] = Field(default=None, description="Dictionary of tags for the job")
-    notification_types: Optional[List[str]] = Field(
         default=None,
-        description="Event types: 'success', 'failure', 'start'. Default: all three when emails provided.",
+        description=(
+            "List of email addresses or Azure AD group names to receive job notifications. "
+            "Examples: ['admin@company.com', 'data-engineering-team', 'oncall-alerts']"
+        ),
+    )
+    tags: Optional[Dict[str, str]] = Field(
+        default=None,
+        description="Dictionary of key-value tags for job organization and cost tracking (e.g., {'env': 'prod', 'team': 'de'})",
+    )
+    notification_type: Optional[List[str]] = Field(
+        default=None,
+        description=(
+            "Event types for notifications: 'on_success', 'on_failure', 'on_start'. "
+            "When email_notifications is provided but notification_type is omitted, "
+            "defaults to all three event types. "
+            "Example: ['on_failure'] for failure-only notifications."
+        ),
     )
 
     @field_validator("job_name")
@@ -313,6 +333,8 @@ class CreateScheduleRequest(BaseModel):
 
 @ROUTER_DBRX_SCHEDULE.get(
     "/schedules",
+    summary="List all schedules",
+    description="Jobs API listing with optional pipeline name filter query; total + schedules array.",
     responses={
         status.HTTP_200_OK: {
             "description": "List of all schedules (auto-paginated)",
@@ -338,18 +360,7 @@ async def list_schedules_all(
         default=None, description="Optional search string to filter pipelines by name"
     ),
 ) -> dict:
-    """
-    List all schedules across all pipelines.
-
-    The SDK auto-paginates through the Databricks Jobs API internally, so all
-    matching schedules are returned in a single response regardless of workspace size.
-
-    Args:
-        pipeline_name_search_string: Optional search string to filter pipelines by name
-
-    Returns:
-        Complete list of all schedules
-    """
+    """Return total and schedule rows; filter pipelines by name when query is set."""
     logger.info(
         "Listing all schedules",
         pipeline_name_search_string=pipeline_name_search_string,
@@ -390,9 +401,21 @@ async def list_schedules_all(
 
 @ROUTER_DBRX_SCHEDULE.get(
     "/schedules/pipeline/{pipeline_name}",
+    summary="List schedules for one pipeline",
+    description="Resolves pipeline by name; 404 if missing. Response includes pipeline_id and schedules.",
     responses={
         status.HTTP_200_OK: {
             "description": "List of schedules for the pipeline (auto-paginated)",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "pipeline_name": "my-pipeline",
+                        "pipeline_id": "01234567-89ab-cdef-0123-456789abcdef",
+                        "total": 1,
+                        "schedules": [{"job_id": "123", "job_name": "my-pipeline-schedule"}],
+                    }
+                }
+            },
         },
         status.HTTP_404_NOT_FOUND: {
             "description": "Pipeline not found",
@@ -406,18 +429,7 @@ async def list_schedules_for_pipeline(
     pipeline_name: str,
     workspace_url: str = Depends(get_workspace_url),
 ) -> dict:
-    """
-    List all schedules for a specific pipeline.
-
-    The SDK auto-paginates through the Databricks Jobs API internally, so all
-    matching schedules are returned in a single response.
-
-    Args:
-        pipeline_name: Name of the pipeline
-
-    Returns:
-        Complete list of all schedules for the pipeline
-    """
+    """Schedules for pipeline_name from Jobs API listing."""
     logger.info(
         "Listing schedules for pipeline",
         pipeline_name=pipeline_name,
@@ -464,10 +476,26 @@ async def list_schedules_for_pipeline(
 
 @ROUTER_DBRX_SCHEDULE.post(
     "/pipelines/{pipeline_name}/schedules",
+    summary="Create pipeline schedule job",
+    description=(
+        "One schedule per pipeline. Share-pack managed → 409. Merges DLT notifications onto job then clears pipeline alerts."
+    ),
     responses={
         status.HTTP_201_CREATED: {
             "description": "Schedule created successfully",
-            "content": {"application/json": {"example": {"message": "Schedule created successfully"}}},
+            "content": {
+                "application/json": {
+                    "example": {
+                        "message": "Schedule created successfully",
+                        "pipeline_name": "my-pipeline",
+                        "pipeline_id": "01234567-89ab-cdef-0123-456789abcdef",
+                        "job_name": "my-pipeline-schedule",
+                        "cron_expression": "0 0 12 * * ?",
+                        "time_zone": "UTC",
+                        "paused": False,
+                    }
+                }
+            },
         },
         status.HTTP_404_NOT_FOUND: {
             "description": "Pipeline not found",
@@ -478,7 +506,15 @@ async def list_schedules_for_pipeline(
             "content": {
                 "application/json": {
                     "examples": {
-                        "duplicate": {"summary": "Duplicate", "value": {"detail": "Schedule already exists"}},
+                        "duplicate": {
+                            "summary": "Second schedule",
+                            "value": {
+                                "detail": (
+                                    "Pipeline 'my-pipeline' already has a schedule. "
+                                    "Only one schedule per pipeline is allowed."
+                                )
+                            },
+                        },
                         "share_pack": {
                             "summary": "Share-pack managed",
                             "value": {"detail": _DETAIL_SHARE_PACK_SCHEDULE_CREATE},
@@ -500,16 +536,7 @@ async def create_schedule_for_pipeline(
     schedule_request: CreateScheduleRequest,
     workspace_url: str = Depends(get_workspace_url),
 ) -> JSONResponse:
-    """
-    Create a scheduled job for a pipeline.
-
-    Args:
-        pipeline_name: Name of the pipeline
-        schedule_request: Schedule configuration including job name, cron expression, timezone, etc.
-
-    Returns:
-        Success message with job details
-    """
+    """Create one cron job linked to the pipeline; see CreateScheduleRequest Field descriptions."""
     logger.info(
         "Creating schedule for pipeline",
         pipeline_name=pipeline_name,
@@ -518,6 +545,13 @@ async def create_schedule_for_pipeline(
         method=request.method,
         path=request.url.path,
         workspace_url=workspace_url,
+    )
+
+    await _require_not_share_pack_schedule_api(
+        request,
+        pipeline_name,
+        workspace_url,
+        operation="create",
     )
 
     # Check if pipeline exists
@@ -549,7 +583,17 @@ async def create_schedule_for_pipeline(
     # Clean the cron expression
     cron_clean = schedule_request.cron_expression.strip().strip('"').strip("'")
 
-    # Create the schedule (pass notification_types through to SDK)
+    _spec = getattr(pipeline, "spec", None)
+    _spec_notif = getattr(_spec, "notifications", None) if _spec is not None else None
+    merged_notifications = union_notification_structured(
+        pipeline_notifications_from_get_spec(_spec_notif),
+        schedule_request_notifications_structured(
+            schedule_request.email_notifications,
+            schedule_request.notification_type,
+        ),
+    )
+
+    # Create the schedule (merged schedules: pipeline DLT + request, per channel)
     result = create_schedule_for_pipeline_sdk(
         dltshr_workspace_url=workspace_url,
         pipeline_id=pipeline_id,
@@ -557,9 +601,10 @@ async def create_schedule_for_pipeline(
         cron_expression=cron_clean,
         time_zone=schedule_request.time_zone,
         paused=schedule_request.paused,
-        email_notifications=schedule_request.email_notifications,
+        email_notifications=None,
         tags=schedule_request.tags,
-        notification_types=schedule_request.notification_types,
+        notification_type=None,
+        structured_email_notifications=merged_notifications,
     )
 
     # Handle result (SDK returns string messages)
@@ -593,6 +638,15 @@ async def create_schedule_for_pipeline(
             error=str(db_err),
         )
 
+    # Schedule owns email notifications — clear DLT pipeline-level alerts
+    clear_err = update_pipeline_notifications(workspace_url, pipeline_name, [])
+    if clear_err:
+        logger.warning(
+            "Schedule created but failed to clear pipeline DLT notifications",
+            pipeline_name=pipeline_name,
+            detail=clear_err,
+        )
+
     return JSONResponse(
         status_code=status.HTTP_201_CREATED,
         content={
@@ -614,10 +668,22 @@ async def create_schedule_for_pipeline(
 
 @ROUTER_DBRX_SCHEDULE.patch(
     "/pipelines/{pipeline_name}/schedules/{job_name}/cron",
+    summary="Update schedule cron expression",
+    description="Query param cron_expression (Quartz). 409 if unchanged.",
     responses={
         status.HTTP_200_OK: {
             "description": "Cron expression updated successfully",
-            "content": {"application/json": {"example": {"message": "Cron expression updated successfully"}}},
+            "content": {
+                "application/json": {
+                    "example": {
+                        "message": "Cron expression updated successfully",
+                        "pipeline_name": "my-pipeline",
+                        "job_name": "my-schedule",
+                        "job_id": "123",
+                        "cron_expression": "0 0 12 * * ?",
+                    }
+                }
+            },
         },
         status.HTTP_404_NOT_FOUND: {
             "description": "Pipeline or schedule not found",
@@ -647,17 +713,7 @@ async def update_cron_expression_for_schedule(
     cron_expression: str = Query(..., description="New Quartz cron expression"),
     workspace_url: str = Depends(get_workspace_url),
 ) -> dict:
-    """
-    Update the cron expression for a scheduled job.
-
-    Args:
-        pipeline_name: Name of the pipeline
-        job_name: Name of the scheduled job to update
-        cron_expression: New Quartz cron expression (6 fields: sec min hour day-of-month month day-of-week)
-
-    Returns:
-        Success message with updated schedule details
-    """
+    """Set new cron on the named job for this pipeline."""
     logger.info(
         "Updating cron expression for schedule",
         pipeline_name=pipeline_name,
@@ -773,10 +829,22 @@ async def update_cron_expression_for_schedule(
 
 @ROUTER_DBRX_SCHEDULE.patch(
     "/pipelines/{pipeline_name}/schedules/{job_name}/timezone",
+    summary="Update schedule timezone",
+    description="Query time_zone (IANA). 409 if same as current.",
     responses={
         status.HTTP_200_OK: {
             "description": "Timezone updated successfully",
-            "content": {"application/json": {"example": {"message": "Timezone updated successfully"}}},
+            "content": {
+                "application/json": {
+                    "example": {
+                        "message": "Timezone updated successfully",
+                        "pipeline_name": "my-pipeline",
+                        "job_name": "my-schedule",
+                        "job_id": "123",
+                        "time_zone": "America/New_York",
+                    }
+                }
+            },
         },
         status.HTTP_404_NOT_FOUND: {
             "description": "Pipeline or schedule not found",
@@ -804,17 +872,7 @@ async def update_timezone_for_schedule(
     time_zone: str = Query(default="UTC", description="New timezone (e.g., 'America/New_York', 'UTC')"),
     workspace_url: str = Depends(get_workspace_url),
 ) -> dict:
-    """
-    Update the timezone for a scheduled job.
-
-    Args:
-        pipeline_name: Name of the pipeline
-        job_name: Name of the scheduled job to update
-        time_zone: New timezone for the schedule (default: "UTC")
-
-    Returns:
-        Success message with updated schedule details
-    """
+    """Set IANA timezone on the pipeline's schedule job."""
     logger.info(
         "Updating timezone for schedule",
         pipeline_name=pipeline_name,
@@ -925,10 +983,21 @@ async def update_timezone_for_schedule(
 
 @ROUTER_DBRX_SCHEDULE.delete(
     "/pipelines/{pipeline_name}/schedules/{job_name}",
+    summary="Delete one schedule job",
+    description="Deletes job by name for this pipeline; updates workflow DB schedule snapshot.",
     responses={
         status.HTTP_200_OK: {
             "description": "Schedule deleted successfully",
-            "content": {"application/json": {"example": {"message": "Schedule deleted successfully"}}},
+            "content": {
+                "application/json": {
+                    "example": {
+                        "message": "Schedule 'my-schedule' deleted successfully",
+                        "pipeline_name": "my-pipeline",
+                        "pipeline_id": "01234567-89ab-cdef-0123-456789abcdef",
+                        "job_name": "my-schedule",
+                    }
+                }
+            },
         },
         status.HTTP_404_NOT_FOUND: {
             "description": "Pipeline or schedule not found",
@@ -947,16 +1016,7 @@ async def delete_schedule_by_job_name(
     job_name: str,
     workspace_url: str = Depends(get_workspace_url),
 ) -> dict:
-    """
-    Delete a specific schedule for a pipeline by job name.
-
-    Args:
-        pipeline_name: Name of the pipeline
-        job_name: Name of the scheduled job to delete
-
-    Returns:
-        Success message confirming deletion
-    """
+    """Remove named schedule job from pipeline."""
     logger.info(
         "Deleting schedule for pipeline",
         pipeline_name=pipeline_name,
@@ -1048,10 +1108,20 @@ async def delete_schedule_by_job_name(
 
 @ROUTER_DBRX_SCHEDULE.delete(
     "/pipelines/{pipeline_name}/schedules",
+    summary="Delete all schedules for pipeline",
+    description="Passes through SDK result message when string; else generic success.",
     responses={
         status.HTTP_200_OK: {
             "description": "All schedules deleted successfully",
-            "content": {"application/json": {"example": {"message": "Deleted 3 schedule(s)"}}},
+            "content": {
+                "application/json": {
+                    "example": {
+                        "message": "Schedules deleted successfully",
+                        "pipeline_name": "my-pipeline",
+                        "pipeline_id": "01234567-89ab-cdef-0123-456789abcdef",
+                    }
+                }
+            },
         },
         status.HTTP_404_NOT_FOUND: {
             "description": "Pipeline not found",
@@ -1065,15 +1135,7 @@ async def delete_all_schedules_for_pipeline(
     pipeline_name: str,
     workspace_url: str = Depends(get_workspace_url),
 ) -> dict:
-    """
-    Delete all schedules for a pipeline.
-
-    Args:
-        pipeline_name: Name of the pipeline
-
-    Returns:
-        Success message with count of deleted schedules
-    """
+    """Delete every schedule job linked to the pipeline."""
     logger.info(
         "Deleting all schedules for pipeline",
         pipeline_name=pipeline_name,
@@ -1135,7 +1197,8 @@ async def delete_all_schedules_for_pipeline(
 
 @ROUTER_DBRX_SCHEDULE.put(
     "/pipelines/{pipeline_name}/schedules/{job_name}/notifications",
-    summary="Add Schedule Notifications",
+    summary="Add schedule notification recipients",
+    description="Append-only merge on job emails; validates AD groups when applicable. 409 if share-pack managed.",
     responses={
         status.HTTP_200_OK: {
             "description": "Notifications added successfully",
@@ -1144,7 +1207,7 @@ async def delete_all_schedules_for_pipeline(
                     "example": {
                         "message": "Notifications added successfully",
                         "pipeline_name": "my-pipeline",
-                        "job_id": 123456789,
+                        "job_id": "123456789",
                         "job_name": "my-pipeline-schedule",
                         "on_start": ["user@example.com"],
                         "on_success": [],
@@ -1183,26 +1246,7 @@ async def add_schedule_notifications_route(
     job_name: str = Path(..., min_length=1, description="Name of the scheduled job"),
     workspace_url: str = Depends(get_workspace_url),
 ) -> JSONResponse:
-    """
-    Append email / AD group notifications to a pipeline schedule.
-
-    Adds the provided recipients to the specified event-type lists.
-    Duplicates are silently skipped — existing recipients and their current
-    event-type subscriptions are **never** removed. Use the DELETE endpoint
-    to remove recipients explicitly.
-
-    **Default event types:** ``failure``, ``start``
-
-    **Validations performed:**
-    1. Pipeline exists in the workspace
-    2. Schedule (job) exists for the pipeline
-    3. AD group recipients exist in the workspace (emails accepted without lookup)
-
-    **Request body:**
-    - `email_notifications` — list of email addresses and/or AD group names to add
-    - `email_notification_type` — list of event types: `success`, `start`,
-      `failure` (default: `["failure", "start"]`)
-    """
+    """Merge recipients onto job notification lists (AddJobNotificationsRequest body)."""
     logger.info(
         "Adding notifications to pipeline schedule",
         pipeline_name=pipeline_name,
@@ -1294,7 +1338,8 @@ async def add_schedule_notifications_route(
 
 @ROUTER_DBRX_SCHEDULE.delete(
     "/pipelines/{pipeline_name}/schedules/{job_name}/notifications",
-    summary="Remove Schedule Notifications",
+    summary="Remove schedule notification recipients",
+    description="Omit email_notification_type to strip from all channels. 409 if share-pack managed.",
     responses={
         status.HTTP_200_OK: {
             "description": "Notifications removed successfully",
@@ -1303,7 +1348,7 @@ async def add_schedule_notifications_route(
                     "example": {
                         "message": "Notifications removed successfully",
                         "pipeline_name": "my-pipeline",
-                        "job_id": 123456789,
+                        "job_id": "123456789",
                         "job_name": "my-pipeline-schedule",
                         "on_start": [],
                         "on_success": [],
@@ -1334,24 +1379,7 @@ async def remove_schedule_notifications_route(
     job_name: str = Path(..., min_length=1, description="Name of the scheduled job"),
     workspace_url: str = Depends(get_workspace_url),
 ) -> JSONResponse:
-    """
-    Remove email / AD group notifications from a pipeline schedule.
-
-    When ``email_notification_type`` is provided, the recipients are removed
-    only from the specified event-type lists. When omitted, the recipients
-    are removed from **all** event-type lists (on_start, on_success,
-    on_failure). Matching is case-insensitive; recipients not currently
-    configured are silently skipped.
-
-    **Validations performed:**
-    1. Pipeline exists in the workspace
-    2. Schedule (job) exists for the pipeline
-
-    **Request body:**
-    - `email_notifications` — list of email addresses and/or AD group names to remove
-    - `email_notification_type` *(optional)* — list of event types to remove from:
-      `success`, `start`, `failure`. Omit to remove from all types.
-    """
+    """Remove recipients from job lists per RemoveJobNotificationsRequest."""
     logger.info(
         "Removing notifications from pipeline schedule",
         pipeline_name=pipeline_name,
@@ -1448,7 +1476,8 @@ async def remove_schedule_notifications_route(
 
 @ROUTER_DBRX_SCHEDULE.patch(
     "/pipelines/{pipeline_name}/schedules/{job_name}/pause",
-    summary="Pause / Unpause Pipeline Schedule",
+    summary="Pause or unpause pipeline schedule",
+    description="Body paused true/false. 409 if already in target state. Persists PAUSED vs CRON to workflow DB.",
     responses={
         status.HTTP_200_OK: {
             "description": "Schedule paused/unpaused successfully",
@@ -1457,7 +1486,7 @@ async def remove_schedule_notifications_route(
                     "example": {
                         "message": "Schedule paused successfully",
                         "pipeline_name": "my-pipeline",
-                        "job_id": 123456789,
+                        "job_id": "123456789",
                         "job_name": "my-pipeline-schedule",
                         "paused": True,
                         "cron_expression": "0 0 12 * * ?",
@@ -1494,20 +1523,7 @@ async def pause_or_unpause_pipeline_schedule(
     job_name: str = Path(..., min_length=1, description="Name of the scheduled job"),
     workspace_url: str = Depends(get_workspace_url),
 ) -> JSONResponse:
-    """
-    Pause or unpause a pipeline schedule.
-
-    Only pipeline schedules can be updated through this endpoint.
-    Non-pipeline jobs should use the Jobs API.
-
-    **Validations performed:**
-    1. Pipeline exists in the workspace
-    2. Schedule (job) exists for the pipeline
-    3. Schedule has an existing cron expression
-
-    **Request body:**
-    - `paused` — ``true`` to pause, ``false`` to unpause (default: ``true``)
-    """
+    """Toggle job pause_status when a cron schedule exists."""
     paused = pause_request.paused
 
     logger.info(

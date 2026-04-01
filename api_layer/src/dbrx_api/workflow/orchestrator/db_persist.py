@@ -828,7 +828,7 @@ async def persist_pipelines_to_db(
             # UPDATE must NEVER overwrite existing values with blanks/defaults.
             if action != "created" and current_before:
                 # notification_emails: DB column is "notification_list" (JSON string).
-                # New format: {"on_start": [...], "on_success": [...], "on_failure": [...]}
+                # New format: {"on_success": [...], "on_failure": [...]} (no on_start on pipeline rows)
                 # Legacy format: ["email1", "email2", ...]
                 _entry_notifs = entry.get("notification_emails")
                 _notif_is_empty = not _entry_notifs or (
@@ -842,10 +842,10 @@ async def persist_pipelines_to_db(
                         )
                         if _parsed_notifs:
                             if isinstance(_parsed_notifs, list):
+                                _lst = list(_parsed_notifs)
                                 _parsed_notifs = {
-                                    "on_start": list(_parsed_notifs),
-                                    "on_success": list(_parsed_notifs),
-                                    "on_failure": list(_parsed_notifs),
+                                    "on_success": list(_lst),
+                                    "on_failure": list(_lst),
                                 }
                             entry["notification_emails"] = _parsed_notifs
                     except (json.JSONDecodeError, TypeError, ValueError):
@@ -1289,12 +1289,14 @@ async def _sync_cross_share_job_entries(
                 # Databricks truth — all mutable fields from the entry just persisted
                 job_type=entry.get("job_type") or rec.get("job_type", "FULL_REFRESH"),
                 load_strategy=entry.get("load_strategy") or rec.get("load_strategy", "full_refresh"),
-                key_columns=entry.get("key_columns")
-                if entry.get("key_columns") is not None
-                else rec.get("key_columns", ""),
-                watermark_column=entry.get("watermark_column")
-                if entry.get("watermark_column") is not None
-                else rec.get("watermark_column", ""),
+                key_columns=(
+                    entry.get("key_columns") if entry.get("key_columns") is not None else rec.get("key_columns", "")
+                ),
+                watermark_column=(
+                    entry.get("watermark_column")
+                    if entry.get("watermark_column") is not None
+                    else rec.get("watermark_column", "")
+                ),
                 schedule_type=entry.get("schedule_type"),
                 cron_expression=entry.get("cron_expression", ""),
                 cron_timezone=entry.get("cron_timezone", "UTC"),

@@ -11,6 +11,8 @@ from typing import List
 from typing import Optional
 from typing import Union
 
+from dbrx_api.jobs.email_notification_types import normalize_email_notification_types
+from dbrx_api.jobs.email_notification_types import normalize_notification_dict_keys
 from pydantic import BaseModel
 from pydantic import Field
 from pydantic import field_validator
@@ -402,29 +404,29 @@ class PipelineConfig(BaseModel):
             return self
         return self
 
-    @field_validator("notification_type")
-    @classmethod
-    def validate_notification_type(cls, v: List[str]) -> List[str]:
-        """Validate notification types are valid event types."""
-        allowed = {"start", "failure", "success"}
-        invalid = [t for t in v if t not in allowed]
-        if invalid:
-            raise ValueError(f"Invalid notification_type(s): {invalid}. Allowed: {sorted(allowed)}")
-        return v
+    @model_validator(mode="after")
+    def normalize_notification_type_values(self) -> "PipelineConfig":
+        """Normalize ``notification_type`` to ``on_*`` (runs for defaults and user input)."""
+        try:
+            normalized = normalize_email_notification_types(self.notification_type)
+        except ValueError as exc:
+            raise ValueError(str(exc)) from exc
+        self.notification_type = normalized
+        return self
 
     @field_validator("notification_to_add")
     @classmethod
     def validate_notification_to_add(
         cls, v: Optional[Union[List[str], Dict[str, List[str]]]]
     ) -> Optional[Union[List[str], Dict[str, List[str]]]]:
-        """Validate notification_to_add. Accepts list or dict keyed by event type."""
+        """Validate notification_to_add. Accepts list or dict keyed by event type (short or on_* keys)."""
         if v is None:
             return v
         if isinstance(v, dict):
-            allowed_keys = {"on_failure", "on_start", "on_success"}
-            invalid = [k for k in v if k not in allowed_keys]
-            if invalid:
-                raise ValueError(f"Invalid notification_to_add key(s): {invalid}. Allowed: {sorted(allowed_keys)}")
+            try:
+                return normalize_notification_dict_keys(v)
+            except ValueError as exc:
+                raise ValueError(str(exc)) from exc
         return v
 
     @field_validator("notification_to_remove")
@@ -432,14 +434,14 @@ class PipelineConfig(BaseModel):
     def validate_notification_to_remove(
         cls, v: Optional[Union[List[str], Dict[str, List[str]]]]
     ) -> Optional[Union[List[str], Dict[str, List[str]]]]:
-        """Validate notification_to_remove. Accepts list or dict keyed by event type."""
+        """Validate notification_to_remove. Accepts list or dict keyed by event type (short or on_* keys)."""
         if v is None:
             return v
         if isinstance(v, dict):
-            allowed_keys = {"on_failure", "on_start", "on_success"}
-            invalid = [k for k in v if k not in allowed_keys]
-            if invalid:
-                raise ValueError(f"Invalid notification_to_remove key(s): {invalid}. Allowed: {sorted(allowed_keys)}")
+            try:
+                return normalize_notification_dict_keys(v)
+            except ValueError as exc:
+                raise ValueError(str(exc)) from exc
         return v
 
     @field_validator("name_prefix")

@@ -33,11 +33,7 @@ ROUTER_RECIPIENT = APIRouter(tags=["Recipients"])
 
 
 async def _resolve_contact_email_from_workspace(request: Request, workspace_url: str) -> Optional[str]:
-    """Resolve configurator email for the tenant owning this workspace URL.
-
-    Lookup: workspace_url → tenant_regions → tenant → configurator_team.
-    Returns comma-separated emails or None if not resolvable.
-    """
+    """Return comma-separated configurator_team emails for workspace URL, or None."""
     if not (hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None):
         return None
     try:
@@ -67,17 +63,7 @@ async def _sync_recipient_to_db(
     token_rotation_enabled: Optional[bool] = None,
     token_expires_on: Optional[datetime] = None,
 ) -> dict:
-    """Re-read recipient from Databricks and sync current state to workflow DB.
-
-    Retries once on failure before giving up. Returns sync status so callers
-    can surface drift via response headers.
-
-    Token-related overrides (when provided) are written to the recipients table;
-    when None, existing DB values are carried forward — making this idempotent.
-
-    Returns:
-        dict: ``{"synced": True/False, "error": str|None}``
-    """
+    """Upsert recipient from Databricks; optional token fields; one retry; returns synced and error."""
     if not (hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None):
         return {"synced": False, "error": "No DB pool configured"}
 
@@ -153,13 +139,7 @@ async def _sync_activation_token_to_db(
     token_expiry_in_days: Optional[int] = None,
     old_token_expire_in_seconds: int = 0,
 ) -> None:
-    """Best-effort: persist D2O activation token details to workflow DB.
-
-    When is_rotation=True, the previous ACTIVE token is marked ROTATED and a new
-    record is created.  ``token_expiry_in_days`` is written as-is; when None the
-    previous token record's value is carried forward.  ``old_token_expire_in_seconds``
-    is used to calculate the old token's actual expiry timestamp in the ROTATED record.
-    """
+    """Best-effort DB write for D2O tokens; rotation expires prior ACTIVE row."""
     if not (hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None):
         return
     try:
@@ -244,7 +224,7 @@ async def _send_d2o_activation_email(
     recipient_name: str,
     event_type: str = "NEW",
 ) -> None:
-    """Best-effort: send D2O activation URL email to configurators."""
+    """Send activation email when SendGrid and configurators resolve."""
     try:
         if not (hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None):
             return
@@ -330,7 +310,7 @@ async def _sync_activation_token_expiry_extension_to_db(
     recipient_name: str,
     expiration_time_in_days: int,
 ) -> None:
-    """Best-effort: update D2O activation token expiry when extended (no rotation)."""
+    """Best-effort DB update when token expiry is extended (no rotation)."""
     if not (hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None):
         return
     try:
@@ -399,10 +379,13 @@ async def _sync_activation_token_expiry_extension_to_db(
 
 @ROUTER_RECIPIENT.get(
     "/recipients/{recipient_name}",
+    summary="Get recipient by name",
+    description="Returns Databricks RecipientInfo.",
     responses={
+        status.HTTP_200_OK: {"description": "RecipientInfo"},
         status.HTTP_404_NOT_FOUND: {
-            "description": "Recipient not found",
-            "content": {"application/json": {"example": {"detail": "Recipient not found"}}},
+            "description": "Unknown recipient",
+            "content": {"application/json": {"example": {"detail": "Recipient not found: acme_client"}}},
         },
     },
 )
@@ -412,7 +395,7 @@ async def get_recipients(
     response: Response,
     workspace_url: str = Depends(get_workspace_url),
 ) -> RecipientInfo:
-    """Get a specific recipient by name."""
+    """Return RecipientInfo from Databricks."""
     logger.info(
         "Getting recipient by name",
         recipient_name=recipient_name,
@@ -452,14 +435,31 @@ async def get_recipients(
 
 @ROUTER_RECIPIENT.get(
     "/recipients",
+    summary="List recipients",
+    description="prefix and page_size optional. Empty result returns 200 with detail (not 204).",
     responses={
         status.HTTP_200_OK: {
-            "description": "Recipients fetched successfully",
+            "description": "GetRecipientsResponse or empty-detail JSON",
             "content": {
                 "application/json": {
-                    "example": {
-                        "Message": "Fetched 5 recipients!",
-                        "Recipient": [],
+                    "examples": {
+                        "with_rows": {
+                            "summary": "Has recipients",
+                            "value": {
+                                "Message": "Fetched 1 recipients!",
+                                "Recipient": [
+                                    {
+                                        "name": "acme_client",
+                                        "authentication_type": "TOKEN",
+                                        "owner": "service_principal_uuid",
+                                    }
+                                ],
+                            },
+                        },
+                        "empty": {
+                            "summary": "No match",
+                            "value": {"detail": "No recipients found for search criteria."},
+                        },
                     }
                 }
             },
@@ -472,7 +472,7 @@ async def list_recipients_all(
     query_params: GetRecipientsQueryParams = Depends(),
     workspace_url: str = Depends(get_workspace_url),
 ):
-    """List all recipients or with optional prefix filtering."""
+    """Return Message and Recipient list, or detail when none."""
     logger.info(
         "Listing recipients",
         prefix=query_params.prefix,
@@ -505,20 +505,24 @@ async def list_recipients_all(
 
 @ROUTER_RECIPIENT.delete(
     "/recipients/{recipient_name}",
+    summary="Delete recipient",
+    description="Databricks delete; soft-delete workflow rows and revoke D2O tokens when DB configured.",
     responses={
         status.HTTP_404_NOT_FOUND: {
             "description": "Recipient not found",
-            "content": {"application/json": {"example": {"detail": "Recipient not found"}}},
+            "content": {"application/json": {"example": {"detail": "Recipient not found: acme_client"}}},
         },
         status.HTTP_200_OK: {
-            "description": "Deleted Recipient successfully!",
-            "content": {"application/json": {"example": {"detail": "Deleted Recipient successfully!"}}},
+            "description": "Deleted",
+            "content": {"application/json": {"example": {"message": "Deleted Recipient successfully!"}}},
         },
         status.HTTP_403_FORBIDDEN: {
-            "description": "Permission denied to delete recipient",
+            "description": "Not owner",
             "content": {
                 "application/json": {
-                    "example": {"detail": "Permission denied to delete recipient as user is not the owner"}
+                    "example": {
+                        "detail": "Permission denied to delete recipient as user is not the owner: acme_client"
+                    }
                 }
             },
         },
@@ -529,7 +533,7 @@ async def delete_recipient_by_name(
     recipient_name: str,
     workspace_url: str = Depends(get_workspace_url),
 ):
-    """Delete a Recipient in Databricks and soft-delete in the workflow data model (audit trail)."""
+    """Hard-delete in Databricks; workflow soft-delete and token REVOKED when pool exists."""
     logger.info(
         "Deleting recipient",
         recipient_name=recipient_name,
@@ -608,14 +612,28 @@ async def delete_recipient_by_name(
 
 @ROUTER_RECIPIENT.post(
     "/recipients/d2d/{recipient_name}",
+    summary="Create D2D recipient",
+    description="Query: recipient_identifier (global metastore id), description, optional sharing_code.",
     responses={
         status.HTTP_201_CREATED: {
-            "description": "Recipients created successfully",
-            "content": {"application/json": {"example": {"Message": "Recipient created successfully!"}}},
+            "description": "RecipientInfo",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "name": "acme_client",
+                        "authentication_type": "DATABRICKS",
+                        "data_recipient_global_metastore_id": "azure:westus:uuid",
+                    }
+                }
+            },
         },
         status.HTTP_409_CONFLICT: {
-            "description": "Recipient already exists",
-            "content": {"application/json": {"example": {"Message": "Recipient already exists"}}},
+            "description": "Duplicate name or identifier",
+            "content": {"application/json": {"example": {"detail": "Recipient already exists: acme_client"}}},
+        },
+        status.HTTP_400_BAD_REQUEST: {
+            "description": "Invalid identifier",
+            "content": {"application/json": {"example": {"detail": "Invalid recipient_identifier: ..."}}},
         },
     },
 )
@@ -628,7 +646,7 @@ async def create_recipient_databricks_to_databricks(
     sharing_code: Optional[str] = None,
     workspace_url: str = Depends(get_workspace_url),
 ) -> RecipientInfo:
-    """Create a recipient for Databricks to Databricks sharing."""
+    """DATABRICKS auth; logs workflow row when pool configured."""
     logger.info(
         "Creating D2D recipient",
         recipient_name=recipient_name,
@@ -705,18 +723,30 @@ async def create_recipient_databricks_to_databricks(
 
 @ROUTER_RECIPIENT.post(
     "/recipients/d2o/{recipient_name}",
+    summary="Create D2O recipient",
+    description="TOKEN auth; optional ip_access_list (comma-separated). Activates token sync and optional email.",
     responses={
         status.HTTP_201_CREATED: {
-            "description": "Recipients created successfully",
-            "content": {"application/json": {"example": {"Message": "Recipient created successfully!"}}},
+            "description": "RecipientInfo",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "name": "external_client",
+                        "authentication_type": "TOKEN",
+                        "tokens": [],
+                    }
+                }
+            },
         },
         status.HTTP_409_CONFLICT: {
-            "description": "Recipient already exists",
-            "content": {"application/json": {"example": {"Message": "Recipient already exists"}}},
+            "description": "Name taken",
+            "content": {"application/json": {"example": {"detail": "Recipient already exists: external_client"}}},
         },
         status.HTTP_400_BAD_REQUEST: {
-            "description": "Invalid IP addresses or CIDR blocks",
-            "content": {"application/json": {"example": {"Message": "Invalid IP addresses or CIDR blocks"}}},
+            "description": "Invalid IPs",
+            "content": {
+                "application/json": {"example": {"detail": "Invalid IP addresses or CIDR blocks: bad-ip"}},
+            },
         },
     },
 )
@@ -731,7 +761,7 @@ async def create_recipient_databricks_to_opensharing(
     ),
     workspace_url: str = Depends(get_workspace_url),
 ) -> RecipientInfo:
-    """Create a recipient for Databricks to Databricks sharing."""
+    """TOKEN (open) recipient; persists activation token and may email configurators."""
     # Parse comma-delimited IP access list
     parsed_ip_list = None
     if ip_access_list:
@@ -829,16 +859,23 @@ async def create_recipient_databricks_to_opensharing(
 
 @ROUTER_RECIPIENT.put(
     "/recipients/{recipient_name}/tokens/rotate",
+    summary="Rotate D2O activation token",
+    description="Query expire_in_seconds (>=0) for old token lifetime. X-DB-Sync-Status if recipient sync fails.",
     responses={
+        status.HTTP_200_OK: {"description": "RecipientInfo with new token"},
         status.HTTP_404_NOT_FOUND: {
             "description": "Recipient not found",
-            "content": {"application/json": {"example": {"Message": "Recipient not found"}}},
+            "content": {"application/json": {"example": {"detail": "Recipient not found: acme_client"}}},
         },
         status.HTTP_400_BAD_REQUEST: {
-            "description": "expire_in_seconds must be a non-negative integer",
+            "description": "Validation or Databricks error",
             "content": {
-                "application/json": {"example": {"Message": "Iexpire_in_seconds must be a non-negative integer"}}
+                "application/json": {"example": {"detail": "expire_in_seconds must be a non-negative integer"}},
             },
+        },
+        status.HTTP_403_FORBIDDEN: {
+            "description": "Not allowed",
+            "content": {"application/json": {"example": {"detail": "Permission denied"}}},
         },
     },
 )
@@ -849,7 +886,7 @@ async def rotate_recipient_tokens(
     expire_in_seconds: int = 0,
     workspace_url: str = Depends(get_workspace_url),
 ) -> RecipientInfo:
-    """Rotate a recipient token for Databricks to opensharing protocol."""
+    """D2O only; syncs DB and activation token rows; may email ROTATED."""
     logger.info(
         "Rotating recipient token",
         recipient_name=recipient_name,
@@ -947,14 +984,21 @@ async def rotate_recipient_tokens(
 
 @ROUTER_RECIPIENT.put(
     "/recipients/{recipient_name}/ipaddress/add",
+    summary="Add IPs to D2O allow list",
+    description="Comma-separated CIDR or IPs in query ip_access_list. D2D recipients rejected.",
     responses={
+        status.HTTP_200_OK: {"description": "Updated RecipientInfo"},
         status.HTTP_404_NOT_FOUND: {
             "description": "Recipient not found",
-            "content": {"application/json": {"example": {"Message": "Recipient not found"}}},
+            "content": {"application/json": {"example": {"detail": "Recipient not found: acme_client"}}},
         },
         status.HTTP_400_BAD_REQUEST: {
-            "description": "IP access list cannot be empty",
-            "content": {"application/json": {"example": {"Message": "IP access list cannot be empty"}}},
+            "description": "Empty list, invalid IP, or D2D recipient",
+            "content": {"application/json": {"example": {"detail": "IP access list cannot be empty"}}},
+        },
+        status.HTTP_403_FORBIDDEN: {
+            "description": "Permission denied",
+            "content": {"application/json": {"example": {"detail": "Permission denied"}}},
         },
     },
 )
@@ -968,7 +1012,7 @@ async def add_client_ip_to_databricks_opensharing(
     ),
     workspace_url: str = Depends(get_workspace_url),
 ):
-    """Add IP to access list for Databricks to opensharing protocol."""
+    """Merge IPs into TOKEN recipient allow list; sync workflow DB."""
     # Parse comma-delimited IP access list
     parsed_ip_list = [ip.strip() for ip in ip_access_list.split(",") if ip.strip()]
 
@@ -1051,14 +1095,21 @@ async def add_client_ip_to_databricks_opensharing(
 
 @ROUTER_RECIPIENT.put(
     "/recipients/{recipient_name}/ipaddress/revoke",
+    summary="Remove IPs from D2O allow list",
+    description="IPs must exist on recipient or 404. D2D rejected.",
     responses={
+        status.HTTP_200_OK: {"description": "Updated RecipientInfo"},
         status.HTTP_404_NOT_FOUND: {
-            "description": "Recipient not found",
-            "content": {"application/json": {"example": {"Message": "Recipient not found"}}},
+            "description": "Recipient missing or IP not on list",
+            "content": {"application/json": {"example": {"detail": "Recipient not found: acme_client"}}},
         },
         status.HTTP_400_BAD_REQUEST: {
-            "description": "IP access list cannot be empty",
-            "content": {"application/json": {"example": {"Message": "IP access list cannot be empty"}}},
+            "description": "Empty list, bad IP, or D2D",
+            "content": {"application/json": {"example": {"detail": "IP access list cannot be empty"}}},
+        },
+        status.HTTP_403_FORBIDDEN: {
+            "description": "Permission denied",
+            "content": {"application/json": {"example": {"detail": "Permission denied"}}},
         },
     },
 )
@@ -1072,7 +1123,7 @@ async def revoke_client_ip_from_databricks_opensharing(
     ),
     workspace_url: str = Depends(get_workspace_url),
 ) -> RecipientInfo:
-    """revoke IP to access list for Databricks to opensharing protocol."""
+    """Remove IPs from TOKEN allow list; sync workflow DB."""
     # Parse comma-delimited IP access list
     parsed_ip_list = [ip.strip() for ip in ip_access_list.split(",") if ip.strip()]
 
@@ -1176,21 +1227,30 @@ async def revoke_client_ip_from_databricks_opensharing(
 
 @ROUTER_RECIPIENT.put(
     "/recipients/{recipient_name}/description/update",
+    summary="Update recipient comment",
+    description="Query parameter description must contain non-whitespace text.",
     responses={
+        status.HTTP_200_OK: {"description": "RecipientInfo"},
         status.HTTP_404_NOT_FOUND: {
             "description": "Recipient not found",
-            "content": {"application/json": {"example": {"Message": "Recipient not found"}}},
+            "content": {"application/json": {"example": {"detail": "Recipient not found: acme_client"}}},
         },
         status.HTTP_400_BAD_REQUEST: {
-            "description": "Description cannot be empty",
-            "content": {"application/json": {"example": {"Message": "Description cannot be empty"}}},
-        },
-        status.HTTP_403_FORBIDDEN: {
-            "description": "Permission denied to update description of recipient as user is not the owner",
+            "description": "Empty description",
             "content": {
                 "application/json": {
                     "example": {
-                        "Message": "Permission denied to update description of recipient as user is not the owner"
+                        "detail": "Description cannot be empty or contain only spaces, quotes, or a combination thereof"
+                    },
+                }
+            },
+        },
+        status.HTTP_403_FORBIDDEN: {
+            "description": "Not owner",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "detail": "Permission denied to update description of recipient: acme_client as user is not the owner"
                     }
                 }
             },
@@ -1204,7 +1264,7 @@ async def update_recipients_description(
     response: Response,
     workspace_url: str = Depends(get_workspace_url),
 ) -> RecipientInfo:
-    """Rotate a recipient token for Databricks to opensharing protocol."""
+    """Set recipient comment and optionally sync workflow DB."""
     logger.info(
         "Updating recipient description",
         recipient_name=recipient_name,
@@ -1264,16 +1324,43 @@ async def update_recipients_description(
 
 @ROUTER_RECIPIENT.put(
     "/recipients/{recipient_name}/expiration_time/update",
+    summary="Extend D2O token expiry",
+    description="Query expiration_time_in_days (positive). D2D rejected. May email EXTENDED; X-DB-Sync-Status if sync fails.",
     responses={
+        status.HTTP_200_OK: {"description": "RecipientInfo"},
         status.HTTP_404_NOT_FOUND: {
             "description": "Recipient not found",
-            "content": {"application/json": {"example": {"Message": "Recipient not found"}}},
+            "content": {"application/json": {"example": {"detail": "Recipient not found: acme_client"}}},
         },
         status.HTTP_400_BAD_REQUEST: {
-            "description": "Expiration time in days cannot be negative or empty or zero",
+            "description": "D2D or invalid days",
             "content": {
                 "application/json": {
-                    "example": {"Message": "Expiration time in days cannot be negative or empty or zero"}
+                    "examples": {
+                        "d2d": {
+                            "summary": "D2D recipient",
+                            "value": {
+                                "detail": (
+                                    "Cannot update expiration time for DATABRICKS to DATABRICKS type recipient. "
+                                    "Expiration time only works with TOKEN authentication."
+                                ),
+                            },
+                        },
+                        "invalid_days": {
+                            "summary": "Non-positive days",
+                            "value": {"detail": "Expiration time in days cannot be negative or empty"},
+                        },
+                    }
+                }
+            },
+        },
+        status.HTTP_403_FORBIDDEN: {
+            "description": "Not owner",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "detail": "Permission denied to update expiration time of recipient: acme_client as user is not the owner"
+                    }
                 }
             },
         },
@@ -1286,7 +1373,7 @@ async def update_recipients_expiration_time(
     response: Response,
     workspace_url: str = Depends(get_workspace_url),
 ) -> RecipientInfo:
-    """Expires a recipient token for Databricks to opensharing protocol."""
+    """TOKEN only; extends activation expiry and syncs DB."""
     logger.info(
         "Updating recipient expiration time",
         recipient_name=recipient_name,

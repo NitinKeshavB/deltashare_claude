@@ -33,14 +33,7 @@ ROUTER_SHARE = APIRouter(tags=["Shares"])
 
 
 async def _sync_share_to_db(request: Request, share_name: str, workspace_url: str) -> dict:
-    """Re-read share from Databricks and sync current state to workflow DB.
-
-    Retries once on failure before giving up. Returns sync status so callers
-    can surface drift via response headers.
-
-    Returns:
-        dict: ``{"synced": True/False, "error": str|None}``
-    """
+    """Re-read Databricks share and upsert workflow DB; one retry; returns synced flag and error."""
     if not (hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None):
         return {"synced": False, "error": "No DB pool configured"}
 
@@ -98,10 +91,13 @@ async def _sync_share_to_db(request: Request, share_name: str, workspace_url: st
 
 @ROUTER_SHARE.get(
     "/shares/{share_name}",
+    summary="Get share by name",
+    description="Returns Databricks ShareInfo for the named Delta Sharing share.",
     responses={
+        status.HTTP_200_OK: {"description": "Share metadata (ShareInfo)"},
         status.HTTP_404_NOT_FOUND: {
-            "description": "Share not found",
-            "content": {"application/json": {"example": {"detail": "Share not found"}}},
+            "description": "Unknown share",
+            "content": {"application/json": {"example": {"detail": "Share not found: finance_share"}}},
         },
     },
 )
@@ -111,7 +107,7 @@ async def get_shares_by_name(
     response: Response,
     workspace_url: str = Depends(get_workspace_url),
 ) -> ShareInfo:
-    """Retrieve detailed information for a specific Delta Sharing share by name."""
+    """Return SDK ShareInfo."""
     logger.info("Getting share by name", share_name=share_name, workspace_url=workspace_url)
     share = get_shares(share_name=share_name, dltshr_workspace_url=workspace_url)
 
@@ -135,20 +131,28 @@ async def get_shares_by_name(
 
 @ROUTER_SHARE.get(
     "/shares",
+    summary="List shares",
+    description="Optional prefix and page_size query params; empty result yields 204 with detail body.",
     responses={
         status.HTTP_200_OK: {
-            "description": "Shares fetched successfully",
+            "description": "GetSharesResponse",
             "content": {
                 "application/json": {
                     "example": {
-                        "Message": "Fetched 5 shares!",
-                        "Share": [],
+                        "Message": "Fetched 1 shares!",
+                        "Share": [
+                            {
+                                "name": "finance_share",
+                                "owner": "service_principal_uuid",
+                                "full_name": "finance_share",
+                            }
+                        ],
                     }
                 }
             },
         },
         status.HTTP_204_NO_CONTENT: {
-            "description": "No shares found for search criteria",
+            "description": "No matching shares",
             "content": {
                 "application/json": {
                     "example": {
@@ -165,7 +169,7 @@ async def list_shares_all_or_with_prefix(
     query_params: GetSharesQueryParams = Depends(),
     workspace_url: str = Depends(get_workspace_url),
 ):
-    """List all Delta Sharing shares with optional prefix filtering and pagination."""
+    """Return Message and Share list, or 204 if none."""
     logger.info(
         "Listing shares",
         prefix=query_params.prefix,
@@ -192,20 +196,22 @@ async def list_shares_all_or_with_prefix(
 
 @ROUTER_SHARE.delete(
     "/shares/{share_name}",
+    summary="Delete share",
+    description="Databricks delete plus soft-delete workflow DB rows when configured. Response body uses lowercase message.",
     responses={
         status.HTTP_404_NOT_FOUND: {
             "description": "Share not found",
-            "content": {"application/json": {"example": {"detail": "Share not found"}}},
+            "content": {"application/json": {"example": {"detail": "Share not found: finance_share"}}},
         },
         status.HTTP_200_OK: {
-            "description": "Deleted Share successfully!",
-            "content": {"application/json": {"example": {"detail": "Deleted Share successfully!"}}},
+            "description": "Deleted",
+            "content": {"application/json": {"example": {"message": "Deleted Share successfully!"}}},
         },
         status.HTTP_403_FORBIDDEN: {
-            "description": "Permission denied to delete share as user is not the owner",
+            "description": "Not owner",
             "content": {
                 "application/json": {
-                    "example": {"detail": "Permission denied to delete share as user is not the owner"}
+                    "example": {"detail": "Permission denied to delete share as user is not the owner: finance_share"}
                 }
             },
         },
@@ -216,7 +222,7 @@ async def delete_share_by_name(
     share_name: str,
     workspace_url: str = Depends(get_workspace_url),
 ):
-    """Permanently delete a Delta Sharing share and all its associated permissions."""
+    """Hard-delete share in Databricks; sync DB when pool exists."""
     logger.info(
         "Deleting share",
         share_name=share_name,
@@ -299,18 +305,33 @@ async def delete_share_by_name(
 
 @ROUTER_SHARE.post(
     "/shares/{share_name:path}",
+    summary="Create share",
+    description="Query: description (required), optional storage_root. Returns ShareInfo; X-DB-Sync-Status on workflow sync failure.",
     responses={
         status.HTTP_201_CREATED: {
-            "description": "Shares created successfully",
-            "content": {"application/json": {"example": {"Message": "Share created successfully!"}}},
+            "description": "ShareInfo body",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "name": "finance_share",
+                        "owner": "service_principal_uuid",
+                        "full_name": "finance_share",
+                        "comment": "optional",
+                    }
+                }
+            },
         },
         status.HTTP_409_CONFLICT: {
-            "description": "Share already exists",
-            "content": {"application/json": {"example": {"Message": "Share already exists"}}},
+            "description": "Name taken",
+            "content": {"application/json": {"example": {"detail": "Share already exists: finance_share"}}},
         },
         status.HTTP_400_BAD_REQUEST: {
-            "description": "Invalid share name",
-            "content": {"application/json": {"example": {"Message": "Invalid share name"}}},
+            "description": "Validation or Databricks name error",
+            "content": {
+                "application/json": {
+                    "example": {"detail": "Share name must be provided and cannot be empty."},
+                }
+            },
         },
     },
 )
@@ -325,7 +346,7 @@ async def create_share(
     ),
     workspace_url: str = Depends(get_workspace_url),
 ) -> ShareInfo:
-    """Create a new Delta Sharing share for Databricks-to-Databricks data sharing."""
+    """Create share; may set X-DB-Sync-Status: failed after success."""
     # Convert empty string to None for storage_root
     if storage_root is not None and storage_root.strip() == "":
         storage_root = None
@@ -398,14 +419,25 @@ async def create_share(
 
 @ROUTER_SHARE.put(
     "/shares/{share_name}/dataobject/add",
+    summary="Add tables, views, or schemas to share",
+    description="Body: AddDataObjectsRequest. Updates ShareInfo; X-DB-Sync-Status if domain sync fails.",
     responses={
+        status.HTTP_200_OK: {"description": "Updated ShareInfo"},
         status.HTTP_404_NOT_FOUND: {
-            "description": "Share not found",
-            "content": {"application/json": {"example": {"Message": "Share not found"}}},
+            "description": "Share or asset missing",
+            "content": {"application/json": {"example": {"detail": "Share not found: finance_share"}}},
         },
         status.HTTP_400_BAD_REQUEST: {
-            "description": "Data object already exists in share",
-            "content": {"application/json": {"example": {"Message": "Data object already exists in share"}}},
+            "description": "Invalid payload or generic failure",
+            "content": {"application/json": {"example": {"detail": "No data objects provided in request"}}},
+        },
+        status.HTTP_403_FORBIDDEN: {
+            "description": "Not allowed",
+            "content": {"application/json": {"example": {"detail": "Permission denied"}}},
+        },
+        status.HTTP_409_CONFLICT: {
+            "description": "Object already in share",
+            "content": {"application/json": {"example": {"detail": "Data object already exists in share"}}},
         },
     },
 )
@@ -425,7 +457,7 @@ async def add_data_objects_to_share(
     ),
     workspace_url: str = Depends(get_workspace_url),
 ) -> ShareInfo:
-    """Add data objects (tables, views, schemas) to an existing Delta Sharing share."""
+    """PATCH share assets via SDK; sync DB after success."""
     logger.info(
         "Adding data objects to share",
         share_name=share_name,
@@ -547,14 +579,21 @@ async def add_data_objects_to_share(
 
 @ROUTER_SHARE.put(
     "/shares/{share_name}/dataobject/revoke",
+    summary="Revoke tables, views, or schemas from share",
+    description="Same body shape as add. X-DB-Sync-Status if domain sync fails.",
     responses={
+        status.HTTP_200_OK: {"description": "Updated ShareInfo"},
         status.HTTP_404_NOT_FOUND: {
-            "description": "Share not found",
-            "content": {"application/json": {"example": {"Message": "Share not found"}}},
+            "description": "Share or object missing",
+            "content": {"application/json": {"example": {"detail": "Share not found: finance_share"}}},
         },
         status.HTTP_400_BAD_REQUEST: {
-            "description": "Failed to revoke data objects",
-            "content": {"application/json": {"example": {"Message": "Failed to revoke data objects"}}},
+            "description": "Validation error",
+            "content": {"application/json": {"example": {"detail": "No data objects provided in request"}}},
+        },
+        status.HTTP_403_FORBIDDEN: {
+            "description": "Not owner",
+            "content": {"application/json": {"example": {"detail": "Permission denied"}}},
         },
     },
 )
@@ -574,7 +613,7 @@ async def revoke_data_objects_from_share(
     ),
     workspace_url: str = Depends(get_workspace_url),
 ) -> ShareInfo:
-    """Remove data objects (tables, views, schemas) from a Delta Sharing share."""
+    """Remove assets; sync DB after success."""
     logger.info(
         "Revoking data objects from share",
         share_name=share_name,
@@ -643,18 +682,34 @@ async def revoke_data_objects_from_share(
 
 @ROUTER_SHARE.put(
     "/shares/{share_name}/recipients/add",
+    summary="Grant recipient access to share",
+    description="Query recipient_name. Returns UpdateSharePermissionsResponse; X-DB-Sync-Status on sync failure.",
     responses={
         status.HTTP_200_OK: {
-            "description": "Recipient added successfully",
+            "description": "Permissions updated",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "privilege_assignments": [],
+                    }
+                }
+            },
         },
         status.HTTP_404_NOT_FOUND: {
-            "description": "Share or recipient not found",
+            "description": "Unknown share or recipient",
+            "content": {"application/json": {"example": {"detail": "Recipient not found"}}},
         },
         status.HTTP_409_CONFLICT: {
-            "description": "Recipient already has access to share",
+            "description": "Already granted",
+            "content": {"application/json": {"example": {"detail": "Recipient already has access"}}},
         },
         status.HTTP_403_FORBIDDEN: {
-            "description": "Permission denied",
+            "description": "Not owner",
+            "content": {"application/json": {"example": {"detail": "Permission denied"}}},
+        },
+        status.HTTP_400_BAD_REQUEST: {
+            "description": "Other SDK error",
+            "content": {"application/json": {"example": {"detail": "Failed to add recipient"}}},
         },
     },
 )
@@ -665,7 +720,7 @@ async def add_recipient_to_share(
     response: Response,
     workspace_url: str = Depends(get_workspace_url),
 ) -> UpdateSharePermissionsResponse:
-    """Grant SELECT permission to a recipient for a Delta Sharing share."""
+    """Grant SELECT; sync share row in workflow DB."""
     logger.info(
         "Adding recipient to share",
         share_name=share_name,
@@ -726,18 +781,30 @@ async def add_recipient_to_share(
 
 @ROUTER_SHARE.put(
     "/shares/{share_name}/recipients/remove",
+    summary="Revoke recipient access to share",
+    description="Query recipient_name. X-DB-Sync-Status if workflow sync fails.",
     responses={
         status.HTTP_200_OK: {
-            "description": "Recipient removed successfully",
+            "description": "Permissions updated",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "privilege_assignments": [],
+                    }
+                }
+            },
         },
         status.HTTP_404_NOT_FOUND: {
-            "description": "Share or recipient not found",
-        },
-        status.HTTP_409_CONFLICT: {
-            "description": "Recipient already has access to share",
+            "description": "Share, recipient, or no access",
+            "content": {"application/json": {"example": {"detail": "Recipient does not have access"}}},
         },
         status.HTTP_403_FORBIDDEN: {
-            "description": "Permission denied",
+            "description": "Not owner",
+            "content": {"application/json": {"example": {"detail": "Permission denied"}}},
+        },
+        status.HTTP_400_BAD_REQUEST: {
+            "description": "Removal failed",
+            "content": {"application/json": {"example": {"detail": "Failed to remove recipient"}}},
         },
     },
 )
@@ -748,7 +815,7 @@ async def remove_recipients_from_share(
     response: Response,
     workspace_url: str = Depends(get_workspace_url),
 ) -> UpdateSharePermissionsResponse:
-    """Revoke SELECT permission from a recipient for a Delta Sharing share."""
+    """Revoke SELECT; sync share row in workflow DB."""
     logger.info(
         "Removing recipient from share",
         share_name=share_name,

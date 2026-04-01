@@ -2561,7 +2561,7 @@ class TestPipelineConfigNotificationTypes:
             **_BASE_PIPELINE_FIELDS,
             schedule={"cron": "0 0 2 * * ?", "timezone": "UTC"},
         )
-        assert cfg.notification_type == ["start", "failure", "success"]
+        assert cfg.notification_type == ["on_start", "on_failure", "on_success"]
 
     def test_notification_type_custom(self):
         cfg = PipelineConfig(
@@ -2569,10 +2569,18 @@ class TestPipelineConfigNotificationTypes:
             schedule={"cron": "0 0 2 * * ?", "timezone": "UTC"},
             notification_type=["failure"],
         )
-        assert cfg.notification_type == ["failure"]
+        assert cfg.notification_type == ["on_failure"]
+
+    def test_notification_type_on_form_accepted(self):
+        cfg = PipelineConfig(
+            **_BASE_PIPELINE_FIELDS,
+            schedule={"cron": "0 0 2 * * ?", "timezone": "UTC"},
+            notification_type=["on_success", "on_failure"],
+        )
+        assert cfg.notification_type == ["on_failure", "on_success"]
 
     def test_notification_type_invalid_rejected(self):
-        with pytest.raises(ValueError, match="Invalid notification_type"):
+        with pytest.raises(ValueError, match="Invalid notification event type"):
             PipelineConfig(
                 **_BASE_PIPELINE_FIELDS,
                 schedule={"cron": "0 0 2 * * ?", "timezone": "UTC"},
@@ -2588,12 +2596,20 @@ class TestPipelineConfigNotificationTypes:
         assert cfg.notification_to_remove == {"on_failure": ["old@jll.com"]}
 
     def test_notification_to_remove_invalid_key_rejected(self):
-        with pytest.raises(ValueError, match="Invalid notification_to_remove key"):
+        with pytest.raises(ValueError, match="Invalid notification dict key"):
             PipelineConfig(
                 **_BASE_PIPELINE_FIELDS,
                 schedule={"cron": "0 0 2 * * ?", "timezone": "UTC"},
                 notification_to_remove={"on_whatever": ["x@jll.com"]},
             )
+
+    def test_notification_to_remove_short_key_normalized(self):
+        cfg = PipelineConfig(
+            **_BASE_PIPELINE_FIELDS,
+            schedule={"cron": "0 0 2 * * ?", "timezone": "UTC"},
+            notification_to_remove={"failure": ["x@jll.com"]},
+        )
+        assert cfg.notification_to_remove == {"on_failure": ["x@jll.com"]}
 
 
 class TestUpdatePipelineScheduleNotifications:
@@ -2669,7 +2685,7 @@ class TestUpdatePipelineScheduleNotifications:
             dltshr_workspace_url="https://ws.test",
             job_id="job-123",
             email_notifications=["a@b.com"],
-            email_notification_type=["start", "failure"],
+            email_notification_type=["on_start", "on_failure"],
         )
 
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.remove_schedule_notifications")
@@ -2726,7 +2742,7 @@ class TestUpdatePipelineScheduleNotifications:
             dltshr_workspace_url="https://ws.test",
             job_id="job-456",
             email_notifications=["old@jll.com"],
-            email_notification_type=["failure"],
+            email_notification_type=["on_failure"],
         )
 
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_schedule_for_pipeline")
@@ -3460,7 +3476,7 @@ class TestNotificationToAdd:
             dltshr_workspace_url="https://ws.test",
             job_id="job-789",
             email_notifications=["base@jll.com", "appended@jll.com"],
-            email_notification_type=["failure"],
+            email_notification_type=["on_failure"],
         )
 
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
@@ -3539,8 +3555,9 @@ class TestNotificationToAdd:
 
         notifs = db_entry["notification_emails"]
         assert isinstance(notifs, dict), f"Expected structured dict, got {type(notifs)}"
-        assert "base@jll.com" in notifs["on_start"]
-        assert "extra@jll.com" in notifs["on_start"]
+        assert "on_start" not in notifs
+        assert "base@jll.com" in notifs["on_success"]
+        assert "extra@jll.com" in notifs["on_success"]
         assert "base@jll.com" in notifs["on_failure"]
         assert "extra@jll.com" in notifs["on_failure"]
 
@@ -4466,12 +4483,13 @@ class TestNotificationMigrationOnScheduleDelete:
             created_resources=created_resources,
         )
 
-        # Pipeline-level notifications should include schedule emails (structured dict)
+        # Pipeline DB snapshot omits on_start; success/failure channels carry migrated emails
         _notifs = db_entry["notification_emails"]
         assert isinstance(_notifs, dict)
-        assert "start@x.com" in _notifs["on_start"]
-        assert "success@x.com" in _notifs["on_start"]
-        assert "fail@x.com" in _notifs["on_start"]
+        assert "on_start" not in _notifs
+        for _e in ("start@x.com", "success@x.com", "fail@x.com"):
+            assert _e in _notifs["on_success"]
+            assert _e in _notifs["on_failure"]
 
         # update_pipeline_target_configuration should have been called with notifications
         call_kwargs = mock_update_config.call_args
@@ -4546,10 +4564,11 @@ class TestNotificationMigrationOnScheduleDelete:
 
         _notifs = db_entry["notification_emails"]
         assert isinstance(_notifs, dict)
-        assert "existing@x.com" in _notifs["on_start"]
-        assert "new@x.com" in _notifs["on_start"]
+        assert "on_start" not in _notifs
+        assert "existing@x.com" in _notifs["on_success"]
+        assert "new@x.com" in _notifs["on_success"]
         assert "to_drop@x.com" not in _notifs["on_failure"]
-        assert db_entry["schedule_type"] == "NONE"
+        assert db_entry["schedule_type"] == "PAUSED"
 
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.delete_schedule_for_pipeline")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
@@ -4610,10 +4629,10 @@ class TestNotificationMigrationOnScheduleDelete:
             created_resources=created_resources,
         )
 
-        # Append-only: notification merges with migrated schedule emails
+        # Append-only: notification merges with migrated schedule emails (no on_start in pipeline DB dict)
         _notifs = db_entry["notification_emails"]
         assert isinstance(_notifs, dict)
-        assert _notifs["on_start"] == ["old@x.com", "replace@x.com"]
+        assert "on_start" not in _notifs
         assert _notifs["on_success"] == ["old@x.com", "replace@x.com"]
         assert _notifs["on_failure"] == ["old@x.com", "replace@x.com"]
 
@@ -7233,11 +7252,11 @@ class TestStructuredNotificationInDbEntry:
 
         notifs = db_entry["notification_emails"]
         assert isinstance(notifs, dict), f"Expected dict, got {type(notifs)}"
-        assert "on_start" in notifs
+        assert "on_start" not in notifs
         assert "on_success" in notifs
         assert "on_failure" in notifs
-        assert "alice@jll.com" in notifs["on_start"]
-        assert "bob@jll.com" in notifs["on_start"]
+        assert "alice@jll.com" in notifs["on_success"]
+        assert "bob@jll.com" in notifs["on_success"]
 
     # ── Continuous path with notification_to_remove ───────────────────────
 
@@ -7285,7 +7304,7 @@ class TestStructuredNotificationInDbEntry:
         notifs = db_entry["notification_emails"]
         assert isinstance(notifs, dict)
         assert "bob@jll.com" not in notifs["on_failure"]
-        assert "alice@jll.com" in notifs["on_start"]
+        assert "alice@jll.com" in notifs["on_success"]
 
     # ── Schedule-remove path ─────────────────────────────────────────────────
 
@@ -7341,7 +7360,7 @@ class TestStructuredNotificationInDbEntry:
 
         notifs = db_entry["notification_emails"]
         assert isinstance(notifs, dict)
-        assert "admin@jll.com" in notifs["on_start"]
+        assert "on_start" not in notifs
         assert "admin@jll.com" in notifs["on_failure"]
 
     # ── Main schedule path with add + remove reflecting actual state ──────
@@ -7458,22 +7477,22 @@ class TestStructuredNotificationInDbEntry:
         }
 
     def test_build_pipeline_notification_structured(self):
-        """_build_pipeline_notification_structured replicates emails to all types."""
+        """Default maps emails to on_success and on_failure only (sparse, no on_start)."""
         from dbrx_api.workflow.orchestrator.pipeline_flow import _build_pipeline_notification_structured
 
         result = _build_pipeline_notification_structured(["x@jll.com", "y@jll.com"])
         assert result == {
-            "on_start": ["x@jll.com", "y@jll.com"],
             "on_success": ["x@jll.com", "y@jll.com"],
             "on_failure": ["x@jll.com", "y@jll.com"],
         }
+        assert "on_start" not in result
 
     def test_build_pipeline_notification_structured_empty(self):
-        """Empty list produces empty per-type lists."""
+        """Empty recipient list yields empty dict."""
         from dbrx_api.workflow.orchestrator.pipeline_flow import _build_pipeline_notification_structured
 
         result = _build_pipeline_notification_structured([])
-        assert result == {"on_start": [], "on_success": [], "on_failure": []}
+        assert result == {}
 
 
 class TestNotificationCarryForwardInDbPersist:
@@ -7494,14 +7513,14 @@ class TestNotificationCarryForwardInDbPersist:
 
         _parsed = json.loads(raw_notifs)
         if isinstance(_parsed, list):
+            _lst = list(_parsed)
             _parsed = {
-                "on_start": list(_parsed),
-                "on_success": list(_parsed),
-                "on_failure": list(_parsed),
+                "on_success": list(_lst),
+                "on_failure": list(_lst),
             }
         entry["notification_emails"] = _parsed
 
-        assert entry["notification_emails"]["on_start"] == ["old@jll.com", "admin@jll.com"]
+        assert "on_start" not in entry["notification_emails"]
         assert entry["notification_emails"]["on_failure"] == ["old@jll.com", "admin@jll.com"]
 
     def test_new_dict_format_carried_forward_unchanged(self):
@@ -7630,8 +7649,9 @@ class TestNotificationToAddDuringModeSwitch:
 
         _notifs = db_entry["notification_emails"]
         assert isinstance(_notifs, dict)
-        assert "new_user@jll.com" in _notifs["on_start"], f"Missing new_user in DB: {_notifs}"
-        assert "existing@jll.com" in _notifs["on_start"]
+        assert "on_start" not in _notifs
+        assert "new_user@jll.com" in _notifs["on_success"], f"Missing new_user in DB: {_notifs}"
+        assert "existing@jll.com" in _notifs["on_success"]
 
         # Verify Databricks was updated with the new email in pipeline notifications
         update_kwargs = mock_update.call_args
@@ -7680,8 +7700,9 @@ class TestNotificationToAddDuringModeSwitch:
 
         _notifs = db_entry["notification_emails"]
         assert isinstance(_notifs, dict)
-        assert "new_ops@jll.com" in _notifs["on_start"], f"Missing new_ops in DB: {_notifs}"
-        assert "admin@jll.com" in _notifs["on_start"]
+        assert "on_start" not in _notifs
+        assert "new_ops@jll.com" in _notifs["on_success"], f"Missing new_ops in DB: {_notifs}"
+        assert "admin@jll.com" in _notifs["on_success"]
 
         # Verify Databricks pipeline was updated with the merged list
         update_kwargs = mock_update.call_args

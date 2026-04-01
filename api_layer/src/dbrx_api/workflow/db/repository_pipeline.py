@@ -13,10 +13,35 @@ from uuid import UUID
 from uuid import uuid4
 
 import asyncpg
+from dbrx_api.workflow.db.pipeline_notification_structured import NOTIFICATION_STRUCTURED_KEYS
 from dbrx_api.workflow.db.repository_base import BaseRepository
 from dbrx_api.workflow.db.scd2 import _normalize_row
 
 NotificationData = Union[List[str], Dict[str, List[str]], None]
+
+
+def _normalize_schedule_notification_list_for_db(data: NotificationData) -> Any:
+    """Normalize ``notification_list`` from job/schedule snapshots; keeps ``on_start``."""
+    if data is None:
+        return _normalize_json_data({})
+    if isinstance(data, list):
+        return _normalize_json_data(data)
+    if isinstance(data, dict):
+        structured = {k: list(data.get(k) or []) for k in NOTIFICATION_STRUCTURED_KEYS}
+        return _normalize_json_data(structured)
+    return _normalize_json_data(data)
+
+
+def _normalize_notification_list_for_db(data: NotificationData) -> Any:
+    """Sanitize ``on_*`` payloads for ``notification_list`` (drops ``on_start``)."""
+    from dbrx_api.workflow.db.pipeline_notification_structured import notification_list_for_pipeline_db
+
+    if data is None:
+        return _normalize_json_data({})
+    sanitized = notification_list_for_pipeline_db(data)
+    if sanitized is None:
+        return _normalize_json_data({})
+    return _normalize_json_data(sanitized)
 
 
 def _normalize_json_data(data: Any) -> Any:
@@ -112,7 +137,7 @@ class PipelineRepository(BaseRepository):
             "serverless": serverless,
             "cluster_config": _normalize_json_data(cluster_config) if cluster_config else None,
             "tags": _normalize_json_data(tags or {}),
-            "notification_list": _normalize_json_data(_notif_default),
+            "notification_list": _normalize_notification_list_for_db(_notif_default),
             "is_deleted": False,
             "request_source": "share_pack",
         }
@@ -192,7 +217,7 @@ class PipelineRepository(BaseRepository):
             "serverless": serverless,
             "cluster_config": _normalize_json_data(cluster_config) if cluster_config else None,
             "tags": _normalize_json_data(tags or {}),
-            "notification_list": _normalize_json_data(_notif_default),
+            "notification_list": _normalize_notification_list_for_db(_notif_default),
             "is_deleted": False,
             "request_source": "share_pack",
         }
@@ -297,11 +322,10 @@ class PipelineRepository(BaseRepository):
         else:
             _tags_prev = prev.get("tags")
             _tags = _normalize_json_data(_tags_prev) if _tags_prev is not None else _normalize_json_data({})
-        if notification_emails is not None:
-            _notif = _normalize_json_data(notification_emails)
-        else:
-            _notif_prev = prev.get("notification_list")
-            _notif = _normalize_json_data(_notif_prev) if _notif_prev is not None else _normalize_json_data({})
+        _notif_src: NotificationData = (
+            notification_emails if notification_emails is not None else prev.get("notification_list")
+        )
+        _notif = _normalize_notification_list_for_db(_notif_src)
 
         fields: Dict[str, Any] = {
             "share_pack_id": prev.get("share_pack_id"),
@@ -458,7 +482,7 @@ class PipelineRepository(BaseRepository):
         if schedule_type is not None:
             fields["schedule_type"] = schedule_type
         if notification_list is not None:
-            fields["notification_list"] = _normalize_json_data(notification_list)
+            fields["notification_list"] = _normalize_schedule_notification_list_for_db(notification_list)
         if tags is not None:
             fields["tags"] = _normalize_json_data(tags)
         await self.create_or_update(

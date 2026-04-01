@@ -20,13 +20,22 @@ from dbrx_api.jobs.dbrx_pipelines import merge_pipeline_tags_from_get_response
 from dbrx_api.jobs.dbrx_pipelines import pipeline_full_refresh as pipeline_full_refresh_sdk
 from dbrx_api.jobs.dbrx_pipelines import update_pipeline_continuous_with_compute_policy_disable
 from dbrx_api.jobs.dbrx_pipelines import update_pipeline_continuous_with_compute_policy_enable
+from dbrx_api.jobs.dbrx_pipelines import update_pipeline_notifications as update_pipeline_notifications_sdk
 from dbrx_api.jobs.dbrx_pipelines import update_pipeline_target_configuration as update_pipeline_configuration_sdk
+from dbrx_api.jobs.dbrx_schedule import add_schedule_notifications as add_schedule_notifications_sdk
+from dbrx_api.jobs.dbrx_schedule import list_schedules as list_schedules_sdk
+from dbrx_api.jobs.dbrx_schedule import pause_schedule as pause_schedule_sdk
+from dbrx_api.jobs.dbrx_schedule import remove_schedule_notifications as remove_schedule_notifications_sdk
+from dbrx_api.jobs.email_notification_types import pipeline_notification_emails_by_channel
 from dbrx_api.schemas.schemas import CreatePipelineRequest
 from dbrx_api.schemas.schemas import GetPipelinesQueryParams
 from dbrx_api.schemas.schemas import UpdatePipelineConfigurationModel
 from dbrx_api.schemas.schemas import UpdatePipelineContinuousModel
 from dbrx_api.schemas.schemas import UpdatePipelineLibrariesModel
 from dbrx_api.schemas.schemas import UpdatePipelineNotificationsModel
+from dbrx_api.workflow.db.pipeline_notification_structured import collect_schedule_notification_structured
+from dbrx_api.workflow.db.pipeline_notification_structured import pipeline_notifications_from_get_spec
+from dbrx_api.workflow.db.pipeline_notification_structured import structured_dict_to_pipeline_notifications
 from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
 from fastapi import APIRouter
 from fastapi import Depends
@@ -124,11 +133,27 @@ async def _pipeline_notifications_from_spec_or_db(
     ]
 
 
-async def _sync_pipeline_to_db(request: Request, pipeline_name: str, workspace_url: str) -> dict:
+async def _sync_pipeline_to_db(
+    request: Request,
+    pipeline_name: str,
+    workspace_url: str,
+    *,
+    schedule_type_override: Optional[str] = None,
+    notification_list_override: Optional[dict[str, list[str]]] = None,
+) -> dict:
     """Re-read pipeline from Databricks and sync current state to workflow DB.
 
     Retries once on failure before giving up. Returns sync status so callers
     can surface drift via response headers.
+
+    Args:
+        schedule_type_override: When set (e.g. ``CONTINUOUS``, ``CRON``, ``NO_SCHEDULE``),
+            stored as ``schedule_type`` instead of inferring from spec alone.
+            When omitted and the pipeline is not continuous, a schedule job listing
+            is used: ``CRON`` if a pipeline-linked job exists, else ``NO_SCHEDULE``.
+        notification_list_override: When set, persisted as ``notification_list`` exactly
+            (e.g. schedule-derived structured dict). Skips parsing pipeline GET alerts for
+            this field so ``on_start`` and job-owned lists are not dropped.
 
     Returns:
         dict: ``{"synced": True/False, "error": str|None}``
@@ -166,29 +191,38 @@ async def _sync_pipeline_to_db(request: Request, pipeline_name: str, workspace_u
             # Databricks often omits tags on GET after compute changes even when they still apply.
             tags_merged = _tags_from_databricks_get_response(full)
             tags_for_upsert: dict[str, str] | None = tags_merged if tags_merged else None
-            # Build structured notification dict matching share pack YAML format
-            from dbrx_api.workflow.db.pipeline_notification_structured import pipeline_notifications_from_get_spec
 
-            notif_structured = pipeline_notifications_from_get_spec(
-                full.spec.notifications if full.spec else None,
-            )
-            # on_start: DLT has no start alert — carry forward from DB so YAML/API start lists aren't wiped
-            try:
-                _sync_db_rows = await repo.list_by_pipeline_name(pipeline_name)
-                if _sync_db_rows:
-                    _matched_row = next(
-                        (r for r in _sync_db_rows if str(r.get("databricks_pipeline_id", "")) == pipeline.pipeline_id),
-                        _sync_db_rows[0],
-                    )
-                    _sync_current = await repo.get_current(_matched_row[repo.entity_id_col])
-                    if _sync_current:
-                        _db_notif = _sync_current.get("notification_list") or {}
-                        if isinstance(_db_notif, dict) and _db_notif.get("on_start"):
-                            notif_structured["on_start"] = _db_notif["on_start"]
-            except Exception:
-                pass  # carry-forward best-effort; don't block sync
-            # Empty structured dict must not wipe DB: None triggers carry-forward in create_or_upsert_from_api
-            notif_for_upsert: dict | list | None = notif_structured if any(notif_structured.values()) else None
+            if notification_list_override is not None:
+                notif_for_upsert: dict[str, list[str]] | None = {
+                    "on_success": list(notification_list_override.get("on_success") or []),
+                    "on_failure": list(notification_list_override.get("on_failure") or []),
+                    "on_start": list(notification_list_override.get("on_start") or []),
+                }
+            else:
+                notif_structured = pipeline_notifications_from_get_spec(
+                    full.spec.notifications if full.spec else None,
+                )
+                # on_start: DLT has no start alert — carry forward from DB so YAML/API start lists aren't wiped
+                try:
+                    _sync_db_rows = await repo.list_by_pipeline_name(pipeline_name)
+                    if _sync_db_rows:
+                        _matched_row = next(
+                            (
+                                r
+                                for r in _sync_db_rows
+                                if str(r.get("databricks_pipeline_id", "")) == pipeline.pipeline_id
+                            ),
+                            _sync_db_rows[0],
+                        )
+                        _sync_current = await repo.get_current(_matched_row[repo.entity_id_col])
+                        if _sync_current:
+                            _db_notif = _sync_current.get("notification_list") or {}
+                            if isinstance(_db_notif, dict) and _db_notif.get("on_start"):
+                                notif_structured["on_start"] = _db_notif["on_start"]
+                except Exception:
+                    pass  # carry-forward best-effort; don't block sync
+                # Empty structured dict must not wipe DB: None triggers carry-forward in create_or_upsert_from_api
+                notif_for_upsert = notif_structured if any(notif_structured.values()) else None
             cluster_config: Optional[dict] = None
             if not serverless and full.spec and full.spec.clusters:
                 for cl in full.spec.clusters:
@@ -202,15 +236,28 @@ async def _sync_pipeline_to_db(request: Request, pipeline_name: str, workspace_u
                             cluster_config["min_workers"] = getattr(cl.autoscale, "min_workers", 1)
                             cluster_config["max_workers"] = getattr(cl.autoscale, "max_workers", 5)
                         break
-            # Detect schedule type from Databricks (continuous vs triggered).
-            # Non-continuous pipelines must map to CRON even when spec.trigger is absent
-            # (manual / not-yet-scheduled); otherwise carry-forward would leave CONTINUOUS in DB.
+            # Schedule type: explicit override, else CONTINUOUS from spec, else CRON vs NO_SCHEDULE
+            # from pipeline-linked jobs (avoid forcing CRON when no schedule exists).
             schedule_type: Optional[str] = None
-            if full.spec:
+            if schedule_type_override is not None:
+                schedule_type = schedule_type_override
+            elif full.spec:
                 if bool(getattr(full.spec, "continuous", False)):
                     schedule_type = "CONTINUOUS"
                 else:
-                    schedule_type = "CRON"
+                    try:
+                        _jobs = list_schedules_sdk(
+                            dltshr_workspace_url=workspace_url,
+                            pipeline_id=pipeline.pipeline_id,
+                        )
+                        schedule_type = "CRON" if _jobs else "NO_SCHEDULE"
+                    except Exception as _sched_list_err:
+                        logger.warning(
+                            "Could not list schedules for DB schedule_type inference; defaulting to CRON",
+                            pipeline_name=pipeline_name,
+                            error=str(_sched_list_err),
+                        )
+                        schedule_type = "CRON"
             # schedule_type=None only when spec missing → carry forward from DB
             await repo.create_or_upsert_from_api(
                 pipeline_name=pipeline_name,
@@ -242,6 +289,101 @@ async def _sync_pipeline_to_db(request: Request, pipeline_name: str, workspace_u
             else:
                 logger.error(
                     "DB sync failed for pipeline after %d attempts — Databricks and DB may be out of sync",
+                    max_attempts,
+                    pipeline_name=pipeline_name,
+                    error=last_error,
+                )
+
+    return {"synced": False, "error": last_error}
+
+
+async def _sync_pipeline_notifications_to_db(
+    request: Request,
+    pipeline_name: str,
+    workspace_url: str,
+    merged_structured: dict[str, list[str]],
+    *,
+    schedule_type: Optional[str] = None,
+) -> dict:
+    """Sync notification structure to DB from API merge results (add/remove).
+
+    ``on_start`` is omitted when persisting: ``PipelineRepository`` stores only
+    ``on_success`` / ``on_failure`` on pipeline rows; schedule jobs still carry
+    start notifications in Databricks separately.
+
+    Args:
+        request: FastAPI request
+        pipeline_name: Name of the pipeline
+        workspace_url: Databricks workspace URL
+        merged_structured: Per-channel email lists from notification add/remove
+        schedule_type: When set, stored as ``schedule_type`` on upsert (else carry forward)
+
+    Returns:
+        dict: {"synced": True/False, "error": str|None}
+    """
+    if not (hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None):
+        return {"synced": False, "error": "No DB pool configured"}
+
+    import asyncio
+
+    max_attempts = 2
+    last_error = None
+
+    for attempt in range(1, max_attempts + 1):
+        try:
+            from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
+
+            repo = PipelineRepository(request.app.state.domain_db_pool.pool)
+
+            # Find the pipeline in the database
+            pipeline_rows = await repo.list_by_pipeline_name(pipeline_name)
+            if not pipeline_rows:
+                return {"synced": False, "error": f"Pipeline '{pipeline_name}' not found in DB"}
+
+            # Get the current record to update
+            pipeline_row = pipeline_rows[0]  # Take the first match
+            current_record = await repo.get_current(pipeline_row[repo.entity_id_col])
+            if not current_record:
+                return {"synced": False, "error": f"No current record found for pipeline '{pipeline_name}'"}
+
+            # Update only the notification_list field with our merged_structured data
+            await repo.create_or_upsert_from_api(
+                pipeline_name=pipeline_name,
+                databricks_pipeline_id=current_record.get("databricks_pipeline_id"),
+                source_table=current_record.get("source_table"),
+                target_table=current_record.get("target_table"),
+                serverless=current_record.get("serverless"),
+                cluster_config=current_record.get("cluster_config"),
+                key_columns=current_record.get("key_columns"),
+                scd_type=current_record.get("scd_type"),
+                schedule_type=schedule_type if schedule_type is not None else current_record.get("schedule_type"),
+                tags=None,  # Don't update tags, just notifications
+                notification_emails=merged_structured,
+                created_by="api",
+            )
+
+            logger.info(
+                "Synced pipeline notifications to workflow DB",
+                pipeline_name=pipeline_name,
+                notifications=merged_structured,
+                schedule_type=schedule_type,
+            )
+            return {"synced": True, "error": None}
+
+        except Exception as db_err:
+            last_error = str(db_err)
+            if attempt < max_attempts:
+                logger.warning(
+                    "DB notification sync failed (attempt %d/%d), retrying...",
+                    attempt,
+                    max_attempts,
+                    pipeline_name=pipeline_name,
+                    error=last_error,
+                )
+                await asyncio.sleep(1)
+            else:
+                logger.error(
+                    "DB notification sync failed after %d attempts",
                     max_attempts,
                     pipeline_name=pipeline_name,
                     error=last_error,
@@ -336,10 +478,15 @@ async def _require_not_share_pack_pipeline(
 
 @ROUTER_DBRX_PIPELINES.get(
     "/pipelines/{pipeline_name}",
+    summary="Get DLT pipeline by name",
+    description="Returns Databricks GetPipelineResponse (spec, state, libraries, tags).",
     responses={
+        status.HTTP_200_OK: {"description": "GetPipelineResponse body"},
         status.HTTP_404_NOT_FOUND: {
             "description": "Pipeline not found",
-            "content": {"application/json": {"example": {"detail": "Pipeline not found"}}},
+            "content": {
+                "application/json": {"example": {"detail": "Pipeline not found: my-pipeline"}},
+            },
         },
         status.HTTP_400_BAD_REQUEST: {
             "description": "Invalid pipeline name",
@@ -355,7 +502,7 @@ async def get_pipeline_by_name(
     pipeline_name: str = Path(..., min_length=1, description="Name of the pipeline (cannot be empty)"),
     workspace_url: str = Depends(get_workspace_url),
 ) -> GetPipelineResponse:
-    """Get a specific pipeline by name."""
+    """Return full DLT pipeline definition from Databricks."""
     # Validate no leading or trailing spaces
     if pipeline_name != pipeline_name.strip():
         logger.warning(
@@ -401,14 +548,31 @@ async def get_pipeline_by_name(
 
 @ROUTER_DBRX_PIPELINES.get(
     "/pipelines",
+    summary="List DLT pipelines",
+    description="Optional search_string filter and page_size. Empty result is 200 with detail (not 204).",
     responses={
         status.HTTP_200_OK: {
-            "description": "Pipelines fetched successfully",
+            "description": "Message + Pipeline list, or empty-detail JSON",
             "content": {
                 "application/json": {
-                    "example": {
-                        "Message": "Fetched 5 pipelines!",
-                        "Pipeline": [],
+                    "examples": {
+                        "with_rows": {
+                            "summary": "Has pipelines",
+                            "value": {
+                                "Message": "Fetched 1 pipelines!",
+                                "Pipeline": [
+                                    {
+                                        "pipeline_id": "01234567-89ab-cdef-0123-456789abcdef",
+                                        "name": "my_scd2_pipeline",
+                                        "state": "IDLE",
+                                    }
+                                ],
+                            },
+                        },
+                        "empty": {
+                            "summary": "No match",
+                            "value": {"detail": "No pipelines found for search criteria."},
+                        },
                     }
                 }
             },
@@ -421,7 +585,7 @@ async def list_pipelines_all(
     query_params: GetPipelinesQueryParams = Depends(),
     workspace_url: str = Depends(get_workspace_url),
 ):
-    """List all pipelines or with optional prefix filtering."""
+    """Return Message and Pipeline list, or detail when none."""
     logger.info(
         "Listing pipelines",
         page_size=query_params.page_size,
@@ -453,15 +617,45 @@ async def list_pipelines_all(
 
 @ROUTER_DBRX_PIPELINES.post(
     "/pipelines/{pipeline_name}",
-    summary="Create DLT Pipeline",
+    summary="Create DLT pipeline",
+    description=(
+        "Serverless or cluster per body. Target collision check when workflow DB is configured. "
+        "X-DB-Sync-Status=failed if domain upsert fails after Databricks create."
+    ),
     responses={
         status.HTTP_201_CREATED: {
-            "description": "Pipeline created successfully",
-            "content": {"application/json": {"example": {"Message": "Pipeline created successfully!"}}},
+            "description": "Databricks create response (serialized CreatePipelineResponse)",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "pipeline_id": "01234567-89ab-cdef-0123-456789abcdef",
+                        "name": "my_scd2_pipeline",
+                        "state": "IDLE",
+                    }
+                }
+            },
         },
         status.HTTP_409_CONFLICT: {
-            "description": "Pipeline already exists",
-            "content": {"application/json": {"example": {"Message": "Pipeline already exists"}}},
+            "description": "Name or target already in use",
+            "content": {
+                "application/json": {
+                    "examples": {
+                        "exists": {
+                            "summary": "Duplicate name",
+                            "value": {"detail": "Pipeline already exists: my_scd2_pipeline"},
+                        },
+                        "target": {
+                            "summary": "Target collision",
+                            "value": {
+                                "detail": (
+                                    "A pipeline already exists for target asset 'ext.ext_schema.t': "
+                                    "'other_pl'. Use a different target_table or delete the existing pipeline."
+                                )
+                            },
+                        },
+                    }
+                }
+            },
         },
         status.HTTP_400_BAD_REQUEST: {
             "description": "Invalid pipeline name",
@@ -494,9 +688,7 @@ async def create_dlt_pipeline(
     pipeline_name: str = Path(..., min_length=1, description="Name of the pipeline (cannot be empty)"),
     workspace_url: str = Depends(get_workspace_url),
 ) -> Union[CreatePipelineResponse, GetPipelineResponse]:
-    """
-    Create a new DLT pipeline with validated configuration.
-    """
+    """Create DLT pipeline from body; persists initial row to workflow DB when configured."""
     # Validate no leading or trailing spaces
     if pipeline_name != pipeline_name.strip():
         logger.warning(
@@ -575,6 +767,7 @@ async def create_dlt_pipeline(
             tags=create_request.tags,
             serverless=True,
             continuous=create_request.continuous,
+            notification_types=create_request.notification_type,
         )
     else:
         cluster_config_dict = create_request.cluster_config.model_dump() if create_request.cluster_config else None
@@ -592,6 +785,7 @@ async def create_dlt_pipeline(
             notifications_list=create_request.notifications_list,
             tags=create_request.tags,
             cluster_config=cluster_config_dict,
+            notification_types=create_request.notification_type,
         )
 
     if isinstance(pipeline, str):
@@ -616,7 +810,7 @@ async def create_dlt_pipeline(
             _keys = config.get("pipelines.keys", "") or ""
             _scd = config.get("pipelines.scd_type", "2") or "2"
             _cluster = create_request.cluster_config.model_dump() if create_request.cluster_config else None
-            _schedule_type = "CONTINUOUS" if create_request.continuous else "CRON"
+            _schedule_type = "CONTINUOUS" if create_request.continuous else "NO_SCHEDULE"
             await repo.create_or_upsert_from_api(
                 pipeline_name=pipeline_name,
                 databricks_pipeline_id=pipeline.pipeline_id,
@@ -629,11 +823,10 @@ async def create_dlt_pipeline(
                 schedule_type=_schedule_type,
                 tags=create_request.tags or {},
                 notification_emails=(
-                    {
-                        "on_success": list(create_request.notifications_list),
-                        "on_failure": list(create_request.notifications_list),
-                        "on_start": list(create_request.notifications_list),
-                    }
+                    pipeline_notification_emails_by_channel(
+                        list(create_request.notifications_list),
+                        create_request.notification_type,
+                    )
                     if create_request.notifications_list
                     else {}
                 ),
@@ -652,14 +845,22 @@ async def create_dlt_pipeline(
 
 @ROUTER_DBRX_PIPELINES.delete(
     "/pipelines/{pipeline_name}",
+    summary="Delete DLT pipeline",
+    description="Removes pipeline in Databricks; soft-deletes workflow row when DB configured. Share-pack pipelines should use workflow DELETE.",
     responses={
         status.HTTP_404_NOT_FOUND: {
             "description": "Pipeline not found",
-            "content": {"application/json": {"example": {"detail": "Pipeline not found"}}},
+            "content": {
+                "application/json": {"example": {"detail": "Pipeline not found: my-pipeline"}},
+            },
         },
         status.HTTP_200_OK: {
             "description": "Pipeline deleted successfully",
-            "content": {"application/json": {"example": {"message": "Pipeline deleted successfully"}}},
+            "content": {
+                "application/json": {
+                    "example": {"message": "Pipeline 'my-pipeline' deleted successfully from Databricks"}
+                }
+            },
         },
         status.HTTP_400_BAD_REQUEST: {
             "description": "Invalid pipeline name",
@@ -683,9 +884,7 @@ async def delete_pipeline_by_name(
     pipeline_name: str = Path(..., min_length=1, description="Name of the pipeline (cannot be empty)"),
     workspace_url: str = Depends(get_workspace_url),
 ):
-    """
-    Delete a DLT pipeline by name.
-    """
+    """Delete pipeline in workspace; domain DB inactivation when configured."""
     # Validate no leading or trailing spaces
     if pipeline_name != pipeline_name.strip():
         logger.warning(
@@ -801,10 +1000,17 @@ async def delete_pipeline_by_name(
 
 @ROUTER_DBRX_PIPELINES.put(
     "/pipelines/{pipeline_name}/configuration",
+    summary="Update pipeline keys or target table",
+    description=(
+        "Partial config: pipelines.keys and/or pipelines.target_table only. "
+        "Validates keys against source; 409 if UC target FQN collides. X-DB-Sync-Status on sync failure."
+    ),
     responses={
         status.HTTP_404_NOT_FOUND: {
             "description": "Pipeline not found",
-            "content": {"application/json": {"example": {"detail": "Pipeline not found"}}},
+            "content": {
+                "application/json": {"example": {"detail": "Pipeline not found: my-pipeline"}},
+            },
         },
         status.HTTP_400_BAD_REQUEST: {
             "description": "Configuration update failed or no fields provided",
@@ -834,8 +1040,15 @@ async def delete_pipeline_by_name(
             },
         },
         status.HTTP_200_OK: {
-            "description": "Pipeline configuration updated successfully",
-            "content": {"application/json": {"example": {"message": "Pipeline configuration updated successfully"}}},
+            "description": "JSON body with message and fields_updated, or SDK update object",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "message": "Pipeline 'my-pipeline' configuration updated successfully",
+                        "fields_updated": ["pipelines.keys", "pipelines.target_table"],
+                    }
+                }
+            },
         },
         status.HTTP_422_UNPROCESSABLE_CONTENT: {
             "description": "Validation error",
@@ -862,41 +1075,7 @@ async def update_pipeline_parameters(
     pipeline_name: str = Path(..., min_length=1, description="Name of the pipeline (cannot be empty)"),
     workspace_url: str = Depends(get_workspace_url),
 ):
-    """
-    Update DLT pipeline configuration (partial update for keys and target_table only).
-
-    Updates only the keys and/or target_table in the configuration dictionary.
-    Other configuration fields (source_table, scd_type) are immutable after pipeline creation.
-
-    Updateable fields:
-    - pipelines.keys: Primary key column(s)
-    - pipelines.target_table: Target table name
-
-    **Keys Validation:**
-    When updating pipelines.keys, the API automatically validates that all specified keys
-    exist as columns in the source table using case-insensitive matching. If any keys are
-    invalid, the update will fail with a clear error message listing the invalid keys.
-
-    The configuration will automatically include:
-    - pipelines.sequence_by = "_commit_version" (auto-set)
-    - pipelines.delete_expr = "_change_type = 'delete'" (auto-set)
-
-    Immutable fields (set during creation, cannot be updated):
-    - pipelines.source_table: Source table reference
-    - pipelines.scd_type: SCD type (1 or 2)
-
-    **Target table (``pipelines.target_table``):**
-    When this field is present, the API resolves a 3-tier UC FQN from the live pipeline
-    ``spec.catalog``, ``spec.target`` (schema), and the new table name, then checks the
-    workflow database: another active pipeline or any job writing to the same target
-    yields **409 Conflict**. If ``domain_db_pool`` is not configured, this check is
-    skipped (same as create pipeline target collision behavior).
-
-    Examples:
-    - Update only keys: {"pipelines.keys": "new_key_column"}
-    - Update only target_table: {"pipelines.target_table": "new_table_name"}
-    - Update both: {"pipelines.keys": "id,timestamp", "pipelines.target_table": "updated_table"}
-    """
+    """Merge keys/target into pipeline config; source_table and scd_type stay fixed."""
     # Validate no leading or trailing spaces
     if pipeline_name != pipeline_name.strip():
         logger.warning(
@@ -1172,6 +1351,8 @@ async def update_pipeline_parameters(
 
 @ROUTER_DBRX_PIPELINES.put(
     "/pipelines/{pipeline_name}/libraries",
+    summary="Update pipeline notebook library",
+    description="At least one of library_path or root_path. Preserves catalog, config, notifications, compute.",
     responses={
         status.HTTP_200_OK: {
             "description": "Pipeline libraries updated successfully",
@@ -1223,29 +1404,7 @@ async def update_pipeline_libraries(
     pipeline_name: str = Path(..., min_length=1, description="Name of the pipeline (cannot be empty)"),
     workspace_url: str = Depends(get_workspace_url),
 ):
-    """
-    Update DLT pipeline libraries and/or root folder path.
-
-    Updates the library path and/or root folder path for an existing pipeline while preserving
-    all other settings (configuration, catalog, target, storage, etc.).
-
-    You can update:
-    - Library path only: {"library_path": "/Workspace/.../notebook.py"}
-    - Root path only: {"root_path": "/Workspace/.../folder"}
-    - Both: {"library_path": "...", "root_path": "..."}
-
-    At least one field must be provided.
-
-    Validation rules:
-    - Library path must start with /Workspace/ or /Repos/ and end with .py
-    - Root path must start with /Workspace/ or /Repos/ (directory, not a file)
-
-    Note: This operation preserves all existing pipeline settings including:
-    - Configuration (pipelines.source_table, pipelines.keys, etc.)
-    - Catalog and target schema
-    - Storage and serverless settings
-    - All other pipeline specifications
-    """
+    """Replace FileLibrary path and optional root; full PUT merge via SDK."""
     # Validate no leading or trailing spaces
     if pipeline_name != pipeline_name.strip():
         logger.warning(
@@ -1401,6 +1560,11 @@ async def update_pipeline_libraries(
 
 @ROUTER_DBRX_PIPELINES.put(
     "/pipelines/{pipeline_name}/notifications/add",
+    summary="Add pipeline notification recipients",
+    description=(
+        "Appends emails/groups to structured lists; merges schedule job list when a pipeline schedule exists. "
+        "Omit notification_type → on_success + on_failure. X-DB-Sync-Status if workflow sync fails."
+    ),
     responses={
         status.HTTP_409_CONFLICT: {
             "description": "Pipeline managed by share pack; use workflow upload",
@@ -1429,41 +1593,19 @@ async def update_pipeline_libraries(
             },
         },
         status.HTTP_200_OK: {
-            "description": "Pipeline notifications added successfully",
+            "description": "Merged lists; message reflects pipeline vs schedule update",
             "content": {
                 "application/json": {
-                    "examples": {
-                        "new_recipients_added": {
-                            "summary": "New recipients added",
-                            "value": {
-                                "message": "Pipeline 'my-pipeline' notifications added successfully",
-                                "newly_added": ["new-user@example.com", "new-team"],
-                                "already_existing": [],
-                                "all_notifications": [
-                                    "admin@example.com",
-                                    "data-team",
-                                    "new-user@example.com",
-                                    "new-team",
-                                ],
-                            },
+                    "example": {
+                        "message": "Notifications added to pipeline 'my-pipeline' (no schedule found)",
+                        "notifications": {
+                            "on_success": ["admin@example.com"],
+                            "on_failure": ["oncall@example.com"],
+                            "on_start": [],
                         },
-                        "some_already_exist": {
-                            "summary": "Some recipients already exist",
-                            "value": {
-                                "message": "Pipeline 'my-pipeline' notifications added successfully",
-                                "newly_added": ["new-user@example.com"],
-                                "already_existing": ["admin@example.com"],
-                                "all_notifications": ["admin@example.com", "data-team", "new-user@example.com"],
-                            },
-                        },
-                        "all_already_exist": {
-                            "summary": "All recipients already exist",
-                            "value": {
-                                "message": "All notification recipients already exist for pipeline 'my-pipeline'",
-                                "already_existing": ["admin@example.com", "data-team"],
-                                "all_notifications": ["admin@example.com", "data-team"],
-                            },
-                        },
+                        "added_to_schedule": False,
+                        "schedule_exists": False,
+                        "continuous_mode": False,
                     }
                 }
             },
@@ -1493,35 +1635,7 @@ async def update_pipeline_notifications_add(
     pipeline_name: str = Path(..., min_length=1, description="Name of the pipeline (cannot be empty)"),
     workspace_url: str = Depends(get_workspace_url),
 ):
-    """
-    Add notification recipients to a DLT pipeline.
-
-    Adds new email addresses and/or AD group names to the pipeline's existing
-    notification list while preserving all other settings (configuration,
-    catalog, target, libraries, storage, etc.).
-
-    This endpoint ADDS to existing notifications (does not replace them).
-    If a recipient already exists in the list, it will not be duplicated.
-
-    The notifications list can include:
-    - Email addresses (e.g., user@example.com, admin@company.com)
-    - AD group names (e.g., data-engineering-team, admin_group, monitoring-alerts)
-
-    At least one recipient to add must be provided.
-
-    Examples:
-    - Add single email: {"notifications_list": ["new-user@example.com"]}
-    - Add multiple: {"notifications_list": ["user@example.com", "data-team", "monitoring-group"]}
-    - Add AD groups: {"notifications_list": ["new-team", "additional-alerts"]}
-
-    Note: This operation preserves all existing pipeline settings including:
-    - Configuration (pipelines.source_table, pipelines.keys, etc.)
-    - Catalog and target schema
-    - Libraries
-    - Storage and serverless settings
-    - All other pipeline specifications
-    - EXISTING notifications (new ones are ADDED to them)
-    """
+    """Append recipients to pipeline (and schedule when present); returns structured notifications."""
     # Validate no leading or trailing spaces
     if pipeline_name != pipeline_name.strip():
         logger.warning(
@@ -1556,12 +1670,41 @@ async def update_pipeline_notifications_add(
     # Get pipeline with full spec (handles existence check and error handling)
     existing_pipeline, full_pipeline, w_client = _get_pipeline_with_full_spec(workspace_url, pipeline_name)
 
+    # Check if pipeline is in continuous mode for response messaging
+    is_continuous = bool(full_pipeline.spec and getattr(full_pipeline.spec, "continuous", False))
+
+    try:
+        schedules = list_schedules_sdk(
+            dltshr_workspace_url=workspace_url,
+            pipeline_id=existing_pipeline.pipeline_id,
+        )
+    except Exception as e:
+        logger.warning(
+            "Failed listing schedules for pipeline",
+            pipeline_name=pipeline_name,
+            error=str(e),
+        )
+        schedules = []
+
+    schedule_exists = bool(schedules)
+    schedule_notification_job_id: str | None = None
+    if schedules:
+        _jid = schedules[0].get("job_id", "")
+        schedule_notification_job_id = str(_jid) if _jid else None
+
+    logger.info(
+        "Adding notifications to schedule (if exists) and pipeline",
+        pipeline_name=pipeline_name,
+        schedule_exists=schedule_exists,
+    )
+
+    from dbrx_api.workflow.db.pipeline_notification_structured import collect_schedule_notification_structured
     from dbrx_api.workflow.db.pipeline_notification_structured import merge_notification_add
     from dbrx_api.workflow.db.pipeline_notification_structured import pipeline_notifications_from_get_spec
     from dbrx_api.workflow.db.pipeline_notification_structured import structured_dict_to_pipeline_notifications
+    from dbrx_api.workflow.db.pipeline_notification_structured import union_notification_structured
 
-    # Load existing structured notifications: prefer DB, fallback to Databricks spec
-    existing_structured: dict[str, list[str]] = {"on_success": [], "on_failure": [], "on_start": []}
+    db_struct: dict[str, list[str]] = {"on_success": [], "on_failure": [], "on_start": []}
     if hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None:
         try:
             from dbrx_api.workflow.db.repository_pipeline import PipelineRepository as _PipeRepo
@@ -1577,28 +1720,60 @@ async def update_pipeline_notifications_add(
                 if _cur:
                     _db_notif = _cur.get("notification_list") or {}
                     if isinstance(_db_notif, dict):
-                        existing_structured = {
+                        db_struct = {
                             "on_success": list(_db_notif.get("on_success") or []),
                             "on_failure": list(_db_notif.get("on_failure") or []),
                             "on_start": list(_db_notif.get("on_start") or []),
                         }
         except Exception:
-            pass  # fall through to Databricks spec
-    # If DB had nothing, parse from Databricks spec
-    if not any(existing_structured.values()):
-        existing_structured = pipeline_notifications_from_get_spec(
-            full_pipeline.spec.notifications if full_pipeline.spec else None,
-        )
+            pass
 
-    # Determine effective types
-    effective_types = notifications_add.notification_type or ["on_success", "on_failure", "on_start"]
+    schedule_struct = collect_schedule_notification_structured(schedules) if schedules else {}
+    pipeline_struct = pipeline_notifications_from_get_spec(
+        full_pipeline.spec.notifications if full_pipeline.spec else None,
+    )
+    existing_structured = union_notification_structured(db_struct, schedule_struct, pipeline_struct)
 
-    # Merge new emails into affected buckets
+    # Default for add: success + failure only; include on_start only when explicitly requested
+    effective_types = notifications_add.notification_type or ["on_success", "on_failure"]
     merged_structured = merge_notification_add(
         existing_structured,
         notifications_add.notifications_list,
         effective_types,
     )
+
+    added_to_schedule = False
+    schedule_add_result: dict[str, Any] | None = None
+    if schedule_notification_job_id:
+        try:
+            schedule_notification_types = [t for t in effective_types if t in ("on_success", "on_failure", "on_start")]
+            if not schedule_notification_types:
+                schedule_notification_types = ["on_success", "on_failure"]
+            logger.info(
+                "Adding notifications to schedule",
+                pipeline_name=pipeline_name,
+                job_id=schedule_notification_job_id,
+            )
+            schedule_op_result = add_schedule_notifications_sdk(
+                dltshr_workspace_url=workspace_url,
+                job_id=schedule_notification_job_id,
+                email_notification_type=schedule_notification_types,
+                email_notifications=notifications_add.notifications_list,
+            )
+            if isinstance(schedule_op_result, str):
+                logger.warning("Failed to add notifications to schedule", detail=schedule_op_result)
+            else:
+                logger.info("Successfully added notifications to schedule")
+                added_to_schedule = True
+                schedule_add_result = schedule_op_result
+        except Exception as e:
+            logger.warning("Error adding notifications to schedule", error=str(e))
+    elif schedule_exists:
+        logger.warning("Schedule found but no job_id available", pipeline_name=pipeline_name)
+    else:
+        logger.info("No schedule found — updating pipeline notifications only", pipeline_name=pipeline_name)
+
+    logger.info("Updating pipeline notifications", pipeline_name=pipeline_name)
 
     # Build Databricks SDK Notifications objects (on_start is DB-only)
     new_notifications = structured_dict_to_pipeline_notifications(merged_structured)
@@ -1658,20 +1833,54 @@ async def update_pipeline_notifications_add(
         pipeline_name=pipeline_name,
         merged_structured=merged_structured,
     )
-    sync_result = await _sync_pipeline_to_db(request, pipeline_name, workspace_url)
+
+    if added_to_schedule and schedule_add_result is not None:
+        schedule_after = {
+            "on_success": list(schedule_add_result.get("on_success") or []),
+            "on_failure": list(schedule_add_result.get("on_failure") or []),
+            "on_start": list(schedule_add_result.get("on_start") or []),
+        }
+        final_structured = union_notification_structured(schedule_after, merged_structured)
+    else:
+        final_structured = merged_structured
+
+    sync_result = await _sync_pipeline_notifications_to_db(
+        request,
+        pipeline_name,
+        workspace_url,
+        final_structured,
+    )
+
     if not sync_result.get("synced"):
         response.headers["X-DB-Sync-Status"] = "failed"
+
+    # Create response message based on what was updated
+    if added_to_schedule and schedule_exists:
+        response_message = f"Notifications added to both pipeline '{pipeline_name}' and its schedule"
+    elif schedule_exists:
+        response_message = f"Notifications added to pipeline '{pipeline_name}' (schedule update failed)"
+    else:
+        response_message = f"Notifications added to pipeline '{pipeline_name}' (no schedule found)"
+
     return JSONResponse(
         status_code=status.HTTP_200_OK,
         content={
-            "message": f"Pipeline '{pipeline_name}' notifications added successfully",
-            "notifications": merged_structured,
+            "message": response_message,
+            "notifications": final_structured,
+            "added_to_schedule": added_to_schedule,
+            "schedule_exists": schedule_exists,
+            "continuous_mode": is_continuous,
         },
     )
 
 
 @ROUTER_DBRX_PIPELINES.put(
     "/pipelines/{pipeline_name}/notifications/remove",
+    summary="Remove pipeline notification recipients",
+    description=(
+        "Cannot clear all on_success and on_failure. Default removes from success+failure; "
+        "include on_start in notification_type to drop start list."
+    ),
     responses={
         status.HTTP_409_CONFLICT: {
             "description": "Pipeline managed by share pack; use workflow upload",
@@ -1701,7 +1910,10 @@ async def update_pipeline_notifications_add(
                         "all_removed": {
                             "summary": "Cannot remove all notifications",
                             "value": {
-                                "detail": "Cannot remove all notifications. At least one recipient must remain or use DELETE to remove all."
+                                "detail": (
+                                    "Cannot remove all notifications. At least one recipient must remain "
+                                    "in on_success or on_failure."
+                                )
                             },
                         },
                     }
@@ -1717,36 +1929,19 @@ async def update_pipeline_notifications_add(
             },
         },
         status.HTTP_200_OK: {
-            "description": "Pipeline notifications removed successfully or not found",
+            "description": "Updated structured notifications merged from pipeline and schedule",
             "content": {
                 "application/json": {
-                    "examples": {
-                        "recipients_removed": {
-                            "summary": "Recipients removed successfully",
-                            "value": {
-                                "message": "Pipeline 'my-pipeline' notifications removed successfully",
-                                "removed_notifications": ["user@example.com", "old-team"],
-                                "not_found": [],
-                                "remaining_notifications": ["admin@example.com", "monitoring-team"],
-                            },
+                    "example": {
+                        "message": "Notifications removed from pipeline 'my-pipeline' (no schedule found)",
+                        "notifications": {
+                            "on_success": ["admin@example.com"],
+                            "on_failure": ["oncall@example.com"],
+                            "on_start": [],
                         },
-                        "some_not_found": {
-                            "summary": "Some recipients not found",
-                            "value": {
-                                "message": "Pipeline 'my-pipeline' notifications removed successfully",
-                                "removed_notifications": ["user@example.com"],
-                                "not_found": ["non-existent@example.com"],
-                                "remaining_notifications": ["admin@example.com", "data-team"],
-                            },
-                        },
-                        "none_exist": {
-                            "summary": "None of the recipients exist",
-                            "value": {
-                                "message": "None of the specified recipients exist in pipeline 'my-pipeline' notification list",
-                                "not_found": ["non-existent@example.com", "fake-team"],
-                                "all_notifications": ["admin@example.com", "data-team"],
-                            },
-                        },
+                        "removed_from_schedule": False,
+                        "schedule_exists": False,
+                        "continuous_mode": False,
                     }
                 }
             },
@@ -1776,34 +1971,7 @@ async def update_pipeline_notifications_remove(
     pipeline_name: str = Path(..., min_length=1, description="Name of the pipeline (cannot be empty)"),
     workspace_url: str = Depends(get_workspace_url),
 ):
-    """
-    Remove specific notification recipients from a DLT pipeline.
-
-    Removes specified email addresses and/or AD group names from the pipeline's
-    notification list while preserving all other settings (configuration,
-    catalog, target, libraries, storage, etc.).
-
-    At least one notification recipient must remain after removal. If you want to
-    remove all notifications, the pipeline must have at least 2 recipients before removal.
-
-    The notifications list can include:
-    - Email addresses (e.g., user@example.com, admin@company.com)
-    - AD group names (e.g., data-engineering-team, admin_group, monitoring-alerts)
-
-    At least one recipient to remove must be provided.
-
-    Examples:
-    - Remove single email: {"notifications_list": ["old-user@example.com"]}
-    - Remove multiple: {"notifications_list": ["user@example.com", "old-team", "deprecated-group"]}
-    - Remove AD groups: {"notifications_list": ["old-team", "deprecated-alerts"]}
-
-    Note: This operation preserves all existing pipeline settings including:
-    - Configuration (pipelines.source_table, pipelines.keys, etc.)
-    - Catalog and target schema
-    - Libraries
-    - Storage and serverless settings
-    - All other pipeline specifications
-    """
+    """Drop recipients from pipeline/schedule lists; 400 if would empty success+failure."""
     # Validate no leading or trailing spaces
     if pipeline_name != pipeline_name.strip():
         logger.warning(
@@ -1838,12 +2006,41 @@ async def update_pipeline_notifications_remove(
     # Get pipeline with full spec (handles existence check and error handling)
     existing_pipeline, full_pipeline, w_client = _get_pipeline_with_full_spec(workspace_url, pipeline_name)
 
+    # Check if pipeline is in continuous mode for response messaging
+    is_continuous = bool(full_pipeline.spec and getattr(full_pipeline.spec, "continuous", False))
+
+    try:
+        schedules = list_schedules_sdk(
+            dltshr_workspace_url=workspace_url,
+            pipeline_id=existing_pipeline.pipeline_id,
+        )
+    except Exception as e:
+        logger.warning(
+            "Failed listing schedules for pipeline",
+            pipeline_name=pipeline_name,
+            error=str(e),
+        )
+        schedules = []
+
+    schedule_exists = bool(schedules)
+    schedule_notification_job_id: str | None = None
+    if schedules:
+        _jid = schedules[0].get("job_id", "")
+        schedule_notification_job_id = str(_jid) if _jid else None
+
+    logger.info(
+        "Removing notifications from schedule (if exists) and pipeline",
+        pipeline_name=pipeline_name,
+        schedule_exists=schedule_exists,
+    )
+
+    from dbrx_api.workflow.db.pipeline_notification_structured import collect_schedule_notification_structured
     from dbrx_api.workflow.db.pipeline_notification_structured import merge_notification_remove
     from dbrx_api.workflow.db.pipeline_notification_structured import pipeline_notifications_from_get_spec
     from dbrx_api.workflow.db.pipeline_notification_structured import structured_dict_to_pipeline_notifications
+    from dbrx_api.workflow.db.pipeline_notification_structured import union_notification_structured
 
-    # Load existing structured notifications: prefer DB, fallback to Databricks spec
-    existing_structured: dict[str, list[str]] = {"on_success": [], "on_failure": [], "on_start": []}
+    db_struct: dict[str, list[str]] = {"on_success": [], "on_failure": [], "on_start": []}
     if hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None:
         try:
             from dbrx_api.workflow.db.repository_pipeline import PipelineRepository as _PipeRepo
@@ -1859,36 +2056,34 @@ async def update_pipeline_notifications_remove(
                 if _cur:
                     _db_notif = _cur.get("notification_list") or {}
                     if isinstance(_db_notif, dict):
-                        existing_structured = {
+                        db_struct = {
                             "on_success": list(_db_notif.get("on_success") or []),
                             "on_failure": list(_db_notif.get("on_failure") or []),
                             "on_start": list(_db_notif.get("on_start") or []),
                         }
         except Exception:
             pass
-    if not any(existing_structured.values()):
-        existing_structured = pipeline_notifications_from_get_spec(
-            full_pipeline.spec.notifications if full_pipeline.spec else None,
-        )
 
-    # Check if pipeline has any notifications at all
+    schedule_struct = collect_schedule_notification_structured(schedules) if schedules else {}
+    pipeline_struct = pipeline_notifications_from_get_spec(
+        full_pipeline.spec.notifications if full_pipeline.spec else None,
+    )
+    existing_structured = union_notification_structured(db_struct, schedule_struct, pipeline_struct)
+
     if not any(existing_structured.values()):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="No notifications found for this pipeline",
         )
 
-    # Determine effective types
-    effective_types = notifications_remove.notification_type or ["on_success", "on_failure", "on_start"]
-
-    # Remove emails from affected buckets
+    # Default for remove: success + failure only; include on_start only when explicitly requested
+    effective_types = notifications_remove.notification_type or ["on_success", "on_failure"]
     merged_structured = merge_notification_remove(
         existing_structured,
         notifications_remove.notifications_list,
         effective_types,
     )
 
-    # Check at least one Databricks recipient remains (on_success or on_failure)
     dbx_remaining = set(merged_structured.get("on_success", [])) | set(merged_structured.get("on_failure", []))
     if not dbx_remaining:
         raise HTTPException(
@@ -1898,7 +2093,39 @@ async def update_pipeline_notifications_remove(
             ),
         )
 
-    # Build Databricks SDK Notifications objects (on_start is DB-only)
+    removed_from_schedule = False
+    schedule_remove_result: dict[str, Any] | None = None
+    if schedule_notification_job_id:
+        try:
+            schedule_notification_types = [t for t in effective_types if t in ("on_success", "on_failure", "on_start")]
+            if not schedule_notification_types:
+                schedule_notification_types = ["on_success", "on_failure"]
+            logger.info(
+                "Removing notifications from schedule",
+                pipeline_name=pipeline_name,
+                job_id=schedule_notification_job_id,
+            )
+            schedule_op_result = remove_schedule_notifications_sdk(
+                dltshr_workspace_url=workspace_url,
+                job_id=schedule_notification_job_id,
+                email_notification_type=schedule_notification_types,
+                email_notifications=notifications_remove.notifications_list,
+            )
+            if isinstance(schedule_op_result, str):
+                logger.warning("Failed to remove notifications from schedule", detail=schedule_op_result)
+            else:
+                logger.info("Successfully removed notifications from schedule")
+                removed_from_schedule = True
+                schedule_remove_result = schedule_op_result
+        except Exception as e:
+            logger.warning("Error removing notifications from schedule", error=str(e))
+    elif schedule_exists:
+        logger.warning("Schedule found but no job_id available", pipeline_name=pipeline_name)
+    else:
+        logger.info("No schedule found — updating pipeline notifications only", pipeline_name=pipeline_name)
+
+    logger.info("Applying pipeline notification removal", pipeline_name=pipeline_name)
+
     new_notifications = structured_dict_to_pipeline_notifications(merged_structured)
 
     # Preserve all other pipeline settings
@@ -1956,26 +2183,79 @@ async def update_pipeline_notifications_remove(
         pipeline_name=pipeline_name,
         merged_structured=merged_structured,
     )
-    sync_result = await _sync_pipeline_to_db(request, pipeline_name, workspace_url)
+
+    if removed_from_schedule and schedule_remove_result is not None:
+        schedule_after = {
+            "on_success": list(schedule_remove_result.get("on_success") or []),
+            "on_failure": list(schedule_remove_result.get("on_failure") or []),
+            "on_start": list(schedule_remove_result.get("on_start") or []),
+        }
+        final_structured = union_notification_structured(schedule_after, merged_structured)
+    else:
+        final_structured = merged_structured
+
+    sync_result = await _sync_pipeline_notifications_to_db(
+        request,
+        pipeline_name,
+        workspace_url,
+        final_structured,
+    )
+
     if not sync_result.get("synced"):
         response.headers["X-DB-Sync-Status"] = "failed"
+
+    if removed_from_schedule and schedule_exists:
+        response_message = f"Notifications removed from both pipeline '{pipeline_name}' and its schedule"
+    elif schedule_exists:
+        response_message = f"Notifications removed from pipeline '{pipeline_name}' (schedule update failed)"
+    else:
+        response_message = f"Notifications removed from pipeline '{pipeline_name}' (no schedule found)"
+
     return JSONResponse(
         status_code=status.HTTP_200_OK,
         content={
-            "message": f"Pipeline '{pipeline_name}' notifications removed successfully",
-            "notifications": merged_structured,
+            "message": response_message,
+            "notifications": final_structured,
+            "removed_from_schedule": removed_from_schedule,
+            "schedule_exists": schedule_exists,
+            "continuous_mode": is_continuous,
         },
     )
 
 
 @ROUTER_DBRX_PIPELINES.put(
     "/pipelines/{pipeline_name}/continuous",
+    summary="Toggle DLT continuous mode",
+    description=(
+        "Requires workflow DB (snapshot). Enable may pause schedule and merge notifications; "
+        "disable needs prior enable via this API. X-DB-Sync-Status if post-sync fails."
+    ),
     responses={
         status.HTTP_409_CONFLICT: {
-            "description": "Pipeline managed by share pack; use workflow upload",
+            "description": "Share-pack pipeline or missing snapshot when disabling",
             "content": {
                 "application/json": {
-                    "example": {"detail": _DETAIL_SHARE_PACK_MANAGED_CONTINUOUS},
+                    "examples": {
+                        "share_pack": {"value": {"detail": _DETAIL_SHARE_PACK_MANAGED_CONTINUOUS}},
+                        "no_snapshot": {
+                            "value": {
+                                "detail": (
+                                    "No pre-continuous compute snapshot found. Enable continuous mode via this API "
+                                    "first so the prior compute model can be restored."
+                                )
+                            }
+                        },
+                    }
+                }
+            },
+        },
+        status.HTTP_503_SERVICE_UNAVAILABLE: {
+            "description": "Workflow DB required for snapshots",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "detail": "Workflow database is required for continuous mode (compute snapshot).",
+                    }
                 }
             },
         },
@@ -2051,29 +2331,7 @@ async def update_pipeline_continuous_mode(
     pipeline_name: str = Path(..., min_length=1, description="Name of the pipeline (cannot be empty)"),
     workspace_url: str = Depends(get_workspace_url),
 ):
-    """
-    Update the continuous mode of a DLT pipeline.
-
-    Continuous mode determines how the pipeline processes data:
-    - **continuous=True**: Pipeline runs continuously, processing data as it arrives
-      - Best for streaming data and real-time processing
-      - Pipeline stays active and consumes cluster resources continuously
-      - Lower latency for data processing
-
-    - **continuous=False**: Pipeline runs in triggered mode
-      - Best for batch processing and scheduled jobs
-      - Pipeline only runs when manually triggered or scheduled
-      - More cost-effective for periodic data processing
-      - Higher latency but better resource utilization
-
-    Examples:
-    - Enable continuous mode: {"continuous": true}
-    - Switch to triggered mode: {"continuous": false}
-
-    Note: Requires a workflow DB row for this pipeline. Enabling continuous sets compute
-    to serverless first, then continuous; the prior serverless/cluster model is stored for
-    restore when you disable continuous via this API.
-    """
+    """Set continuous true/false with compute snapshot restore; domain row must exist."""
     # Validate no leading or trailing spaces
     if pipeline_name != pipeline_name.strip():
         logger.warning(
@@ -2130,41 +2388,96 @@ async def update_pipeline_continuous_mode(
     db_row_for_tags = _pipeline_db_row_for_databricks_id(existing_rows, workspace_pl.pipeline_id)
     tags_fallback = _pipeline_tags_fallback_from_db_row(db_row_for_tags)
 
-    from dbrx_api.jobs.dbrx_schedule import list_schedules as _list_schedules_sdk
-    from dbrx_api.jobs.dbrx_schedule import pause_schedule as _pause_schedule_sdk
-
     update_result: Any = None
+    sync_result: dict | None = None
+
     if continuous_update.continuous:
         _, full_pipe, _ = _get_pipeline_with_full_spec(workspace_url, pipeline_name)
         if full_pipe.spec and bool(getattr(full_pipe.spec, "continuous", False)) and bool(full_pipe.spec.serverless):
             update_result = None
+            sync_result = await _sync_pipeline_to_db(
+                request,
+                pipeline_name,
+                workspace_url,
+                schedule_type_override="CONTINUOUS",
+            )
         else:
             snap_srv, snap_cc = compute_snapshot_before_continuous_flip(full_pipe)
             await repo.save_pre_continuous_snapshot(pipeline_name, snap_srv, snap_cc, "api")
-            # Pause existing schedule jobs before enabling continuous (skip if none)
-            try:
-                _cont_schedules = _list_schedules_sdk(workspace_url, pipeline_id=workspace_pl.pipeline_id)
-                for _sched in _cont_schedules:
-                    _sched_job_id = str(_sched.get("job_id", ""))
-                    if _sched_job_id:
-                        _pause_res = _pause_schedule_sdk(workspace_url, _sched_job_id, paused=True)
-                        if isinstance(_pause_res, dict):
-                            logger.info(
-                                "Paused schedule before continuous enable",
-                                job_id=_sched_job_id,
-                                pipeline_name=pipeline_name,
-                            )
-            except Exception as _pause_err:
-                logger.warning(
-                    "Could not pause schedule(s) before continuous enable",
-                    pipeline_name=pipeline_name,
-                    error=str(_pause_err),
-                )
+
+            schedules = list_schedules_sdk(
+                dltshr_workspace_url=workspace_url,
+                pipeline_id=workspace_pl.pipeline_id,
+            )
+            has_schedule = bool(schedules)
+            schedule_struct_for_db: dict[str, list[str]] | None = None
+
+            if has_schedule:
+                try:
+                    for _sched in schedules:
+                        _sched_job_id = str(_sched.get("job_id", ""))
+                        if _sched_job_id:
+                            _pause_res = pause_schedule_sdk(workspace_url, _sched_job_id, paused=True)
+                            if isinstance(_pause_res, dict):
+                                logger.info(
+                                    "Paused schedule before continuous enable",
+                                    job_id=_sched_job_id,
+                                    pipeline_name=pipeline_name,
+                                )
+                except Exception as _pause_err:
+                    logger.warning(
+                        "Could not pause schedule(s) before continuous enable",
+                        pipeline_name=pipeline_name,
+                        error=str(_pause_err),
+                    )
+                schedule_struct_for_db = collect_schedule_notification_structured(schedules)
+                pipeline_alerts = structured_dict_to_pipeline_notifications(schedule_struct_for_db)
+                try:
+                    _notif_res = update_pipeline_notifications_sdk(
+                        workspace_url,
+                        pipeline_name,
+                        pipeline_alerts,
+                    )
+                    if isinstance(_notif_res, str):
+                        logger.warning(
+                            "Failed to copy schedule notifications to pipeline during continuous enable",
+                            pipeline_name=pipeline_name,
+                            error=_notif_res,
+                        )
+                    else:
+                        logger.info(
+                            "Copied schedule notification lists onto pipeline before continuous enable",
+                            pipeline_name=pipeline_name,
+                        )
+                except Exception as _notif_ex:
+                    logger.warning(
+                        "Could not copy schedule notifications to pipeline during continuous enable",
+                        pipeline_name=pipeline_name,
+                        error=str(_notif_ex),
+                    )
+
             update_result = update_pipeline_continuous_with_compute_policy_enable(
                 workspace_url,
                 pipeline_name,
                 tags_fallback,
             )
+
+            if not isinstance(update_result, str):
+                if has_schedule and schedule_struct_for_db is not None:
+                    sync_result = await _sync_pipeline_to_db(
+                        request,
+                        pipeline_name,
+                        workspace_url,
+                        schedule_type_override="CONTINUOUS",
+                        notification_list_override=schedule_struct_for_db,
+                    )
+                else:
+                    sync_result = await _sync_pipeline_to_db(
+                        request,
+                        pipeline_name,
+                        workspace_url,
+                        schedule_type_override="CONTINUOUS",
+                    )
     else:
         snap_srv, snap_cc = await repo.get_pre_continuous_snapshot(pipeline_name)
         if snap_srv is None:
@@ -2184,26 +2497,79 @@ async def update_pipeline_continuous_mode(
         )
         if not isinstance(update_result, str):
             await repo.clear_pre_continuous_snapshot(pipeline_name, "api")
-            # Unpause schedule jobs after restoring compute (skip if none)
-            try:
-                _cont_schedules = _list_schedules_sdk(workspace_url, pipeline_id=workspace_pl.pipeline_id)
-                for _sched in _cont_schedules:
-                    _sched_job_id = str(_sched.get("job_id", ""))
-                    _cs = _sched.get("cron_schedule") or {}
-                    _raw_pause = str(_cs.get("pause_status") or "")
-                    if _sched_job_id and "PAUSED" in _raw_pause.upper():
-                        _unpause_res = _pause_schedule_sdk(workspace_url, _sched_job_id, paused=False)
-                        if isinstance(_unpause_res, dict):
-                            logger.info(
-                                "Unpaused schedule after continuous disable",
-                                job_id=_sched_job_id,
-                                pipeline_name=pipeline_name,
-                            )
-            except Exception as _unpause_err:
-                logger.warning(
-                    "Could not unpause schedule(s) after continuous disable",
+            schedules = list_schedules_sdk(
+                dltshr_workspace_url=workspace_url,
+                pipeline_id=workspace_pl.pipeline_id,
+            )
+            has_schedule = bool(schedules)
+            if has_schedule:
+                empty_alerts = structured_dict_to_pipeline_notifications(
+                    {"on_start": [], "on_success": [], "on_failure": []}
+                )
+                try:
+                    _clear_res = update_pipeline_notifications_sdk(
+                        workspace_url,
+                        pipeline_name,
+                        empty_alerts,
+                    )
+                    if isinstance(_clear_res, str):
+                        logger.warning(
+                            "Failed to clear pipeline notifications during continuous disable",
+                            pipeline_name=pipeline_name,
+                            error=_clear_res,
+                        )
+                    else:
+                        logger.info(
+                            "Cleared pipeline notifications (schedule-backed mode)",
+                            pipeline_name=pipeline_name,
+                        )
+                except Exception as _clr_ex:
+                    logger.warning(
+                        "Failed to clear pipeline notifications during continuous disable",
+                        pipeline_name=pipeline_name,
+                        error=str(_clr_ex),
+                    )
+                try:
+                    for _sched in schedules:
+                        _sched_job_id = str(_sched.get("job_id", ""))
+                        _cs = _sched.get("cron_schedule") or {}
+                        _raw_pause = str(_cs.get("pause_status") or "")
+                        if _sched_job_id and "PAUSED" in _raw_pause.upper():
+                            _unpause_res = pause_schedule_sdk(workspace_url, _sched_job_id, paused=False)
+                            if isinstance(_unpause_res, dict):
+                                logger.info(
+                                    "Unpaused schedule after continuous disable",
+                                    job_id=_sched_job_id,
+                                    pipeline_name=pipeline_name,
+                                )
+                except Exception as _unpause_err:
+                    logger.warning(
+                        "Could not unpause schedule(s) after continuous disable",
+                        pipeline_name=pipeline_name,
+                        error=str(_unpause_err),
+                    )
+                schedules_live = list_schedules_sdk(
+                    dltshr_workspace_url=workspace_url,
+                    pipeline_id=workspace_pl.pipeline_id,
+                )
+                schedule_struct_live = collect_schedule_notification_structured(schedules_live)
+                sync_result = await _sync_pipeline_to_db(
+                    request,
+                    pipeline_name,
+                    workspace_url,
+                    schedule_type_override="CRON",
+                    notification_list_override=schedule_struct_live,
+                )
+            else:
+                logger.info(
+                    "No schedule found — keeping pipeline notifications; persisting NO_SCHEDULE",
                     pipeline_name=pipeline_name,
-                    error=str(_unpause_err),
+                )
+                sync_result = await _sync_pipeline_to_db(
+                    request,
+                    pipeline_name,
+                    workspace_url,
+                    schedule_type_override="NO_SCHEDULE",
                 )
 
     # Handle the result
@@ -2216,7 +2582,8 @@ async def update_pipeline_continuous_mode(
             continuous=continuous_update.continuous,
             mode="continuous" if continuous_update.continuous else "triggered",
         )
-        sync_result = await _sync_pipeline_to_db(request, pipeline_name, workspace_url)
+        if sync_result is None:
+            sync_result = await _sync_pipeline_to_db(request, pipeline_name, workspace_url)
         if not sync_result.get("synced"):
             response.headers["X-DB-Sync-Status"] = "failed"
         return JSONResponse(
@@ -2257,7 +2624,8 @@ async def update_pipeline_continuous_mode(
             continuous=continuous_update.continuous,
             mode="continuous" if continuous_update.continuous else "triggered",
         )
-        sync_result = await _sync_pipeline_to_db(request, pipeline_name, workspace_url)
+        if sync_result is None:
+            sync_result = await _sync_pipeline_to_db(request, pipeline_name, workspace_url)
         if not sync_result.get("synced"):
             response.headers["X-DB-Sync-Status"] = "failed"
         return JSONResponse(
@@ -2273,6 +2641,11 @@ async def update_pipeline_continuous_mode(
 
 @ROUTER_DBRX_PIPELINES.post(
     "/pipelines/{pipeline_name}/full-refresh",
+    summary="Start DLT full refresh",
+    description=(
+        "Stops running pipeline if needed (wait up to 10m). May merge schedule emails onto pipeline "
+        "temporarily for monitoring; restores after run completes."
+    ),
     responses={
         status.HTTP_404_NOT_FOUND: {
             "description": "Pipeline not found",
@@ -2291,29 +2664,14 @@ async def update_pipeline_continuous_mode(
             "content": {"application/json": {"example": {"detail": "Permission denied: User is not the owner"}}},
         },
         status.HTTP_200_OK: {
-            "description": "Full refresh started successfully",
+            "description": "Full refresh update started",
             "content": {
                 "application/json": {
-                    "examples": {
-                        "immediate_start": {
-                            "summary": "Pipeline was idle, full refresh started immediately",
-                            "value": {
-                                "message": "Full refresh started successfully for pipeline 'my-pipeline'",
-                                "pipeline_name": "my-pipeline",
-                                "action": "full_refresh",
-                                "status": "started",
-                            },
-                        },
-                        "stopped_then_started": {
-                            "summary": "Pipeline was running, stopped and then full refresh started",
-                            "value": {
-                                "message": "Full refresh started successfully for pipeline 'my-pipeline'",
-                                "pipeline_name": "my-pipeline",
-                                "action": "full_refresh",
-                                "status": "started",
-                                "note": "Pipeline was stopped before starting full refresh",
-                            },
-                        },
+                    "example": {
+                        "message": "Full refresh started successfully for pipeline 'my-pipeline'",
+                        "pipeline_name": "my-pipeline",
+                        "action": "full_refresh",
+                        "status": "started",
                     }
                 }
             },
@@ -2336,38 +2694,7 @@ async def pipeline_full_refresh_endpoint(
     pipeline_name: str = Path(..., min_length=1, description="Name of the pipeline (cannot be empty)"),
     workspace_url: str = Depends(get_workspace_url),
 ):
-    """
-    Perform a full refresh of a DLT pipeline.
-
-    A full refresh will:
-    - Recompute all tables from scratch
-    - Drop all existing data in target tables
-    - Re-read all source data
-    - Rebuild all derived tables
-
-    **Behavior:**
-    - If the pipeline is **IDLE/STOPPED**: Full refresh starts immediately
-    - If the pipeline is **RUNNING/STARTING/STOPPING**: Pipeline is stopped first, then full refresh starts
-    - Maximum wait time: 10 minutes (600 seconds) for pipeline to stop
-
-    **Use Cases:**
-    - Schema changes that require data rebuild
-    - Data quality issues requiring complete reprocessing
-    - Testing with fresh data
-    - Recovering from corrupted state
-
-    **Warning:**
-    - This operation will **delete all existing data** in target tables
-    - Full refresh can take significant time depending on data volume
-    - The pipeline will be unavailable during the refresh
-
-    **Note:**
-    This endpoint does not require a request body. All pipeline configurations
-    are preserved - only the data is refreshed.
-
-    Examples:
-    - Start full refresh: `POST /pipelines/my-pipeline/full-refresh`
-    """
+    """Trigger full refresh run; targets are rebuilt from source (destructive)."""
     # Validate no leading or trailing spaces
     if pipeline_name != pipeline_name.strip():
         logger.warning(
@@ -2396,6 +2723,83 @@ async def pipeline_full_refresh_endpoint(
         workspace_url=workspace_url,
     )
 
+    # Temporarily add schedule notifications to pipeline for full refresh monitoring
+    temp_notifications_added = False
+    original_pipeline_notifications = {}
+
+    try:
+        # Get pipeline details first to check if it exists and get pipeline_id
+        existing_pipeline, full_pipeline, _ = _get_pipeline_with_full_spec(workspace_url, pipeline_name)
+
+        # Check for schedules and copy their notifications to pipeline
+        _schedules = list_schedules_sdk(dltshr_workspace_url=workspace_url, pipeline_id=existing_pipeline.pipeline_id)
+
+        if _schedules:
+            # Store original pipeline notifications for cleanup
+            original_pipeline_notifications = pipeline_notifications_from_get_spec(
+                full_pipeline.spec.notifications if full_pipeline.spec else None
+            )
+
+            # Find schedule notifications to copy
+            schedule_notifications_to_copy = {}
+            for _schedule in _schedules:
+                schedule_notifications = _schedule.get("notifications", {}).get("email_notifications", {})
+                if any(
+                    schedule_notifications.get(event_type, [])
+                    for event_type in ["on_start", "on_success", "on_failure"]
+                ):
+                    for event_type in ["on_start", "on_success", "on_failure"]:
+                        schedule_emails = schedule_notifications.get(event_type, [])
+                        if schedule_emails:
+                            existing_emails = schedule_notifications_to_copy.get(event_type, [])
+                            # Merge and deduplicate
+                            all_emails = existing_emails + [
+                                email
+                                for email in schedule_emails
+                                if email.lower() not in [e.lower() for e in existing_emails]
+                            ]
+                            schedule_notifications_to_copy[event_type] = all_emails
+                    break  # Use first schedule with notifications
+
+            # Add schedule notifications to pipeline temporarily
+            if schedule_notifications_to_copy:
+                # Merge with existing pipeline notifications
+                merged_notifications = dict(original_pipeline_notifications)
+                for event_type, emails in schedule_notifications_to_copy.items():
+                    pipeline_emails = merged_notifications.get(event_type, [])
+                    all_emails = pipeline_emails + [
+                        email for email in emails if email.lower() not in [e.lower() for e in pipeline_emails]
+                    ]
+                    merged_notifications[event_type] = all_emails
+
+                # Update pipeline with temporary notifications
+                from dbrx_api.jobs.dbrx_pipelines import update_pipeline_notifications
+
+                pipeline_alerts = structured_dict_to_pipeline_notifications(merged_notifications)
+
+                if pipeline_alerts:
+                    update_result = update_pipeline_notifications(workspace_url, pipeline_name, pipeline_alerts)
+                    if not isinstance(update_result, str):
+                        temp_notifications_added = True
+                        logger.info(
+                            "Temporarily added schedule notifications to pipeline for full refresh monitoring",
+                            pipeline_name=pipeline_name,
+                            added_notifications=schedule_notifications_to_copy,
+                        )
+                    else:
+                        logger.warning(
+                            "Failed to add temporary notifications to pipeline for full refresh",
+                            pipeline_name=pipeline_name,
+                            error=update_result,
+                        )
+
+    except Exception as temp_notif_err:
+        logger.warning(
+            "Failed to add temporary notifications for full refresh monitoring",
+            pipeline_name=pipeline_name,
+            error=str(temp_notif_err),
+        )
+
     # Call SDK function to perform full refresh (handles pipeline existence check internally)
     refresh_result = pipeline_full_refresh_sdk(
         dltshr_workspace_url=workspace_url,
@@ -2410,6 +2814,127 @@ async def pipeline_full_refresh_endpoint(
             "Full refresh started successfully",
             pipeline_name=pipeline_name,
         )
+
+        # Set up background monitoring to remove temporary notifications after completion
+        if temp_notifications_added and refresh_result and hasattr(refresh_result, "update_id"):
+            import asyncio
+
+            async def cleanup_temp_notifications():
+                """Background task to monitor pipeline status and cleanup temporary notifications"""
+                try:
+                    update_id = refresh_result.update_id
+                    max_wait_time = 7200  # 2 hours max wait
+                    check_interval = 60  # Check every minute
+                    elapsed_time = 0
+
+                    logger.info(
+                        "Starting background monitoring for full refresh completion",
+                        pipeline_name=pipeline_name,
+                        update_id=update_id,
+                    )
+
+                    while elapsed_time < max_wait_time:
+                        await asyncio.sleep(check_interval)
+                        elapsed_time += check_interval
+
+                        try:
+                            # Check pipeline update status
+                            from datetime import datetime
+                            from datetime import timezone
+
+                            from databricks.sdk import WorkspaceClient
+                            from dbrx_api.dbrx_auth.token_gen import get_auth_token
+
+                            session_token = get_auth_token(datetime.now(timezone.utc))[0]
+                            w_client = WorkspaceClient(host=workspace_url, token=session_token)
+
+                            # Get pipeline to check update status
+                            pipeline = w_client.pipelines.get(existing_pipeline.pipeline_id)
+
+                            # Check if the specific update completed
+                            if pipeline.latest_updates:
+                                for update in pipeline.latest_updates:
+                                    if update.update_id == update_id:
+                                        state = update.state
+                                        if state and hasattr(state, "value"):
+                                            state_value = state.value
+                                            if state_value in ["COMPLETED", "FAILED", "CANCELED"]:
+                                                # Full refresh completed, restore original notifications
+                                                logger.info(
+                                                    "Full refresh completed, restoring original pipeline notifications",
+                                                    pipeline_name=pipeline_name,
+                                                    update_id=update_id,
+                                                    final_state=state_value,
+                                                )
+
+                                                # Restore original notifications
+                                                from dbrx_api.jobs.dbrx_pipelines import update_pipeline_notifications
+
+                                                original_alerts = structured_dict_to_pipeline_notifications(
+                                                    original_pipeline_notifications
+                                                )
+
+                                                restore_result = update_pipeline_notifications(
+                                                    workspace_url, pipeline_name, original_alerts
+                                                )
+                                                if isinstance(restore_result, str):
+                                                    logger.error(
+                                                        "Failed to restore original pipeline notifications after full refresh",
+                                                        pipeline_name=pipeline_name,
+                                                        error=restore_result,
+                                                    )
+                                                else:
+                                                    logger.info(
+                                                        "Successfully restored original pipeline notifications after full refresh",
+                                                        pipeline_name=pipeline_name,
+                                                        final_state=state_value,
+                                                    )
+                                                return
+                                        break
+
+                        except Exception as check_err:
+                            logger.warning(
+                                "Error checking full refresh status",
+                                pipeline_name=pipeline_name,
+                                update_id=update_id,
+                                error=str(check_err),
+                            )
+
+                    # Timeout reached, still restore original notifications
+                    logger.warning(
+                        "Full refresh monitoring timed out, restoring original pipeline notifications",
+                        pipeline_name=pipeline_name,
+                        update_id=update_id,
+                        elapsed_minutes=elapsed_time // 60,
+                    )
+
+                    from dbrx_api.jobs.dbrx_pipelines import update_pipeline_notifications
+
+                    original_alerts = structured_dict_to_pipeline_notifications(original_pipeline_notifications)
+
+                    restore_result = update_pipeline_notifications(workspace_url, pipeline_name, original_alerts)
+                    if isinstance(restore_result, str):
+                        logger.error(
+                            "Failed to restore original pipeline notifications after timeout",
+                            pipeline_name=pipeline_name,
+                            error=restore_result,
+                        )
+                    else:
+                        logger.info(
+                            "Successfully restored original pipeline notifications after monitoring timeout",
+                            pipeline_name=pipeline_name,
+                        )
+
+                except Exception as cleanup_err:
+                    logger.error(
+                        "Critical error in full refresh notification cleanup",
+                        pipeline_name=pipeline_name,
+                        error=str(cleanup_err),
+                    )
+
+            # Start the background task
+            asyncio.create_task(cleanup_temp_notifications())
+
         return JSONResponse(
             status_code=status.HTTP_200_OK,
             content={

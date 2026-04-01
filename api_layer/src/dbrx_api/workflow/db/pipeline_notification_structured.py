@@ -1,34 +1,161 @@
 """Structured pipeline notification helpers.
 
 Converts between the Databricks DLT pipeline spec notification format and
-the structured ``{on_success, on_failure, on_start}`` dict used in the
-workflow DB ``notification_list`` JSONB column.
+structured ``on_*`` dicts. Schedule snapshots may include ``on_start``; the
+workflow DB ``pipelines.notification_list`` stores **only** ``on_success`` and
+``on_failure`` (``on_start`` is stripped at persist time — see
+``notification_list_for_pipeline_db``).
 
 Consumed by:
 - ``routes_pipelines.py`` (API sync and mutation endpoints)
+- ``routes_schedule.py`` (first schedule create: merge DLT + request notifications)
 - Orchestrator flows (if needed) via import
 
 DLT alert mapping:
     on-update-success                          -> on_success
     on-update-failure, on-update-fatal-failure,
     on-flow-failure                            -> on_failure
-    (no DLT alert for start)                   -> on_start (DB-only)
+    (no DLT alert for pipeline start)         -> not persisted on pipeline rows
 """
 
 from __future__ import annotations
 
-from typing import (
-    Any,
-    Dict,
-    List,
-    Optional,
-)
+from typing import Any
+from typing import Dict
+from typing import List
+from typing import Optional
+from typing import Union
+
+NOTIFICATION_STRUCTURED_KEYS: tuple[str, ...] = ("on_success", "on_failure", "on_start")
+
+NotificationListForDbInput = Union[List[str], Dict[str, List[str]], None]
+
+
+def notification_list_for_pipeline_db(data: NotificationListForDbInput) -> NotificationListForDbInput:
+    """Drop ``on_start`` before writing ``notification_list`` on pipeline rows.
+
+    Legacy flat lists are unchanged. ``None`` is returned as ``None`` so callers
+    can distinguish absent payloads; use ``{}`` when committing an empty column.
+
+    Args:
+        data: Structured dict, legacy email list, or ``None``.
+
+    Returns:
+        Same shape without ``on_start`` in dicts, or ``None`` if input was ``None``.
+    """
+    if data is None:
+        return None
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        return {k: v for k, v in data.items() if k != "on_start"}
+    return data
+
 
 _FAILURE_ALERTS = frozenset({"on-update-failure", "on-update-fatal-failure", "on-flow-failure"})
 _SUCCESS_ALERTS = frozenset({"on-update-success"})
 
 _FAILURE_ALERT_LIST = ["on-update-failure", "on-update-fatal-failure", "on-flow-failure"]
 _SUCCESS_ALERT_LIST = ["on-update-success"]
+
+
+def collect_schedule_notification_structured(
+    schedules: Optional[List[Dict[str, Any]]],
+) -> Dict[str, List[str]]:
+    """Build structured ``on_*`` lists from ``list_schedules`` job dicts.
+
+    Each schedule entry is expected to have ``notifications.email_notifications``
+    with optional ``on_start`` / ``on_success`` / ``on_failure`` list keys.
+
+    Args:
+        schedules: Output of ``dbrx_schedule.list_schedules`` for a pipeline.
+
+    Returns:
+        ``{"on_success": [...], "on_failure": [...], "on_start": [...]}`` with
+        per-key deduplication preserving order.
+    """
+    if not schedules:
+        return {"on_success": [], "on_failure": [], "on_start": []}
+    on_start: list[str] = []
+    on_success: list[str] = []
+    on_failure: list[str] = []
+    for sched in schedules:
+        notif = sched.get("notifications") or {}
+        email_notif = notif.get("email_notifications") or {}
+        on_start.extend(email_notif.get("on_start") or [])
+        on_success.extend(email_notif.get("on_success") or [])
+        on_failure.extend(email_notif.get("on_failure") or [])
+    return {
+        "on_start": list(dict.fromkeys(on_start)),
+        "on_success": list(dict.fromkeys(on_success)),
+        "on_failure": list(dict.fromkeys(on_failure)),
+    }
+
+
+def schedule_request_notifications_structured(
+    email_notifications: Optional[List[str]],
+    notification_type: Optional[List[str]],
+) -> Dict[str, List[str]]:
+    """Map Schedule API flat fields to per-channel recipient lists.
+
+    Matches ``CreateScheduleRequest`` semantics: when ``email_notifications``
+    is set and ``notification_type`` is omitted, all three channels receive
+    the same list. Unknown ``notification_type`` values are ignored (same as
+    only enabling channels whose names match ``on_*`` keys).
+
+    Args:
+        email_notifications: Addresses / Azure AD group names, or empty/None.
+        notification_type: Subset of ``on_start``, ``on_failure``, ``on_success``.
+
+    Returns:
+        Dict with ``on_start``, ``on_success``, ``on_failure`` list values.
+    """
+    out: Dict[str, List[str]] = {k: [] for k in NOTIFICATION_STRUCTURED_KEYS}
+    if not email_notifications:
+        return out
+    raw_types = notification_type if notification_type else list(NOTIFICATION_STRUCTURED_KEYS)
+    normalized: set[str] = set()
+    for t in raw_types:
+        if t is None:
+            continue
+        tl = str(t).strip().lower().replace("-", "_")
+        if tl in NOTIFICATION_STRUCTURED_KEYS:
+            normalized.add(tl)
+    emails = list(email_notifications)
+    for key in NOTIFICATION_STRUCTURED_KEYS:
+        if key in normalized:
+            out[key] = emails
+    return out
+
+
+def union_notification_structured(
+    *parts: Optional[Dict[str, Any]],
+) -> Dict[str, List[str]]:
+    """Merge structured notification dicts per key with case-insensitive dedupe.
+
+    Order: first occurrence wins; later parts append only new recipients.
+
+    Args:
+        *parts: Dicts containing any of ``on_success``, ``on_failure``, ``on_start``.
+            Extra keys (e.g. ``job_id``) are ignored.
+
+    Returns:
+        New dict with all three keys lists.
+    """
+    out: Dict[str, List[str]] = {k: [] for k in NOTIFICATION_STRUCTURED_KEYS}
+    seen: Dict[str, set[str]] = {k: set() for k in NOTIFICATION_STRUCTURED_KEYS}
+    for part in parts:
+        if not part:
+            continue
+        for key in NOTIFICATION_STRUCTURED_KEYS:
+            for email in part.get(key) or []:
+                if not isinstance(email, str):
+                    continue
+                low = email.lower()
+                if low not in seen[key]:
+                    seen[key].add(low)
+                    out[key].append(email)
+    return out
 
 
 def pipeline_notifications_from_get_spec(
@@ -73,7 +200,8 @@ def structured_dict_to_pipeline_notifications(
     """Convert a structured dict to a list of DLT ``Notifications`` SDK objects.
 
     Emits one ``Notifications`` object per distinct (recipients-set, alerts)
-    combination.  ``on_start`` is DB-only and is **not** emitted to Databricks.
+    combination.  ``on_start`` in the dict is ignored (jobs use schedule-level
+    start notifications); it is not emitted to Databricks.
 
     Returns a plain list so the caller can pass it directly to
     ``update_pipeline_target_configuration(notifications=...)``.

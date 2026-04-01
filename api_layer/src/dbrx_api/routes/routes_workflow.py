@@ -1,8 +1,4 @@
-"""
-Workflow API Routes
-
-REST API endpoints for share pack workflow management.
-"""
+"""Share pack and tenant onboarding workflow endpoints (queue-backed)."""
 
 from uuid import UUID
 from uuid import uuid4
@@ -29,10 +25,75 @@ ROUTER_WORKFLOW = APIRouter(tags=["Workflow"], prefix="/workflow")
     "/sharepack/upload_and_validate",
     response_model=SharePackUploadResponse,
     status_code=status.HTTP_202_ACCEPTED,
-    summary="Upload and validate share pack for provisioning",
+    summary="Upload and queue share pack",
+    description=(
+        "YAML or Excel share pack only; workspace URL comes from metadata (not X-Workspace-URL). "
+        "Files with a top-level `tenant` key belong on POST /workflow/tenant/upload. "
+        "After validation, message is sent to the provisioning queue (async)."
+    ),
     responses={
-        202: {"description": "Share pack uploaded, validated, and queued for provisioning"},
-        400: {"description": "Invalid file format or validation error"},
+        status.HTTP_202_ACCEPTED: {
+            "description": "Validated and queued",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "Message": "Share pack uploaded successfully and queued for provisioning",
+                        "SharePackId": "550e8400-e29b-41d4-a716-446655440000",
+                        "SharePackName": "SharePack_requestor_acme_default",
+                        "Status": "IN_PROGRESS",
+                        "ValidationErrors": [],
+                        "ValidationWarnings": [],
+                    }
+                }
+            },
+        },
+        status.HTTP_400_BAD_REQUEST: {
+            "description": "Parse error, wrong endpoint, or tenant/workspace validation failed",
+            "content": {
+                "application/json": {
+                    "examples": {
+                        "tenant_file_here": {
+                            "summary": "Tenant YAML on share pack path",
+                            "value": {
+                                "detail": (
+                                    "This file is a tenant onboarding YAML (contains 'tenant' key). "
+                                    "Please upload it via the Tenant Onboarding API: POST /api/workflow/tenant/upload"
+                                )
+                            },
+                        },
+                        "parse": {
+                            "summary": "Unreadable share pack",
+                            "value": {"detail": "Invalid file format: <parser message>"},
+                        },
+                        "workspace_required": {
+                            "value": {"detail": "metadata.workspace_url is required in the share pack YAML."},
+                        },
+                        "tenant_unknown": {
+                            "value": {
+                                "detail": (
+                                    "Tenant 'acme' not found. Please onboard the tenant first by uploading a tenant "
+                                    "onboarding YAML via the same upload endpoint."
+                                )
+                            },
+                        },
+                        "workspace_mismatch": {
+                            "value": {
+                                "detail": (
+                                    "Workspace URL mismatch for tenant 'acme' in region 'AM'. You provided: "
+                                    "https://wrong — but the whitelisted workspace URL for this tenant is: "
+                                    "https://adb-xxx.azuredatabricks.net. Please use the whitelisted workspace URL "
+                                    "registered during tenant onboarding. If the workspace URL has changed, update "
+                                    "the tenant onboarding YAML first."
+                                )
+                            },
+                        },
+                        "schema_jobs": {
+                            "value": {"detail": "Schema expansion validation failed: <reason>"},
+                        },
+                    }
+                }
+            },
+        },
     },
 )
 async def upload_and_validate_sharepack(
@@ -40,11 +101,7 @@ async def upload_and_validate_sharepack(
     file: UploadFile = File(..., description="YAML or Excel share pack configuration file"),
     settings: Settings = Depends(get_settings),
 ):
-    """
-    Upload and validate a share pack configuration file (YAML or Excel) for provisioning.
-
-    Returns 202 Accepted - processing happens asynchronously via Azure Storage Queue.
-    """
+    """Validate share pack, persist row, enqueue provisioning; returns PascalCase upload payload."""
     logger.info(f"Received share pack upload: {file.filename}")
 
     # 1. Parse file
@@ -387,16 +444,41 @@ async def upload_and_validate_sharepack(
     "/sharepack/{share_pack_id}",
     response_model=SharePackStatusResponse,
     summary="Get share pack status",
+    description="Current SCD2 row for the share pack UUID.",
     responses={
-        200: {"description": "Share pack found"},
-        404: {"description": "Share pack not found"},
+        status.HTTP_200_OK: {
+            "description": "Share pack found",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "SharePackId": "550e8400-e29b-41d4-a716-446655440000",
+                        "SharePackName": "SharePack_user_acme_proj",
+                        "Status": "IN_PROGRESS",
+                        "Strategy": "NEW",
+                        "ProvisioningStatus": "",
+                        "ErrorMessage": "",
+                        "RequestedBy": "user@example.com",
+                        "CreatedAt": "2026-04-01T12:00:00Z",
+                        "LastUpdated": "2026-04-01T12:00:00Z",
+                    }
+                }
+            },
+        },
+        status.HTTP_404_NOT_FOUND: {
+            "description": "Unknown id or invalid UUID",
+            "content": {
+                "application/json": {
+                    "example": {"detail": "Share pack not found: 550e8400-e29b-41d4-a716-446655440000"},
+                }
+            },
+        },
     },
 )
 async def get_sharepack_status(
     request: Request,
     share_pack_id: str,
 ):
-    """Get current status of a share pack by ID."""
+    """Return SharePackStatusResponse for one share_pack_id."""
     from dbrx_api.workflow.db.repository_share_pack import SharePackRepository
 
     db_pool = request.app.state.domain_db_pool
@@ -434,22 +516,43 @@ async def get_sharepack_status(
 @ROUTER_WORKFLOW.get(
     "/health",
     response_model=WorkflowHealthResponse,
-    summary="Workflow system health check",
+    summary="Check workflow DB and queue",
+    description="200 when DB and queue reachability succeed; 503 if either fails (same JSON shape).",
     responses={
-        200: {"description": "Workflow system is healthy"},
+        status.HTTP_200_OK: {
+            "description": "DB and queue OK",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "Message": "Workflow system healthy",
+                        "DatabaseConnected": True,
+                        "QueueConnected": True,
+                        "TablesCount": 17,
+                        "QueueMessageCount": 0,
+                    }
+                }
+            },
+        },
+        status.HTTP_503_SERVICE_UNAVAILABLE: {
+            "description": "DB or queue unhealthy",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "Message": "Workflow system unhealthy",
+                        "DatabaseConnected": False,
+                        "QueueConnected": True,
+                        "TablesCount": 0,
+                        "QueueMessageCount": 0,
+                    }
+                }
+            },
+        },
     },
 )
 async def workflow_health(
     request: Request,
 ):
-    """
-    Check workflow system health.
-
-    Verifies:
-    - Database connection
-    - Queue connection
-    - Database schema (table count)
-    """
+    """Ping domain DB pool, queue length, and table count."""
     db_pool = request.app.state.domain_db_pool
     queue_client = request.app.state.queue_client
 
@@ -974,17 +1077,68 @@ async def _do_tenant_onboarding(
 @ROUTER_WORKFLOW.post(
     "/tenant/upload",
     status_code=status.HTTP_202_ACCEPTED,
-    summary="Upload and Validate tenant pack for onboarding",
+    summary="Upload and queue tenant onboarding YAML",
+    description=(
+        "YAML with top-level `tenant` required. Share pack files (metadata key) belong on "
+        "/workflow/sharepack/upload_and_validate. Queued by default; sync fallback if queue unset (500 on failure)."
+    ),
     responses={
-        202: {"description": "Tenant pack uploaded, validated, and queued for processing"},
-        400: {"description": "Invalid file format or validation error"},
+        status.HTTP_202_ACCEPTED: {
+            "description": "Tenant pack record created and queued",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "Message": "Tenant pack uploaded and queued for processing",
+                        "TenantPackId": "550e8400-e29b-41d4-a716-446655440000",
+                        "TenantName": "acme",
+                        "Status": "IN_PROGRESS",
+                    }
+                }
+            },
+        },
+        status.HTTP_400_BAD_REQUEST: {
+            "description": "Not YAML, wrong file type, or wrong endpoint",
+            "content": {
+                "application/json": {
+                    "examples": {
+                        "not_yaml": {
+                            "value": {"detail": "Only YAML files supported for tenant onboarding currently"},
+                        },
+                        "sharepack_here": {
+                            "summary": "Share pack on tenant path",
+                            "value": {
+                                "detail": (
+                                    "This file is a share pack YAML (contains 'metadata' key). "
+                                    "Please upload it via the Share Pack API: "
+                                    "POST /api/workflow/sharepack/upload_and_validate"
+                                )
+                            },
+                        },
+                        "missing_tenant": {
+                            "value": {"detail": "Not a tenant onboarding file: missing 'tenant' key"},
+                        },
+                        "bad_parse": {
+                            "value": {"detail": "Invalid file format: <reason>"},
+                        },
+                    }
+                }
+            },
+        },
+        status.HTTP_500_INTERNAL_SERVER_ERROR: {
+            "description": "Synchronous fallback failed when queue unavailable",
+            "content": {
+                "application/json": {
+                    "example": {"detail": "Tenant onboarding failed: <error>"},
+                }
+            },
+        },
     },
 )
 async def upload_tenant_onboarding(
     request: Request,
-    file: UploadFile = File(..., description="Tenant onboarding YAML or Excel file"),
+    file: UploadFile = File(..., description="Tenant onboarding YAML file"),
 ):
-    """Upload and Validate tenant pack for onboarding."""
+    """Create tenant_pack row and enqueue (or run sync if no queue)."""
     import yaml
 
     content = await file.read()
@@ -1093,12 +1247,41 @@ async def upload_tenant_onboarding(
 @ROUTER_WORKFLOW.get(
     "/tenant/{tenant_pack_id}",
     summary="Get tenant pack status",
+    description="Current row from deltashare.tenant_packs (counts and error when terminal).",
+    responses={
+        status.HTTP_200_OK: {
+            "description": "Tenant pack row",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "TenantPackId": "550e8400-e29b-41d4-a716-446655440000",
+                        "Status": "COMPLETED",
+                        "TenantId": "660e8400-e29b-41d4-a716-446655440001",
+                        "RequestedBy": "admin@example.com",
+                        "RegionsCreated": 2,
+                        "ProjectsCreated": 1,
+                        "ProjectsUpdated": 0,
+                        "ErrorMessage": "",
+                        "CreatedAt": "2026-04-01T12:00:00Z",
+                    }
+                }
+            },
+        },
+        status.HTTP_404_NOT_FOUND: {
+            "description": "Unknown tenant_pack_id",
+            "content": {
+                "application/json": {
+                    "example": {"detail": "Tenant pack not found: 550e8400-e29b-41d4-a716-446655440000"},
+                }
+            },
+        },
+    },
 )
 async def get_tenant_pack_status(
     request: Request,
     tenant_pack_id: str,
 ):
-    """Get status of a tenant onboarding upload by tenant_pack_id."""
+    """Return tenant pack provisioning status and counters."""
     from dbrx_api.workflow.db.repository_tenant_pack import TenantPackRepository
 
     db_pool = request.app.state.domain_db_pool

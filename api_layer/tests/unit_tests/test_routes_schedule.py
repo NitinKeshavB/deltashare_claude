@@ -190,10 +190,16 @@ class TestCreateScheduleEndpoint:
             patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
             patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
             patch("dbrx_api.routes.routes_schedule.create_schedule_for_pipeline_sdk") as mock_create,
+            patch("dbrx_api.routes.routes_schedule.update_pipeline_notifications") as mock_clear_pl,
+            patch(
+                "dbrx_api.routes.routes_schedule._require_not_share_pack_schedule_api",
+                new_callable=AsyncMock,
+            ),
         ):
             mock_get_pipeline.return_value = mock_pipeline_for_schedule
             mock_list.return_value = []
             mock_create.return_value = "Schedule created successfully"
+            mock_clear_pl.return_value = None
 
             response = client.post(
                 f"{API_BASE}/pipelines/test-pipeline/schedules",
@@ -204,6 +210,51 @@ class TestCreateScheduleEndpoint:
             data = response.json()
             assert data["message"] == "Schedule created successfully"
             assert data["job_name"] == sample_create_schedule_request["job_name"]
+            kw = mock_create.call_args.kwargs
+            assert kw.get("structured_email_notifications") is not None
+            assert kw.get("email_notifications") is None
+            mock_clear_pl.assert_called_once()
+
+    def test_create_schedule_merges_pipeline_dlt_notifications(
+        self,
+        client,
+        mock_pipeline_for_schedule,
+        sample_create_schedule_request,
+    ):
+        """Pipeline DLT alert recipients are merged into structured_email_notifications."""
+        pl_notif = MagicMock()
+        pl_notif.email_recipients = ["legacy@x.com"]
+        pl_notif.alerts = ["on-update-success", "on-update-failure"]
+        mock_spec = MagicMock()
+        mock_spec.notifications = [pl_notif]
+        mock_pipeline_for_schedule.spec = mock_spec
+
+        with (
+            patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
+            patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
+            patch("dbrx_api.routes.routes_schedule.create_schedule_for_pipeline_sdk") as mock_create,
+            patch("dbrx_api.routes.routes_schedule.update_pipeline_notifications") as mock_clear_pl,
+            patch(
+                "dbrx_api.routes.routes_schedule._require_not_share_pack_schedule_api",
+                new_callable=AsyncMock,
+            ),
+        ):
+            mock_get_pipeline.return_value = mock_pipeline_for_schedule
+            mock_list.return_value = []
+            mock_create.return_value = "Schedule created successfully"
+            mock_clear_pl.return_value = None
+
+            response = client.post(
+                f"{API_BASE}/pipelines/test-pipeline/schedules",
+                json=sample_create_schedule_request,
+            )
+
+            assert response.status_code == status.HTTP_201_CREATED
+            structured = mock_create.call_args.kwargs["structured_email_notifications"]
+            assert "legacy@x.com" in structured["on_success"]
+            assert "legacy@x.com" in structured["on_failure"]
+            assert sample_create_schedule_request["email_notifications"][0] in structured["on_success"]
+            assert sample_create_schedule_request["email_notifications"][0] in structured["on_start"]
 
     def test_create_schedule_minimal_request(
         self,
@@ -216,10 +267,16 @@ class TestCreateScheduleEndpoint:
             patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
             patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
             patch("dbrx_api.routes.routes_schedule.create_schedule_for_pipeline_sdk") as mock_create,
+            patch("dbrx_api.routes.routes_schedule.update_pipeline_notifications") as mock_clear_pl,
+            patch(
+                "dbrx_api.routes.routes_schedule._require_not_share_pack_schedule_api",
+                new_callable=AsyncMock,
+            ),
         ):
             mock_get_pipeline.return_value = mock_pipeline_for_schedule
             mock_list.return_value = []
             mock_create.return_value = "Schedule created successfully"
+            mock_clear_pl.return_value = None
 
             response = client.post(
                 f"{API_BASE}/pipelines/test-pipeline/schedules",
@@ -280,6 +337,11 @@ class TestCreateScheduleEndpoint:
             patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
             patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
             patch("dbrx_api.routes.routes_schedule.create_schedule_for_pipeline_sdk") as mock_create,
+            patch("dbrx_api.routes.routes_schedule.update_pipeline_notifications") as mock_clear_pl,
+            patch(
+                "dbrx_api.routes.routes_schedule._require_not_share_pack_schedule_api",
+                new_callable=AsyncMock,
+            ),
         ):
             mock_get_pipeline.return_value = mock_pipeline_for_schedule
             mock_list.return_value = []
@@ -291,6 +353,7 @@ class TestCreateScheduleEndpoint:
             )
 
             assert response.status_code == status.HTTP_409_CONFLICT
+            mock_clear_pl.assert_not_called()
 
     def test_create_schedule_invalid_cron(self, client, mock_pipeline_for_schedule):
         """Test creating schedule with invalid cron expression."""
@@ -822,6 +885,8 @@ class TestSharePackScheduleGuards:
             patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
             patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
             patch("dbrx_api.routes.routes_schedule.create_schedule_for_pipeline_sdk") as mock_create,
+            patch("dbrx_api.routes.routes_schedule.update_pipeline_notifications", return_value=None),
+            patch("dbrx_api.routes.routes_schedule._require_not_share_pack_schedule_api", new_callable=AsyncMock),
         ):
             mock_get_pipeline.return_value = mock_pipeline_for_schedule
             mock_list.return_value = []  # no existing schedule
@@ -877,6 +942,11 @@ class TestCreateScheduleRequestValidation:
                 patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get,
                 patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
                 patch("dbrx_api.routes.routes_schedule.create_schedule_for_pipeline_sdk") as mock_create,
+                patch("dbrx_api.routes.routes_schedule.update_pipeline_notifications", return_value=None),
+                patch(
+                    "dbrx_api.routes.routes_schedule._require_not_share_pack_schedule_api",
+                    new_callable=AsyncMock,
+                ),
             ):
                 mock_get.return_value = mock_pipeline_for_schedule
                 mock_list.return_value = []
@@ -924,6 +994,11 @@ class TestCreateScheduleRequestValidation:
                 patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get,
                 patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
                 patch("dbrx_api.routes.routes_schedule.create_schedule_for_pipeline_sdk") as mock_create,
+                patch("dbrx_api.routes.routes_schedule.update_pipeline_notifications", return_value=None),
+                patch(
+                    "dbrx_api.routes.routes_schedule._require_not_share_pack_schedule_api",
+                    new_callable=AsyncMock,
+                ),
             ):
                 mock_get.return_value = mock_pipeline_for_schedule
                 mock_list.return_value = []
@@ -972,6 +1047,11 @@ class TestScheduleErrorHandling:
             patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
             patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
             patch("dbrx_api.routes.routes_schedule.create_schedule_for_pipeline_sdk") as mock_create,
+            patch("dbrx_api.routes.routes_schedule.update_pipeline_notifications") as mock_clear_pl,
+            patch(
+                "dbrx_api.routes.routes_schedule._require_not_share_pack_schedule_api",
+                new_callable=AsyncMock,
+            ),
         ):
             mock_get_pipeline.return_value = mock_pipeline_for_schedule
             mock_list.return_value = []
@@ -984,6 +1064,7 @@ class TestScheduleErrorHandling:
 
             assert response.status_code == status.HTTP_400_BAD_REQUEST
             assert "error" in response.json()["detail"].lower()
+            mock_clear_pl.assert_not_called()
 
     def test_update_cron_permission_denied(
         self,

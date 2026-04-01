@@ -34,6 +34,7 @@ from typing import Tuple
 from uuid import UUID
 from uuid import uuid4
 
+from dbrx_api.jobs.email_notification_types import normalize_email_notification_types
 from loguru import logger
 
 # Default batch size for parallel job initial runs
@@ -769,13 +770,14 @@ def _build_notification_struct(
 ) -> Dict[str, List[str]]:
     """Build structured notification dict: {on_start: [...], on_success: [...], on_failure: [...]}."""
     result: Dict[str, List[str]] = {}
-    types = [t.lower() for t in notification_type]
-    if "start" in types:
-        result["on_start"] = list(notification_list)
-    if "success" in types:
-        result["on_success"] = list(notification_list)
-    if "failure" in types:
-        result["on_failure"] = list(notification_list)
+    types = normalize_email_notification_types(notification_type)
+    nlist = list(notification_list)
+    if "on_start" in types:
+        result["on_start"] = nlist
+    if "on_success" in types:
+        result["on_success"] = nlist
+    if "on_failure" in types:
+        result["on_failure"] = nlist
     return result
 
 
@@ -995,7 +997,7 @@ async def ensure_jobs(
         _raw_tags = spec.get("tags")
         tags = _raw_tags if isinstance(_raw_tags, dict) else {}
         notification = spec.get("notification", [])
-        notification_type = [t.lower() for t in (spec.get("notification_type") or ["failure", "success"])]
+        notification_type = normalize_email_notification_types(spec.get("notification_type") or ["failure", "success"])
         schedule_config = spec.get("schedule_config")
 
         configuration = _build_job_configuration(
@@ -1115,7 +1117,7 @@ async def _update_existing_job(
     tags = spec.get("tags", {})
     tags_to_remove = spec.get("tags_to_remove", [])
     notification = spec.get("notification", [])
-    notification_type = [t.lower() for t in (spec.get("notification_type") or ["failure", "success"])]
+    notification_type = normalize_email_notification_types(spec.get("notification_type") or ["failure", "success"])
     notification_to_add = spec.get("notification_to_add")
     notification_to_remove = spec.get("notification_to_remove")
     serverless = _coerce_job_serverless(spec.get("serverless", True))
@@ -1254,19 +1256,19 @@ async def _update_existing_job(
 
         if notification_to_add:
             if isinstance(notification_to_add, dict):
-                # Dict format: {on_success: [...], on_failure: [...]}
-                # Flatten emails and derive types
-                _type_map_add = {"on_failure": "failure", "on_start": "start", "on_success": "success"}
-                _add_types_set: set = set()
+                # Dict format: {on_success: [...], on_failure: [...]} or short keys
+                _add_types_set: set[str] = set()
                 for _event_key, _emails in notification_to_add.items():
                     if _emails:
                         _effective_add.extend(_emails)
-                        _mapped = _type_map_add.get(_event_key)
-                        if _mapped:
-                            _add_types_set.add(_mapped)
+                        try:
+                            for _canon in normalize_email_notification_types([str(_event_key)]):
+                                _add_types_set.add(_canon)
+                        except ValueError:
+                            continue
                 _effective_add = list(dict.fromkeys(_effective_add))
                 if _add_types_set:
-                    _add_type_override = list(_add_types_set)
+                    _add_type_override = normalize_email_notification_types(list(_add_types_set))
             elif isinstance(notification_to_add, list):
                 _effective_add = list(notification_to_add)
 
@@ -1297,24 +1299,28 @@ async def _update_existing_job(
                 from dbrx_api.jobs.dbrx_jobs import remove_job_notifications
 
                 if isinstance(notification_to_remove, dict):
-                    # Dict format: {on_failure: [...], on_start: [...]}
-                    _type_map = {"on_failure": "failure", "on_start": "start", "on_success": "success"}
+                    # Dict format: event-type keys (short or on_*)
                     for _event_key, _emails in notification_to_remove.items():
-                        if _emails:
-                            _notif_type = _type_map.get(_event_key)
-                            remove_result = remove_job_notifications(
-                                dltshr_workspace_url=workspace_url,
-                                job_name=job_name,
-                                email_notifications=_emails,
-                                email_notification_type=[_notif_type] if _notif_type else None,
+                        if not _emails:
+                            continue
+                        try:
+                            _rm_types = normalize_email_notification_types([str(_event_key)])
+                        except ValueError:
+                            logger.warning(
+                                f"Job '{job_name}': skip notification_to_remove — invalid event key {_event_key!r}"
                             )
-                            if isinstance(remove_result, str):
-                                logger.warning(
-                                    f"Job '{job_name}': notification remove ({_event_key}): {remove_result}"
-                                )
-                            elif isinstance(remove_result, dict):
-                                _notif_changed = True
-                                _last_api_notif = remove_result
+                            continue
+                        remove_result = remove_job_notifications(
+                            dltshr_workspace_url=workspace_url,
+                            job_name=job_name,
+                            email_notifications=_emails,
+                            email_notification_type=_rm_types,
+                        )
+                        if isinstance(remove_result, str):
+                            logger.warning(f"Job '{job_name}': notification remove ({_event_key}): {remove_result}")
+                        elif isinstance(remove_result, dict):
+                            _notif_changed = True
+                            _last_api_notif = remove_result
                 elif isinstance(notification_to_remove, list):
                     # List format: flat email list, uses notification_type
                     remove_result = remove_job_notifications(
@@ -1917,7 +1923,9 @@ async def _prepare_job_specs(
     cluster_config = job_config.get("cluster_config")
     tags = job_config.get("tags") or {}
     notification = job_config.get("notification") or []
-    notification_type = job_config.get("notification_type") or ["failure", "success"]
+    notification_type = normalize_email_notification_types(
+        job_config.get("notification_type") or ["failure", "success"]
+    )
     notification_to_add = job_config.get("notification_to_add")
     notification_to_remove = job_config.get("notification_to_remove")
     schedule_config = job_config.get("schedule")

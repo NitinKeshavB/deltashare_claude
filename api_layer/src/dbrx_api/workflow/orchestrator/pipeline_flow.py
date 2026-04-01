@@ -37,6 +37,8 @@ from dbrx_api.jobs.dbrx_schedule import remove_schedule_notifications
 from dbrx_api.jobs.dbrx_schedule import update_schedule_for_pipeline
 from dbrx_api.jobs.dbrx_schedule import update_schedule_tags
 from dbrx_api.jobs.dbrx_schedule import update_timezone_for_schedule
+from dbrx_api.jobs.email_notification_types import normalize_email_notification_types
+from dbrx_api.workflow.db.pipeline_notification_structured import collect_schedule_notification_structured
 from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
 from dbrx_api.workflow.orchestrator.share_flow import _assets_to_objects_dict
 from dbrx_api.workflow.orchestrator.share_flow import classify_single_asset_for_share_add
@@ -131,37 +133,39 @@ def _collect_schedule_notification_structured(schedules: List[Dict[str, Any]]) -
     Returns a dict with ``on_start``, ``on_success``, ``on_failure`` keys,
     each holding a deduplicated list of email recipients.
     """
-    on_start: list[str] = []
-    on_success: list[str] = []
-    on_failure: list[str] = []
-    for sched in schedules:
-        notif = sched.get("notifications") or {}
-        email_notif = notif.get("email_notifications") or {}
-        on_start.extend(email_notif.get("on_start") or [])
-        on_success.extend(email_notif.get("on_success") or [])
-        on_failure.extend(email_notif.get("on_failure") or [])
-    return {
-        "on_start": list(dict.fromkeys(on_start)),
-        "on_success": list(dict.fromkeys(on_success)),
-        "on_failure": list(dict.fromkeys(on_failure)),
-    }
+    return collect_schedule_notification_structured(schedules)
+
+
+def _reuse_notification_type_is_non_default(config_val: Any, default_val: Any) -> bool:
+    """True if ``notification_type`` in reuse YAML differs from the Pydantic default (any alias form)."""
+    if not isinstance(config_val, list) or not isinstance(default_val, list):
+        return config_val != default_val
+    try:
+        return normalize_email_notification_types(config_val) != normalize_email_notification_types(default_val)
+    except ValueError:
+        return True
 
 
 def _build_pipeline_notification_structured(
     email_recipients: List[str],
     notification_types: List[str] | None = None,
 ) -> Dict[str, List[str]]:
-    """Build a structured notification dict for pipeline-level (continuous/no-schedule) notifications.
+    """Build structured notification dict for pipeline-level (continuous/no-schedule) snapshots.
 
-    Only populates the event-type keys that match the user's ``notification_types``.
+    Only ``on_success`` / ``on_failure`` are stored on pipeline DB rows (no ``on_start``).
+    Sparse dict: only non-empty channel keys are included.
     """
-    types = notification_types or ["start", "failure", "success"]
+    if not email_recipients:
+        return {}
+    raw = notification_types if notification_types else ["failure", "success"]
+    types = set(normalize_email_notification_types(raw)) - {"on_start"}
     deduped = list(dict.fromkeys(email_recipients))
-    return {
-        "on_start": list(deduped) if "start" in types else [],
-        "on_success": list(deduped) if "success" in types else [],
-        "on_failure": list(deduped) if "failure" in types else [],
-    }
+    out: Dict[str, List[str]] = {}
+    if "on_success" in types:
+        out["on_success"] = list(deduped)
+    if "on_failure" in types:
+        out["on_failure"] = list(deduped)
+    return out
 
 
 async def _recover_schedule_from_db(
@@ -529,9 +533,9 @@ def _create_pipeline_and_schedule(
     pipeline_notifications = [] if cron_expr_preview else merged_notifications
 
     desired_continuous = pipeline_config.get("continuous", False)
-    notification_types = [
-        t.lower() for t in (pipeline_config.get("notification_type") or ["start", "failure", "success"])
-    ]
+    notification_types = normalize_email_notification_types(
+        pipeline_config.get("notification_type") or ["start", "failure", "success"]
+    )
 
     if pipeline_config.get("serverless", True):
         result = create_dlt_pipeline_serverless(
@@ -619,7 +623,7 @@ def _create_pipeline_and_schedule(
             email_notifications=merged_notifications,
             tags=pipeline_config.get("tags", {}),
             description=pipeline_config.get("description"),
-            notification_types=notification_types,
+            notification_type=notification_types,
         )
         if isinstance(schedule_result, str):
             if "already exists" in schedule_result.lower():
@@ -819,9 +823,9 @@ async def _update_pipeline_and_schedule(
         notification_to_add = list(dict.fromkeys(notification_to_add))
     else:
         notification_to_add = list(_raw_notif_to_add)
-    notification_types = [
-        t.lower() for t in (pipeline_config.get("notification_type") or ["start", "failure", "success"])
-    ]
+    notification_types = normalize_email_notification_types(
+        pipeline_config.get("notification_type") or ["start", "failure", "success"]
+    )
     notification_to_remove = pipeline_config.get("notification_to_remove")
 
     cron_expr, timezone = _extract_cron_timezone(pipeline_config, pipeline_name)
@@ -1225,7 +1229,7 @@ async def _update_pipeline_and_schedule(
                 email_notifications=_sched_create_emails,
                 tags=effective_tags or {},
                 description=sched_description,
-                notification_types=notification_types,
+                notification_type=notification_types,
             )
             if isinstance(create_result, str) and "already exists" in create_result.lower():
                 logger.info(
@@ -1321,12 +1325,11 @@ async def _update_pipeline_and_schedule(
             for notif_key, emails in notification_to_remove.items():
                 if not emails:
                     continue
-                notif_type = notif_key.replace("on_", "")
                 rm_result = remove_schedule_notifications(
                     dltshr_workspace_url=workspace_url,
                     job_id=str(schedule_job_id),
                     email_notifications=emails,
-                    email_notification_type=[notif_type],
+                    email_notification_type=normalize_email_notification_types([str(notif_key)]),
                 )
                 if isinstance(rm_result, str):
                     logger.warning(f"Failed to remove {notif_key} notifications for {pipeline_name}: {rm_result}")
@@ -1524,7 +1527,7 @@ async def ensure_pipelines(
                         "notification": [],
                         "notification_to_add": None,
                         "notification_to_remove": None,
-                        "notification_type": ["start", "failure", "success"],
+                        "notification_type": ["on_start", "on_failure", "on_success"],
                         "tags": {},
                         "cluster_config": None,
                         "serverless": True,
@@ -1536,7 +1539,11 @@ async def ensure_pipelines(
                         for k in _reuse_forbidden_keys
                         if k in pipeline_config
                         and pipeline_config[k] is not None
-                        and pipeline_config[k] != _REUSE_DEFAULTS.get(k)
+                        and (
+                            _reuse_notification_type_is_non_default(pipeline_config[k], _REUSE_DEFAULTS.get(k))
+                            if k == "notification_type"
+                            else pipeline_config[k] != _REUSE_DEFAULTS.get(k)
+                        )
                     ]
                     if overrides_found:
                         raise ValueError(

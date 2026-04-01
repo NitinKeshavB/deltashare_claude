@@ -1,8 +1,4 @@
-"""
-Tenant Management API Routes
-
-CRUD endpoints for tenants, tenant regions, and projects.
-"""
+"""Tenant, region, and project CRUD (workflow domain database)."""
 
 from uuid import UUID
 from uuid import uuid4
@@ -21,10 +17,46 @@ from loguru import logger
 
 ROUTER_TENANT = APIRouter(tags=["Tenants"])
 
+_TENANT_404 = {
+    "description": "Tenant not found",
+    "content": {"application/json": {"example": {"detail": "Tenant not found: acme"}}},
+}
+_PROJECT_404 = {
+    "description": "Tenant or project not found",
+    "content": {"application/json": {"example": {"detail": "Project not found: my-project"}}},
+}
+_REGION_404 = {
+    "description": "Tenant or region not found",
+    "content": {"application/json": {"example": {"detail": "Region 'EMEA' not found for tenant 'acme'"}}},
+}
 
-@ROUTER_TENANT.get("/tenants")
+
+@ROUTER_TENANT.get(
+    "/tenants",
+    summary="List active tenants",
+    description="Current SCD2 rows for all non-deleted tenants.",
+    responses={
+        status.HTTP_200_OK: {
+            "description": "Tenants returned",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "Tenants": [
+                            {
+                                "tenant_id": "550e8400-e29b-41d4-a716-446655440000",
+                                "tenant_name": "acme",
+                                "short_name": "ACM",
+                            }
+                        ],
+                        "Count": 1,
+                    }
+                }
+            },
+        }
+    },
+)
 async def list_tenants(request: Request):
-    """List all active tenants."""
+    """Return ``Tenants`` and ``Count`` from the domain database."""
     from dbrx_api.workflow.db.repository_tenant import TenantRepository
 
     db_pool = request.app.state.domain_db_pool
@@ -33,9 +65,16 @@ async def list_tenants(request: Request):
     return {"Tenants": tenants, "Count": len(tenants)}
 
 
-@ROUTER_TENANT.get("/tenants/{tenant_name}")
+@ROUTER_TENANT.get(
+    "/tenants/{tenant_name}",
+    summary="Get tenant by name",
+    responses={
+        status.HTTP_200_OK: {"description": "Tenant record"},
+        status.HTTP_404_NOT_FOUND: _TENANT_404,
+    },
+)
 async def get_tenant(request: Request, tenant_name: str):
-    """Get tenant by name."""
+    """Return tenant fields as stored in the domain DB."""
     from dbrx_api.workflow.db.repository_tenant import TenantRepository
 
     db_pool = request.app.state.domain_db_pool
@@ -46,10 +85,31 @@ async def get_tenant(request: Request, tenant_name: str):
     return tenant
 
 
-@ROUTER_TENANT.post("/tenants", status_code=status.HTTP_201_CREATED)
+@ROUTER_TENANT.post(
+    "/tenants",
+    status_code=status.HTTP_201_CREATED,
+    summary="Create tenant",
+    description="Request body: CreateTenantRequest. Add AM/EMEA workspace URLs via POST /tenants/{name}/regions.",
+    responses={
+        status.HTTP_201_CREATED: {
+            "description": "Tenant created",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "Message": "Tenant created: acme",
+                        "TenantId": "550e8400-e29b-41d4-a716-446655440000",
+                    }
+                }
+            },
+        },
+        status.HTTP_409_CONFLICT: {
+            "description": "Duplicate tenant name",
+            "content": {"application/json": {"example": {"detail": "Tenant already exists: acme"}}},
+        },
+    },
+)
 async def create_tenant(request: Request, body: CreateTenantRequest):
-    """Create a new tenant."""
-
+    """Insert tenant; returns ``Message`` and ``TenantId``."""
     from dbrx_api.workflow.db.repository_tenant import TenantRepository
 
     db_pool = request.app.state.domain_db_pool
@@ -77,9 +137,19 @@ async def create_tenant(request: Request, body: CreateTenantRequest):
     return {"Message": f"Tenant created: {tenant_name}", "TenantId": str(tenant_id)}
 
 
-@ROUTER_TENANT.put("/tenants/{tenant_name}")
+@ROUTER_TENANT.put(
+    "/tenants/{tenant_name}",
+    summary="Update tenant fields",
+    responses={
+        status.HTTP_200_OK: {
+            "description": "Updated",
+            "content": {"application/json": {"example": {"Message": "Tenant updated: acme"}}},
+        },
+        status.HTTP_404_NOT_FOUND: _TENANT_404,
+    },
+)
 async def update_tenant(request: Request, tenant_name: str, body: UpdateTenantRequest):
-    """Update an existing tenant's fields."""
+    """SCD2 update from UpdateTenantRequest."""
     from dbrx_api.workflow.db.repository_tenant import TenantRepository
 
     db_pool = request.app.state.domain_db_pool
@@ -100,9 +170,19 @@ async def update_tenant(request: Request, tenant_name: str, body: UpdateTenantRe
     return {"Message": f"Tenant updated: {tenant_name}"}
 
 
-@ROUTER_TENANT.delete("/tenants/{tenant_name}")
+@ROUTER_TENANT.delete(
+    "/tenants/{tenant_name}",
+    summary="Soft-delete tenant",
+    responses={
+        status.HTTP_200_OK: {
+            "description": "Marked deleted",
+            "content": {"application/json": {"example": {"Message": "Tenant deleted: acme"}}},
+        },
+        status.HTTP_404_NOT_FOUND: _TENANT_404,
+    },
+)
 async def delete_tenant(request: Request, tenant_name: str):
-    """Soft-delete a tenant."""
+    """Expire current row (SCD2); does not remove history."""
     from dbrx_api.workflow.db.repository_tenant import TenantRepository
 
     db_pool = request.app.state.domain_db_pool
@@ -118,9 +198,32 @@ async def delete_tenant(request: Request, tenant_name: str):
     return {"Message": f"Tenant deleted: {tenant_name}"}
 
 
-@ROUTER_TENANT.get("/tenants/{tenant_name}/regions")
+@ROUTER_TENANT.get(
+    "/tenants/{tenant_name}/regions",
+    summary="List regions for tenant",
+    responses={
+        status.HTTP_200_OK: {
+            "description": "Region rows",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "Regions": [
+                            {
+                                "tenant_region_id": "660e8400-e29b-41d4-a716-446655440001",
+                                "region": "AM",
+                                "workspace_url": "https://adb-0000000000000000.0.azuredatabricks.net",
+                            }
+                        ],
+                        "Count": 1,
+                    }
+                }
+            },
+        },
+        status.HTTP_404_NOT_FOUND: _TENANT_404,
+    },
+)
 async def list_tenant_regions(request: Request, tenant_name: str):
-    """List all regions for a tenant."""
+    """Return ``Regions`` (AM/EMEA workspace URLs) and ``Count``."""
     from dbrx_api.workflow.db.repository_tenant import TenantRegionRepository
     from dbrx_api.workflow.db.repository_tenant import TenantRepository
 
@@ -137,9 +240,46 @@ async def list_tenant_regions(request: Request, tenant_name: str):
     return {"Regions": regions, "Count": len(regions)}
 
 
-@ROUTER_TENANT.post("/tenants/{tenant_name}/regions", status_code=status.HTTP_201_CREATED)
+@ROUTER_TENANT.post(
+    "/tenants/{tenant_name}/regions",
+    status_code=status.HTTP_201_CREATED,
+    summary="Add tenant region",
+    description="Field region must be AM or EMEA; workspace_url must be HTTPS.",
+    responses={
+        status.HTTP_201_CREATED: {
+            "description": "Region added",
+            "content": {
+                "application/json": {
+                    "example": {"Message": "Region 'AM' added to tenant 'acme'"},
+                }
+            },
+        },
+        status.HTTP_404_NOT_FOUND: _TENANT_404,
+        status.HTTP_409_CONFLICT: {
+            "description": "Region already defined",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "detail": "Region 'AM' already exists for tenant 'acme'. Use PUT to update.",
+                    }
+                }
+            },
+        },
+        status.HTTP_400_BAD_REQUEST: {
+            "description": "Invalid region or URL",
+            "content": {
+                "application/json": {
+                    "examples": {
+                        "region": {"value": {"detail": "region must be 'AM' or 'EMEA'"}},
+                        "https": {"value": {"detail": "workspace_url must be a valid HTTPS URL"}},
+                    }
+                }
+            },
+        },
+    },
+)
 async def create_tenant_region(request: Request, tenant_name: str, body: CreateTenantRegionRequest):
-    """Add a region mapping (workspace_url) to a tenant."""
+    """Create AM/EMEA row; use PUT to change URL."""
     from dbrx_api.workflow.db.repository_tenant import TenantRegionRepository
     from dbrx_api.workflow.db.repository_tenant import TenantRepository
 
@@ -178,9 +318,27 @@ async def create_tenant_region(request: Request, tenant_name: str, body: CreateT
     return {"Message": f"Region '{region}' added to tenant '{tenant_name}'"}
 
 
-@ROUTER_TENANT.put("/tenants/{tenant_name}/regions/{region}")
+@ROUTER_TENANT.put(
+    "/tenants/{tenant_name}/regions/{region}",
+    summary="Update region workspace URL",
+    responses={
+        status.HTTP_200_OK: {
+            "description": "Updated",
+            "content": {
+                "application/json": {"example": {"Message": "Region 'AM' updated for tenant 'acme'"}},
+            },
+        },
+        status.HTTP_404_NOT_FOUND: _REGION_404,
+        status.HTTP_400_BAD_REQUEST: {
+            "description": "URL must be HTTPS",
+            "content": {
+                "application/json": {"example": {"detail": "workspace_url must be a valid HTTPS URL"}},
+            },
+        },
+    },
+)
 async def update_tenant_region(request: Request, tenant_name: str, region: str, body: UpdateTenantRegionRequest):
-    """Update a region's workspace_url."""
+    """Replace workspace URL for an existing AM/EMEA row."""
     from dbrx_api.workflow.db.repository_tenant import TenantRegionRepository
     from dbrx_api.workflow.db.repository_tenant import TenantRepository
 
@@ -218,9 +376,21 @@ async def update_tenant_region(request: Request, tenant_name: str, region: str, 
     return {"Message": f"Region '{region_upper}' updated for tenant '{tenant_name}'"}
 
 
-@ROUTER_TENANT.delete("/tenants/{tenant_name}/regions/{region}")
+@ROUTER_TENANT.delete(
+    "/tenants/{tenant_name}/regions/{region}",
+    summary="Soft-delete tenant region",
+    responses={
+        status.HTTP_200_OK: {
+            "description": "Region removed",
+            "content": {
+                "application/json": {"example": {"Message": "Region 'AM' deleted for tenant 'acme'"}},
+            },
+        },
+        status.HTTP_404_NOT_FOUND: _REGION_404,
+    },
+)
 async def delete_tenant_region(request: Request, tenant_name: str, region: str):
-    """Soft-delete a region mapping."""
+    """Expire region row (SCD2)."""
     from dbrx_api.workflow.db.repository_tenant import TenantRegionRepository
     from dbrx_api.workflow.db.repository_tenant import TenantRepository
 
@@ -250,9 +420,32 @@ async def delete_tenant_region(request: Request, tenant_name: str, region: str):
     return {"Message": f"Region '{region_upper}' deleted for tenant '{tenant_name}'"}
 
 
-@ROUTER_TENANT.get("/tenants/{tenant_name}/projects")
+@ROUTER_TENANT.get(
+    "/tenants/{tenant_name}/projects",
+    summary="List projects for tenant",
+    responses={
+        status.HTTP_200_OK: {
+            "description": "Project rows",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "Projects": [
+                            {
+                                "project_id": "770e8400-e29b-41d4-a716-446655440002",
+                                "project_name": "analytics",
+                                "tenant_id": "550e8400-e29b-41d4-a716-446655440000",
+                            }
+                        ],
+                        "Count": 1,
+                    }
+                }
+            },
+        },
+        status.HTTP_404_NOT_FOUND: _TENANT_404,
+    },
+)
 async def list_projects(request: Request, tenant_name: str):
-    """List all projects for a tenant."""
+    """Return ``Projects`` and ``Count``."""
     from dbrx_api.workflow.db.repository_project import ProjectRepository
     from dbrx_api.workflow.db.repository_tenant import TenantRepository
 
@@ -269,9 +462,16 @@ async def list_projects(request: Request, tenant_name: str):
     return {"Projects": projects, "Count": len(projects)}
 
 
-@ROUTER_TENANT.get("/tenants/{tenant_name}/projects/{project_name}")
+@ROUTER_TENANT.get(
+    "/tenants/{tenant_name}/projects/{project_name}",
+    summary="Get project by name",
+    responses={
+        status.HTTP_200_OK: {"description": "Project record"},
+        status.HTTP_404_NOT_FOUND: _PROJECT_404,
+    },
+)
 async def get_project(request: Request, tenant_name: str, project_name: str):
-    """Get a project by tenant and project name."""
+    """Return one project under the tenant."""
     from dbrx_api.workflow.db.repository_project import ProjectRepository
     from dbrx_api.workflow.db.repository_tenant import TenantRepository
 
@@ -290,9 +490,31 @@ async def get_project(request: Request, tenant_name: str, project_name: str):
     return project
 
 
-@ROUTER_TENANT.post("/tenants/{tenant_name}/projects", status_code=status.HTTP_201_CREATED)
+@ROUTER_TENANT.post(
+    "/tenants/{tenant_name}/projects",
+    status_code=status.HTTP_201_CREATED,
+    summary="Create project under tenant",
+    responses={
+        status.HTTP_201_CREATED: {
+            "description": "Created",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "Message": "Project created: analytics",
+                        "ProjectId": "770e8400-e29b-41d4-a716-446655440002",
+                    }
+                }
+            },
+        },
+        status.HTTP_404_NOT_FOUND: _TENANT_404,
+        status.HTTP_409_CONFLICT: {
+            "description": "Duplicate project name",
+            "content": {"application/json": {"example": {"detail": "Project already exists: analytics"}}},
+        },
+    },
+)
 async def create_project(request: Request, tenant_name: str, body: CreateProjectRequest):
-    """Create a new project under a tenant."""
+    """Create from CreateProjectRequest; returns Message and ProjectId."""
     from dbrx_api.workflow.db.repository_project import ProjectRepository
     from dbrx_api.workflow.db.repository_tenant import TenantRepository
 
@@ -327,9 +549,19 @@ async def create_project(request: Request, tenant_name: str, body: CreateProject
     return {"Message": f"Project created: {proj_name}", "ProjectId": str(project_id)}
 
 
-@ROUTER_TENANT.put("/tenants/{tenant_name}/projects/{project_name}")
+@ROUTER_TENANT.put(
+    "/tenants/{tenant_name}/projects/{project_name}",
+    summary="Update project fields",
+    responses={
+        status.HTTP_200_OK: {
+            "description": "Updated",
+            "content": {"application/json": {"example": {"Message": "Project updated: analytics"}}},
+        },
+        status.HTTP_404_NOT_FOUND: _PROJECT_404,
+    },
+)
 async def update_project(request: Request, tenant_name: str, project_name: str, body: UpdateProjectRequest):
-    """Update a project's fields."""
+    """SCD2 update from UpdateProjectRequest."""
     from dbrx_api.workflow.db.repository_project import ProjectRepository
     from dbrx_api.workflow.db.repository_tenant import TenantRepository
 
@@ -357,9 +589,19 @@ async def update_project(request: Request, tenant_name: str, project_name: str, 
     return {"Message": f"Project updated: {project_name}"}
 
 
-@ROUTER_TENANT.delete("/tenants/{tenant_name}/projects/{project_name}")
+@ROUTER_TENANT.delete(
+    "/tenants/{tenant_name}/projects/{project_name}",
+    summary="Soft-delete project",
+    responses={
+        status.HTTP_200_OK: {
+            "description": "Marked deleted",
+            "content": {"application/json": {"example": {"Message": "Project deleted: analytics"}}},
+        },
+        status.HTTP_404_NOT_FOUND: _PROJECT_404,
+    },
+)
 async def delete_project(request: Request, tenant_name: str, project_name: str):
-    """Soft-delete a project."""
+    """Expire project row (SCD2)."""
     from dbrx_api.workflow.db.repository_project import ProjectRepository
     from dbrx_api.workflow.db.repository_tenant import TenantRepository
 

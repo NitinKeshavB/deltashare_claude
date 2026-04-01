@@ -18,6 +18,7 @@ from dbrx_api.jobs.dbrx_jobs import update_job_timezone as update_job_timezone_s
 from dbrx_api.schemas.schemas import AddJobNotificationsRequest
 from dbrx_api.schemas.schemas import CreateMergeFullRefreshRequest
 from dbrx_api.schemas.schemas import CreateMergeIncrementalRequest
+from dbrx_api.schemas.schemas import MergeJobEmailNotificationModel
 from dbrx_api.schemas.schemas import PauseJobScheduleRequest
 from dbrx_api.schemas.schemas import RemoveJobNotificationsRequest
 from dbrx_api.schemas.schemas import UpdateJobCronRequest
@@ -35,6 +36,25 @@ from fastapi.responses import JSONResponse
 from loguru import logger
 
 ROUTER_DBRX_JOBS = APIRouter(tags=["Jobs"])
+
+
+def _notification_list_struct_for_job_create(
+    notifications: MergeJobEmailNotificationModel | None,
+) -> dict[str, list[str]]:
+    """Build ``notification_list`` for ``deltashare.jobs`` from create-body notifications.
+
+    Uses the same event-type tokens as ``MergeJobEmailNotificationModel`` and
+    ``dbrx_jobs._build_email_notifications`` (``on_success``, ``on_failure``, ``on_start``).
+    """
+    if not notifications or not notifications.email_notifications:
+        return {}
+    emails = list(notifications.email_notifications)
+    types = notifications.email_notification_type or ["on_failure", "on_start"]
+    return {
+        "on_success": list(emails) if "on_success" in types else [],
+        "on_failure": list(emails) if "on_failure" in types else [],
+        "on_start": list(emails) if "on_start" in types else [],
+    }
 
 
 # =============================================================================
@@ -463,15 +483,7 @@ async def create_merge_incremental_pipeline(
         _sched_type = "PAUSED" if _sched.paused else "CRON"
         _cron_expr = _sched.cron_expression
         _cron_tz = _sched.time_zone
-    _notif_struct: dict = {}
-    if create_request.notifications and create_request.notifications.email_notifications:
-        _emails = create_request.notifications.email_notifications
-        _types = create_request.notifications.email_notification_type or ["failure", "start", "success"]
-        _notif_struct = {
-            "on_success": list(_emails) if "success" in _types else [],
-            "on_failure": list(_emails) if "failure" in _types else [],
-            "on_start": list(_emails) if "start" in _types else [],
-        }
+    _notif_struct = _notification_list_struct_for_job_create(create_request.notifications)
     _cluster_cfg = create_request.cluster_config.model_dump() if create_request.cluster_config else None
     await _sync_job_create_to_db(
         request,
@@ -729,15 +741,7 @@ async def create_merge_full_refresh_pipeline(
         _sched_type = "PAUSED" if _sched.paused else "CRON"
         _cron_expr = _sched.cron_expression
         _cron_tz = _sched.time_zone
-    _notif_struct: dict = {}
-    if create_request.notifications and create_request.notifications.email_notifications:
-        _emails = create_request.notifications.email_notifications
-        _types = create_request.notifications.email_notification_type or ["failure", "start", "success"]
-        _notif_struct = {
-            "on_success": list(_emails) if "success" in _types else [],
-            "on_failure": list(_emails) if "failure" in _types else [],
-            "on_start": list(_emails) if "start" in _types else [],
-        }
+    _notif_struct = _notification_list_struct_for_job_create(create_request.notifications)
     _cluster_cfg = create_request.cluster_config.model_dump() if create_request.cluster_config else None
     await _sync_job_create_to_db(
         request,

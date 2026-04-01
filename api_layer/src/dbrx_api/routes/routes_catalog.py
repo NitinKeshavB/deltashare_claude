@@ -25,6 +25,11 @@ ROUTER_CATALOG = APIRouter(tags=["Catalogs"])
 
 @ROUTER_CATALOG.post(
     "/catalogs/{catalog_name}",
+    summary="Create Unity Catalog and grant SP privileges",
+    description=(
+        "Creates the catalog (default UC storage), grants ALL PRIVILEGES to the service principal. "
+        "Requires a SQL warehouse and CREATE CATALOG. Call before pipelines reference this catalog."
+    ),
     responses={
         status.HTTP_201_CREATED: {
             "description": "Catalog created successfully",
@@ -43,7 +48,7 @@ ROUTER_CATALOG = APIRouter(tags=["Catalogs"])
             "content": {"application/json": {"example": {"detail": "Catalog 'my_catalog' already exists"}}},
         },
         status.HTTP_400_BAD_REQUEST: {
-            "description": "Catalog creation failed",
+            "description": "Validation or creation failed",
             "content": {
                 "application/json": {
                     "examples": {
@@ -63,6 +68,18 @@ ROUTER_CATALOG = APIRouter(tags=["Catalogs"])
                 }
             },
         },
+        status.HTTP_403_FORBIDDEN: {
+            "description": "Insufficient privilege to create catalog",
+            "content": {
+                "application/json": {
+                    "example": {"detail": "Permission denied: Service principal cannot create catalog 'my_catalog'."}
+                }
+            },
+        },
+        status.HTTP_500_INTERNAL_SERVER_ERROR: {
+            "description": "Unexpected SDK or server error",
+            "content": {"application/json": {"example": {"detail": "Unexpected error creating catalog"}}},
+        },
     },
 )
 async def create_catalog(
@@ -72,24 +89,7 @@ async def create_catalog(
     workspace_url: str = Depends(get_workspace_url),
     create_request: CreateCatalogRequest = None,
 ) -> JSONResponse:
-    """
-    Create a new Unity Catalog.
-
-    This endpoint creates a new Unity Catalog in Databricks and grants privileges to the service principal.
-
-    **What it does:**
-    - Creates a catalog using Unity Catalog's default storage (if enabled)
-    - Grants ALL PRIVILEGES to the configured service principal
-    - Validates catalog name format
-
-    **Requirements:**
-    - SQL Warehouse must be available in the workspace
-    - Service principal must have CREATE CATALOG privilege
-    - Unity Catalog must be enabled with default storage configured
-
-    **Note:**
-    This endpoint should be called BEFORE creating pipelines that reference this catalog.
-    """
+    """Create catalog in Databricks and grant privileges; optional body sets comment or external location."""
     # Validate catalog name (no leading/trailing spaces)
     if catalog_name != catalog_name.strip():
         logger.warning(
@@ -176,6 +176,8 @@ async def create_catalog(
 
 @ROUTER_CATALOG.get(
     "/catalogs/{catalog_name}",
+    summary="Get catalog existence and owner",
+    description="Returns whether the catalog exists and the owner when present.",
     responses={
         status.HTTP_200_OK: {
             "description": "Catalog found",
@@ -200,11 +202,7 @@ async def get_catalog(
     catalog_name: str = Path(..., min_length=1, description="Name of the catalog"),
     workspace_url: str = Depends(get_workspace_url),
 ) -> JSONResponse:
-    """
-    Get catalog details.
-
-    Checks if a catalog exists and returns its information.
-    """
+    """Return catalog_name, exists, and owner (if known)."""
     logger.info(
         "Getting catalog",
         catalog_name=catalog_name,
@@ -239,6 +237,8 @@ async def get_catalog(
 
 @ROUTER_CATALOG.get(
     "/catalogs",
+    summary="List catalogs visible to the service principal",
+    description="All Unity Catalogs the credential can see in the workspace.",
     responses={
         status.HTTP_200_OK: {
             "description": "Catalogs retrieved successfully",
@@ -260,11 +260,7 @@ async def list_catalogs(
     request: Request,
     workspace_url: str = Depends(get_workspace_url),
 ) -> JSONResponse:
-    """
-    List all catalogs in the workspace.
-
-    Returns a list of all Unity Catalogs accessible to the service principal.
-    """
+    """Return catalogs array and count."""
     logger.info(
         "Listing catalogs",
         method=request.method,
@@ -290,7 +286,11 @@ async def list_catalogs(
 
 @ROUTER_CATALOG.get(
     "/catalogs/{catalog_name}/binding",
-    summary="Check Catalog Workspace Binding",
+    summary="Diagnose catalog and optional schema access from workspace",
+    description=(
+        "Uses the API workspace credential to verify catalog visibility, optional schema access, "
+        "and lists accessible catalogs. 403 when catalog exists but is not accessible (binding)."
+    ),
     responses={
         status.HTTP_200_OK: {
             "description": "Catalog is bound and accessible",
@@ -309,29 +309,35 @@ async def list_catalogs(
             },
         },
         status.HTTP_404_NOT_FOUND: {
-            "description": "Catalog not found or not bound",
+            "description": "Catalog not found or not accessible from this workspace",
             "content": {
                 "application/json": {
                     "example": {
-                        "detail": "Catalog is not accessible from this workspace",
+                        "message": "Catalog is not accessible from this workspace",
                         "bound": False,
+                        "catalog_name": "dltshr_prod",
                         "catalog_exists": False,
+                        "schema_name": None,
+                        "schema_accessible": None,
                         "accessible_catalogs": ["dltshr_dev", "hive_metastore"],
-                        "diagnosis": "Catalog 'dltshr_prod' was not found. It either does not exist or is not bound to this workspace.",
+                        "diagnosis": "Catalog 'dltshr_prod' was not found or is not bound to this workspace.",
                     }
                 }
             },
         },
         status.HTTP_403_FORBIDDEN: {
-            "description": "Permission denied — possible binding issue",
+            "description": "Catalog exists but credential cannot access it (binding or ACL)",
             "content": {
                 "application/json": {
                     "example": {
-                        "detail": "Catalog exists but is not accessible — possible binding issue",
+                        "message": "Catalog exists but is not accessible — possible binding issue",
                         "bound": False,
+                        "catalog_name": "dltshr_prod",
                         "catalog_exists": True,
+                        "schema_name": None,
+                        "schema_accessible": None,
                         "accessible_catalogs": ["dltshr_dev", "hive_metastore"],
-                        "diagnosis": "Catalog 'dltshr_prod' exists but the service principal does not have permission.",
+                        "diagnosis": "Catalog exists but the service principal does not have access.",
                     }
                 }
             },
@@ -347,22 +353,7 @@ async def check_catalog_binding(
     ),
     workspace_url: str = Depends(get_workspace_url),
 ) -> JSONResponse:
-    """
-    Check whether a catalog and optional schema are accessible from this workspace.
-
-    Diagnoses workspace-catalog binding issues by:
-    1. Checking if the catalog can be accessed (indicates binding)
-    2. Optionally checking if a schema exists within the catalog
-    3. Listing all catalogs visible from the workspace for comparison
-
-    The response includes a ``diagnosis`` field with a human-readable
-    explanation of any issues found, helping identify whether the root cause
-    is a missing catalog, a binding issue, or a permissions problem.
-
-    **Parameters:**
-    - `catalog_name` (path) — catalog to check
-    - `schema_name` (query, optional) — schema to verify within the catalog
-    """
+    """Return binding flags, optional schema check, accessible_catalogs, and diagnosis text."""
     logger.info(
         "Checking catalog workspace binding",
         catalog_name=catalog_name,
@@ -420,7 +411,11 @@ async def check_catalog_binding(
 
 @ROUTER_CATALOG.get(
     "/catalogs/{catalog_name}/workspace-bindings",
-    summary="Check Catalog Workspace Binding",
+    summary="Check catalog isolation and binding to a target workspace",
+    description=(
+        "Query param `workspace` is a workspace URL or numeric ID. OPEN catalogs report bound=true; "
+        "ISOLATED catalogs require an explicit binding. Metastore admin or catalog owner may be required."
+    ),
     responses={
         status.HTTP_200_OK: {
             "description": "Binding check completed",
@@ -438,13 +433,28 @@ async def check_catalog_binding(
             },
         },
         status.HTTP_400_BAD_REQUEST: {
-            "description": "Invalid workspace parameter",
+            "description": "Invalid workspace URL or ID",
+            "content": {"application/json": {"example": {"detail": "Invalid workspace: could not parse"}}},
         },
         status.HTTP_403_FORBIDDEN: {
-            "description": "Permission denied — metastore admin or catalog owner required",
+            "description": "Cannot read bindings for this catalog",
+            "content": {
+                "application/json": {
+                    "example": {"detail": "Permission denied: metastore admin or catalog owner required"}
+                }
+            },
         },
         status.HTTP_404_NOT_FOUND: {
             "description": "Catalog not found",
+            "content": {"application/json": {"example": {"detail": "Catalog 'finance' does not exist"}}},
+        },
+        status.HTTP_503_SERVICE_UNAVAILABLE: {
+            "description": "Databricks SDK unavailable",
+            "content": {"application/json": {"example": {"detail": "Databricks SDK is not available"}}},
+        },
+        status.HTTP_500_INTERNAL_SERVER_ERROR: {
+            "description": "Unexpected SDK error",
+            "content": {"application/json": {"example": {"detail": "Unexpected error checking binding"}}},
         },
     },
 )
@@ -465,24 +475,7 @@ async def check_workspace_binding(
     ),
     workspace_url: str = Depends(get_workspace_url),
 ) -> JSONResponse:
-    """Check whether a catalog is bound to a specific workspace.
-
-    Determines if the given catalog is accessible from the target workspace and
-    what type of access it has:
-
-    - **OPEN** catalogs are accessible from **all** workspaces in the metastore.
-      The response will always show ``bound=true`` with ``binding_type=READ_WRITE``.
-    - **ISOLATED** catalogs are only accessible from explicitly bound workspaces.
-      The response shows ``bound=true/false`` and the ``binding_type``
-      (``READ_WRITE`` or ``READ_ONLY``) when bound.
-
-    The ``workspace`` query parameter accepts either a full Databricks workspace
-    URL (e.g. ``https://adb-123456789.19.azuredatabricks.net``) or a plain
-    numeric workspace ID (e.g. ``123456789``).
-
-    **Permission note:** Reading workspace bindings for ISOLATED catalogs
-    requires metastore admin or catalog owner privileges.
-    """
+    """Return bound, binding_type, isolation_mode, workspace_id, and message for the target workspace."""
     logger.info(
         "Checking catalog workspace binding",
         catalog_name=catalog_name,

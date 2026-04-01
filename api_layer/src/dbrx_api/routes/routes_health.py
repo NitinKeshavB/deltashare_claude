@@ -14,8 +14,11 @@ ROUTER_HEALTH = APIRouter(tags=["Health"])
 
 @ROUTER_HEALTH.get(
     "/health",
-    summary="Health check endpoint",
-    description="Basic health check that returns application status and metadata",
+    summary="Return application health and build metadata",
+    description=(
+        "Lightweight liveness probe: no database or Databricks calls. "
+        "Use with load balancers, Azure Web App health checks, or Kubernetes probes."
+    ),
     responses={
         status.HTTP_200_OK: {
             "description": "Application is healthy",
@@ -23,9 +26,12 @@ ROUTER_HEALTH = APIRouter(tags=["Health"])
                 "application/json": {
                     "example": {
                         "status": "healthy",
-                        "timestamp": "2026-01-05T12:00:00.000000Z",
+                        "timestamp": "2026-01-05T12:00:00+00:00",
                         "service": "Delta Share API",
                         "version": "v1",
+                        "build_marker": "2026-01-01",
+                        "git_sha": "abc123def",
+                        "workspace_url": "https://adb-0000000000000000.0.azuredatabricks.net",
                     }
                 }
             },
@@ -33,17 +39,7 @@ ROUTER_HEALTH = APIRouter(tags=["Health"])
     },
 )
 async def health_check(request: Request):
-    """
-    Basic health check endpoint.
-
-    Returns application status and metadata. This endpoint is lightweight
-    and does not perform any external dependency checks.
-
-    Used by:
-    - Azure Web App health monitoring
-    - Load balancers
-    - Kubernetes liveness probes
-    """
+    """Return health status, version, and configured reference workspace URL."""
     settings = request.app.state.settings
 
     response_data = {
@@ -66,24 +62,68 @@ async def health_check(request: Request):
 
 @ROUTER_HEALTH.post(
     "/health/logging/test",
-    summary="Test blob storage logging",
-    description="Force a test log upload to verify blob storage is working correctly",
+    summary="Upload a test log blob",
+    description=(
+        "Verifies Azure Blob logging when enabled (SAS, connection string, or managed identity). "
+        "Returns 503 if the blob handler is not initialized."
+    ),
     responses={
         status.HTTP_200_OK: {
-            "description": "Test upload completed",
-        }
+            "description": "Test upload succeeded",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "timestamp": "2026-01-05T12:00:00+00:00",
+                        "test_result": {
+                            "success": True,
+                            "blob_name": "test-logs/test.log",
+                            "error": None,
+                        },
+                    }
+                }
+            },
+        },
+        status.HTTP_503_SERVICE_UNAVAILABLE: {
+            "description": "Blob logging not enabled or handler failed to initialize",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "error": "Azure Blob Storage handler not initialized",
+                        "message": "Blob logging is not enabled or failed to initialize",
+                    }
+                }
+            },
+        },
+        status.HTTP_500_INTERNAL_SERVER_ERROR: {
+            "description": "Upload failed or unexpected error",
+            "content": {
+                "application/json": {
+                    "examples": {
+                        "upload_failed": {
+                            "summary": "Upload returned failure",
+                            "value": {
+                                "timestamp": "2026-01-05T12:00:00+00:00",
+                                "test_result": {
+                                    "success": False,
+                                    "error": "Upload rejected",
+                                },
+                            },
+                        },
+                        "exception": {
+                            "summary": "Unhandled exception",
+                            "value": {
+                                "error": "Connection reset",
+                                "timestamp": "2026-01-05T12:00:00+00:00",
+                            },
+                        },
+                    }
+                }
+            },
+        },
     },
 )
 async def test_blob_logging(request: Request):
-    """
-    Test blob storage logging by forcing a test log upload.
-
-    This endpoint creates a test log entry and attempts to upload it to blob storage.
-    Use this to verify that:
-    - Authentication is working (SAS token, connection string, or managed identity)
-    - Container exists or can be created
-    - Write permissions are correct
-    """
+    """Trigger a single test log write to the configured blob sink."""
     from dbrx_api.monitoring.logger import _azure_blob_handler
 
     if not _azure_blob_handler:

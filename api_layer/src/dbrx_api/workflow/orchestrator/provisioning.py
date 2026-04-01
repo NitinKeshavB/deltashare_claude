@@ -15,6 +15,8 @@ from urllib.parse import urlparse
 import requests
 from dbrx_api.dltshr.share import all_share_asset_fqns
 from dbrx_api.dltshr.share import get_share_objects
+from dbrx_api.jobs.email_notification_types import ALLOWED_ALIASES_DOC
+from dbrx_api.jobs.email_notification_types import normalize_email_notification_types
 from dbrx_api.workflow.db.repository_activation_token import RecipientActivationTokenRepository
 from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
 from dbrx_api.workflow.db.repository_recipient import RecipientRepository
@@ -423,7 +425,7 @@ def validate_field_values(config: Dict[str, Any]) -> None:
       - target_asset: single identifier (no dots)
       - scd_type: must be "1", "2", or "full_refresh"
       - key_columns: required when scd_type="2"
-      - notification_type: subset of start/failure/success
+      - notification_type: event types (short: start/failure/success or on_start/on_failure/on_success)
       - continuous + serverless: continuous requires serverless
       - Timezone: valid IANA timezone ID
       - Cron: Quartz-compatible (6 fields, DOM/DOW constraint)
@@ -451,7 +453,6 @@ def validate_field_values(config: Dict[str, Any]) -> None:
     _email_re = re.compile(r"^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$")
     _tag_key_re = re.compile(r"^[a-zA-Z0-9_.@\-]+$")
     _VALID_SCD_TYPES = {"1", "2", "full_refresh"}
-    _VALID_NOTIF_TYPES = {"start", "failure", "success"}
     _VALID_TOKEN_UNITS = {"seconds", "minutes", "hours", "days"}
     _UNIT_TO_SECONDS = {"seconds": 1, "minutes": 60, "hours": 3600, "days": 86400}
     _MAX_EXPIRY_SECONDS = 365 * 86400
@@ -629,15 +630,16 @@ def validate_field_values(config: Dict[str, Any]) -> None:
                         "Provide comma-separated primary key column names."
                     )
 
-            # notification_type
+            # notification_type (short or on_* aliases; normalized in models/SDK layer)
             notif_types = pipe.get("notification_type")
             if notif_types is not None and isinstance(notif_types, list):
-                invalid_types = [t for t in notif_types if str(t).strip().lower() not in _VALID_NOTIF_TYPES]
-                if invalid_types:
+                try:
+                    normalize_email_notification_types(notif_types)
+                except ValueError as exc:
                     errors.append(
                         f"Pipeline '{pipe_name}' in share '{share_name}': "
-                        f"invalid notification_type value(s): {invalid_types}. "
-                        f"Allowed: {', '.join(sorted(_VALID_NOTIF_TYPES))}."
+                        f"invalid notification_type: {exc}. "
+                        f"Allowed aliases: {', '.join(ALLOWED_ALIASES_DOC)}."
                     )
 
             # continuous requires serverless
@@ -888,15 +890,16 @@ def validate_field_values(config: Dict[str, Any]) -> None:
                         f"watermark_column required for scd_type='{raw_scd}'."
                     )
 
-            # notification_type
+            # notification_type (short or on_* aliases)
             notif_types = job.get("notification_type")
             if notif_types is not None and isinstance(notif_types, list):
-                invalid_types = [t for t in notif_types if str(t).strip().lower() not in _VALID_NOTIF_TYPES]
-                if invalid_types:
+                try:
+                    normalize_email_notification_types(notif_types)
+                except ValueError as exc:
                     errors.append(
                         f"Job '{job_prefix}' in share '{share_name}': "
-                        f"invalid notification_type value(s): {invalid_types}. "
-                        f"Allowed: {', '.join(sorted(_VALID_NOTIF_TYPES))}."
+                        f"invalid notification_type: {exc}. "
+                        f"Allowed aliases: {', '.join(ALLOWED_ALIASES_DOC)}."
                     )
 
             # Job-level ext_catalog/ext_schema identifiers

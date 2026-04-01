@@ -831,15 +831,23 @@ def _build_pipeline_alerts(notification_types: list[str] | None = None) -> list[
 
     DLT pipelines do not support ``on-update-start``; the ``start`` type
     only applies to schedule-level (job) notifications and is ignored here.
+
+    When ``notification_types`` is None or empty, uses legacy default (all channels) and
+    retains the historical fallback that ensures failure alerts if nothing matched.
+    When explicitly provided non-empty, only maps requested types (e.g. on_success-only
+    does not add failure alerts).
     """
-    if not notification_types:
-        notification_types = ["start", "failure", "success"]
+    implicit_full_default = notification_types is None or not notification_types
+    if implicit_full_default:
+        notification_types = ["on_start", "on_failure", "on_success"]
     alerts: list[str] = []
-    if "failure" in notification_types:
+    if "on_failure" in notification_types:
         alerts.extend(["on-update-failure", "on-update-fatal-failure", "on-flow-failure"])
-    if "success" in notification_types:
+    if "on_success" in notification_types:
         alerts.append("on-update-success")
-    return alerts or ["on-update-failure", "on-update-fatal-failure", "on-flow-failure"]
+    if implicit_full_default:
+        return alerts or ["on-update-failure", "on-update-fatal-failure", "on-flow-failure"]
+    return alerts
 
 
 def create_dlt_pipeline_serverless(
@@ -999,14 +1007,10 @@ def create_dlt_pipeline_serverless(
             pipeline_name=pipeline_name,
         )
 
+        _alerts = _build_pipeline_alerts(notification_types)
         pipeline_notifications = (
-            [
-                Notifications(
-                    email_recipients=notifications_list,
-                    alerts=_build_pipeline_alerts(notification_types),
-                )
-            ]
-            if notifications_list
+            [Notifications(email_recipients=notifications_list, alerts=_alerts)]
+            if notifications_list and _alerts
             else None
         )
 
@@ -1220,14 +1224,10 @@ def create_dlt_pipeline_cluster(
             label=cluster.label,
         )
 
+        _alerts = _build_pipeline_alerts(notification_types)
         cluster_notifications = (
-            [
-                Notifications(
-                    email_recipients=notifications_list,
-                    alerts=_build_pipeline_alerts(notification_types),
-                )
-            ]
-            if notifications_list
+            [Notifications(email_recipients=notifications_list, alerts=_alerts)]
+            if notifications_list and _alerts
             else None
         )
 
@@ -1652,89 +1652,53 @@ def update_pipeline_target_configuration(
         return _handle_pipeline_error(e, "update_settings", pipeline_name)
 
 
-def update_pipeline_notifications_add(
-    dltshr_workspace_url: str, pipeline_name: str, notifications_list: list
+def update_pipeline_notifications(
+    dltshr_workspace_url: str,
+    pipeline_name: str,
+    notifications: list,
 ) -> None | str:
-    """
-    Add notifications to a DLT pipeline.
+    """Replace DLT pipeline email notifications, preserving all other spec fields.
+
+    Args:
+        dltshr_workspace_url: Databricks workspace URL
+        pipeline_name: Pipeline name
+        notifications: List of ``Notifications`` SDK objects (empty list clears DLT alerts)
+
+    Returns:
+        None on success, error string on failure
     """
     if not DATABRICKS_SDK_AVAILABLE:
         raise ImportError("Databricks SDK is not available")
+    existing_pipeline = get_pipeline_by_name(dltshr_workspace_url, pipeline_name)
+    if not existing_pipeline:
+        return f"Pipeline not found: {pipeline_name}"
     try:
         session_token = get_auth_token(datetime.now(timezone.utc))[0]
         w_client = WorkspaceClient(host=dltshr_workspace_url, token=session_token)
-        pipelines = w_client.pipelines.list_pipelines(filter=f"name like '{pipeline_name}'")
-
-        # Initialize pipeline_id to None
-        pipeline_id = None
-        for pipeline in pipelines:
-            pipeline_id = pipeline.pipeline_id
-
-        # can you add logic to get existing notifications list and add new notifications to it?
-
-        if pipeline_id:
-            existing_notifications = w_client.pipelines.get(pipeline_id=pipeline_id).notifications
-            if existing_notifications:
-                existing_notifications.extend(notifications_list)
-            else:
-                existing_notifications = notifications_list
-
-            return w_client.pipelines.update(
-                pipeline_id=pipeline_id,
-                notifications=[
-                    Notifications(
-                        email_recipients=existing_notifications,
-                        alerts=existing_notifications[0].alerts,
-                    )
-                ],
-            )
-        else:
-            return f"Pipeline not found: {pipeline_name}"
-
-    except Exception as e:
-        return _handle_pipeline_error(e, "update_settings", pipeline_name)
-
-
-def update_pipeline_notifications_remove(
-    dltshr_workspace_url: str, pipeline_name: str, notifications_to_remove: list
-) -> None | str:
-    """
-    Add notifications to a DLT pipeline.
-    """
-    if not DATABRICKS_SDK_AVAILABLE:
-        raise ImportError("Databricks SDK is not available")
-    try:
-        session_token = get_auth_token(datetime.now(timezone.utc))[0]
-        w_client = WorkspaceClient(host=dltshr_workspace_url, token=session_token)
-        pipelines = w_client.pipelines.list_pipelines(filter=f"name like '{pipeline_name}'")
-
-        # Initialize pipeline_id to None
-        pipeline_id = None
-        for pipeline in pipelines:
-            pipeline_id = pipeline.pipeline_id
-
-        # can you add logic to get existing notifications list and add new notifications to it?
-
-        if pipeline_id:
-            existing_notifications = w_client.pipelines.get(pipeline_id=pipeline_id).notifications
-            if existing_notifications:
-                for notification in notifications_to_remove:
-                    if notification in existing_notifications:
-                        existing_notifications.remove(notification)
-                return w_client.pipelines.update(
-                    pipeline_id=pipeline_id,
-                    notifications=[
-                        Notifications(
-                            email_recipients=existing_notifications,
-                            alerts=existing_notifications[0].alerts,
-                        )
-                    ],
-                )
-            else:
-                return f"Notifications not found: {notifications_to_remove}"
-        else:
-            return f"Pipeline not found: {pipeline_name}"
-
+        full = w_client.pipelines.get(pipeline_id=existing_pipeline.pipeline_id)
+        if not full or not full.spec:
+            return f"Pipeline spec not found: {pipeline_name}"
+        spec = full.spec
+        existing_config = dict(spec.configuration) if spec.configuration else {}
+        existing_tags = dict(spec.tags) if spec.tags else None
+        existing_clusters = list(spec.clusters) if spec.clusters else None
+        existing_continuous = getattr(spec, "continuous", None)
+        return update_pipeline_target_configuration(
+            dltshr_workspace_url=dltshr_workspace_url,
+            pipeline_id=existing_pipeline.pipeline_id,
+            pipeline_name=pipeline_name,
+            configuration=existing_config,
+            catalog=spec.catalog,
+            target=spec.target,
+            libraries=spec.libraries,
+            storage=spec.storage,
+            serverless=spec.serverless,
+            development=spec.development,
+            notifications=notifications,
+            tags=existing_tags,
+            clusters=existing_clusters,
+            continuous=existing_continuous if isinstance(existing_continuous, bool) else None,
+        )
     except Exception as e:
         return _handle_pipeline_error(e, "update_settings", pipeline_name)
 

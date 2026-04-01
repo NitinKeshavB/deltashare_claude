@@ -61,6 +61,14 @@ class TestUpdatePipelineContinuousEndpoint:
                 return_value=(True, None),
             ),
             patch(
+                "dbrx_api.routes.routes_pipelines.list_schedules_sdk",
+                return_value=[],
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines.update_pipeline_notifications_sdk",
+                return_value=None,
+            ) as mock_notif,
+            patch(
                 "dbrx_api.routes.routes_pipelines.update_pipeline_continuous_with_compute_policy_enable",
                 return_value=None,
             ) as mock_enable,
@@ -68,7 +76,7 @@ class TestUpdatePipelineContinuousEndpoint:
                 "dbrx_api.routes.routes_pipelines._sync_pipeline_to_db",
                 new_callable=AsyncMock,
                 return_value={"synced": True, "error": None},
-            ),
+            ) as mock_sync,
         ):
             inst = mock_repo_cls.return_value
             inst.is_share_pack_managed = AsyncMock(return_value=False)
@@ -88,6 +96,10 @@ class TestUpdatePipelineContinuousEndpoint:
             mock_enable.assert_called_once()
             eargs, _ = mock_enable.call_args
             assert eargs[2] is None
+            mock_notif.assert_not_called()
+            mock_sync.assert_awaited()
+            assert mock_sync.await_args.kwargs.get("schedule_type_override") == "CONTINUOUS"
+            assert mock_sync.await_args.kwargs.get("notification_list_override") is None
 
     def test_update_continuous_to_true_passes_db_tags_fallback(
         self,
@@ -118,6 +130,14 @@ class TestUpdatePipelineContinuousEndpoint:
             patch(
                 "dbrx_api.routes.routes_pipelines.compute_snapshot_before_continuous_flip",
                 return_value=(True, None),
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines.list_schedules_sdk",
+                return_value=[],
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines.update_pipeline_notifications_sdk",
+                return_value=None,
             ),
             patch(
                 "dbrx_api.routes.routes_pipelines.update_pipeline_continuous_with_compute_policy_enable",
@@ -161,6 +181,14 @@ class TestUpdatePipelineContinuousEndpoint:
                 return_value=MagicMock(pipeline_id="ws-pid-1"),
             ),
             patch(
+                "dbrx_api.routes.routes_pipelines.list_schedules_sdk",
+                return_value=[],
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines.update_pipeline_notifications_sdk",
+                return_value=None,
+            ) as mock_notif,
+            patch(
                 "dbrx_api.routes.routes_pipelines.update_pipeline_continuous_with_compute_policy_disable",
                 return_value=None,
             ) as mock_disable,
@@ -168,7 +196,7 @@ class TestUpdatePipelineContinuousEndpoint:
                 "dbrx_api.routes.routes_pipelines._sync_pipeline_to_db",
                 new_callable=AsyncMock,
                 return_value={"synced": True, "error": None},
-            ),
+            ) as mock_sync,
         ):
             inst = mock_repo_cls.return_value
             inst.is_share_pack_managed = AsyncMock(return_value=False)
@@ -188,6 +216,9 @@ class TestUpdatePipelineContinuousEndpoint:
             mock_disable.assert_called_once()
             _args, _kwargs = mock_disable.call_args
             assert _args[4] is None
+            mock_notif.assert_not_called()
+            mock_sync.assert_awaited_once()
+            assert mock_sync.await_args.kwargs.get("schedule_type_override") == "NO_SCHEDULE"
 
     def test_update_continuous_to_false_passes_db_tags_fallback(
         self,
@@ -205,6 +236,14 @@ class TestUpdatePipelineContinuousEndpoint:
             patch(
                 "dbrx_api.routes.routes_pipelines.get_pipeline_by_name_sdk",
                 return_value=MagicMock(pipeline_id="ws-pid-1"),
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines.list_schedules_sdk",
+                return_value=[],
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines.update_pipeline_notifications_sdk",
+                return_value=None,
             ),
             patch(
                 "dbrx_api.routes.routes_pipelines.update_pipeline_continuous_with_compute_policy_disable",
@@ -252,6 +291,14 @@ class TestUpdatePipelineContinuousEndpoint:
             patch(
                 "dbrx_api.routes.routes_pipelines.get_pipeline_by_name_sdk",
                 return_value=MagicMock(pipeline_id="ws-target-id"),
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines.list_schedules_sdk",
+                return_value=[],
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines.update_pipeline_notifications_sdk",
+                return_value=None,
             ),
             patch(
                 "dbrx_api.routes.routes_pipelines.update_pipeline_continuous_with_compute_policy_disable",
@@ -357,6 +404,14 @@ class TestUpdatePipelineContinuousEndpoint:
                 return_value=(True, None),
             ),
             patch(
+                "dbrx_api.routes.routes_pipelines.list_schedules_sdk",
+                return_value=[],
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines.update_pipeline_notifications_sdk",
+                return_value=None,
+            ),
+            patch(
                 "dbrx_api.routes.routes_pipelines.update_pipeline_continuous_with_compute_policy_enable",
                 return_value="Permission denied: User is not an owner",
             ),
@@ -373,6 +428,233 @@ class TestUpdatePipelineContinuousEndpoint:
 
             assert response.status_code == status.HTTP_403_FORBIDDEN
             assert "permission" in response.json()["detail"].lower()
+
+    def test_enable_continuous_with_schedule_pauses_copies_notifications_and_syncs_db(
+        self,
+        client,
+        app,
+        mock_auth_token,
+        sample_update_continuous_request,
+    ):
+        """continuous=true + job schedule: pause, pipeline notif from schedule, DB CONTINUOUS + struct."""
+        app.state.domain_db_pool = MagicMock()
+        app.state.domain_db_pool.pool = MagicMock()
+        app.state.domain_db_pool.close = AsyncMock()
+        row = {"pipeline_id": uuid4()}
+        full_pipe = MagicMock()
+        full_pipe.spec = MagicMock()
+        full_pipe.spec.serverless = False
+        full_pipe.spec.continuous = False
+        sched = [
+            {
+                "job_id": "10",
+                "notifications": {
+                    "email_notifications": {
+                        "on_success": ["ok@x.com"],
+                        "on_failure": ["bad@x.com"],
+                        "on_start": ["start@x.com"],
+                    }
+                },
+                "cron_schedule": {"pause_status": "PAUSED"},
+            }
+        ]
+        mock_sync = AsyncMock(return_value={"synced": True, "error": None})
+        mock_pause = MagicMock(return_value={"job_id": "10"})
+        mock_copy_notif = MagicMock(return_value=None)
+        with (
+            patch("dbrx_api.routes.routes_pipelines.PipelineRepository") as mock_repo_cls,
+            patch(
+                "dbrx_api.routes.routes_pipelines.get_pipeline_by_name_sdk",
+                return_value=MagicMock(pipeline_id="ws-pid-1"),
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines._get_pipeline_with_full_spec",
+                return_value=(MagicMock(), full_pipe, MagicMock()),
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines.compute_snapshot_before_continuous_flip",
+                return_value=(True, None),
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines.list_schedules_sdk",
+                return_value=sched,
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines.pause_schedule_sdk",
+                mock_pause,
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines.update_pipeline_notifications_sdk",
+                mock_copy_notif,
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines.update_pipeline_continuous_with_compute_policy_enable",
+                return_value=None,
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines._sync_pipeline_to_db",
+                mock_sync,
+            ),
+        ):
+            inst = mock_repo_cls.return_value
+            inst.is_share_pack_managed = AsyncMock(return_value=False)
+            inst.list_by_pipeline_name = AsyncMock(return_value=[row])
+            inst.save_pre_continuous_snapshot = AsyncMock()
+
+            response = client.put(
+                f"{API_BASE}/pipelines/test-pipeline/continuous",
+                json=sample_update_continuous_request,
+            )
+
+        assert response.status_code == status.HTTP_200_OK
+        mock_pause.assert_called_once()
+        mock_copy_notif.assert_called_once()
+        mock_sync.assert_awaited_once()
+        assert mock_sync.await_args.kwargs["schedule_type_override"] == "CONTINUOUS"
+        override = mock_sync.await_args.kwargs["notification_list_override"]
+        assert override["on_success"] == ["ok@x.com"]
+        assert override["on_failure"] == ["bad@x.com"]
+        assert override["on_start"] == ["start@x.com"]
+
+    def test_disable_continuous_with_schedule_clears_pipeline_unpauses_and_syncs_cron(
+        self,
+        client,
+        app,
+        mock_auth_token,
+    ):
+        """continuous=false + schedule: clear DLT alerts, unpause, DB CRON + job notification struct."""
+        app.state.domain_db_pool = MagicMock()
+        app.state.domain_db_pool.pool = MagicMock()
+        app.state.domain_db_pool.close = AsyncMock()
+        row = {"pipeline_id": uuid4()}
+        sched_before = [
+            {
+                "job_id": "20",
+                "notifications": {
+                    "email_notifications": {
+                        "on_success": ["live@y.com"],
+                        "on_failure": [],
+                        "on_start": [],
+                    }
+                },
+                "cron_schedule": {"pause_status": "PAUSED"},
+            }
+        ]
+        sched_after = [
+            {
+                "job_id": "20",
+                "notifications": {
+                    "email_notifications": {
+                        "on_success": ["live@y.com"],
+                        "on_failure": [],
+                        "on_start": [],
+                    }
+                },
+                "cron_schedule": {"pause_status": "UNPAUSED"},
+            }
+        ]
+        mock_list = MagicMock(side_effect=[sched_before, sched_after])
+        mock_sync = AsyncMock(return_value={"synced": True, "error": None})
+        mock_clear = MagicMock(return_value=None)
+        mock_unpause = MagicMock(return_value={"job_id": "20"})
+        with (
+            patch("dbrx_api.routes.routes_pipelines.PipelineRepository") as mock_repo_cls,
+            patch(
+                "dbrx_api.routes.routes_pipelines.get_pipeline_by_name_sdk",
+                return_value=MagicMock(pipeline_id="ws-pid-1"),
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines.list_schedules_sdk",
+                mock_list,
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines.update_pipeline_notifications_sdk",
+                mock_clear,
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines.pause_schedule_sdk",
+                mock_unpause,
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines.update_pipeline_continuous_with_compute_policy_disable",
+                return_value=None,
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines._sync_pipeline_to_db",
+                mock_sync,
+            ),
+        ):
+            inst = mock_repo_cls.return_value
+            inst.is_share_pack_managed = AsyncMock(return_value=False)
+            inst.list_by_pipeline_name = AsyncMock(return_value=[row])
+            inst.get_pre_continuous_snapshot = AsyncMock(return_value=(True, None))
+            inst.clear_pre_continuous_snapshot = AsyncMock()
+
+            response = client.put(
+                f"{API_BASE}/pipelines/test-pipeline/continuous",
+                json={"continuous": False},
+            )
+
+        assert response.status_code == status.HTTP_200_OK
+        assert mock_list.call_count == 2
+        mock_clear.assert_called_once()
+        mock_unpause.assert_called_once()
+        mock_sync.assert_awaited_once()
+        assert mock_sync.await_args.kwargs["schedule_type_override"] == "CRON"
+        assert mock_sync.await_args.kwargs["notification_list_override"]["on_success"] == ["live@y.com"]
+
+    def test_disable_continuous_without_schedule_keeps_notifications_and_no_schedule(
+        self,
+        client,
+        app,
+        mock_auth_token,
+    ):
+        """continuous=false + no job: do not clear DLT alerts; DB NO_SCHEDULE."""
+        app.state.domain_db_pool = MagicMock()
+        app.state.domain_db_pool.pool = MagicMock()
+        app.state.domain_db_pool.close = AsyncMock()
+        row = {"pipeline_id": uuid4()}
+        mock_sync = AsyncMock(return_value={"synced": True, "error": None})
+        mock_clear = MagicMock(return_value=None)
+        with (
+            patch("dbrx_api.routes.routes_pipelines.PipelineRepository") as mock_repo_cls,
+            patch(
+                "dbrx_api.routes.routes_pipelines.get_pipeline_by_name_sdk",
+                return_value=MagicMock(pipeline_id="ws-pid-1"),
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines.list_schedules_sdk",
+                return_value=[],
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines.update_pipeline_notifications_sdk",
+                mock_clear,
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines.update_pipeline_continuous_with_compute_policy_disable",
+                return_value=None,
+            ),
+            patch(
+                "dbrx_api.routes.routes_pipelines._sync_pipeline_to_db",
+                mock_sync,
+            ),
+        ):
+            inst = mock_repo_cls.return_value
+            inst.is_share_pack_managed = AsyncMock(return_value=False)
+            inst.list_by_pipeline_name = AsyncMock(return_value=[row])
+            inst.get_pre_continuous_snapshot = AsyncMock(return_value=(True, None))
+            inst.clear_pre_continuous_snapshot = AsyncMock()
+
+            response = client.put(
+                f"{API_BASE}/pipelines/test-pipeline/continuous",
+                json={"continuous": False},
+            )
+
+        assert response.status_code == status.HTTP_200_OK
+        mock_clear.assert_not_called()
+        mock_sync.assert_awaited_once()
+        assert mock_sync.await_args.kwargs["schedule_type_override"] == "NO_SCHEDULE"
+        assert mock_sync.await_args.kwargs.get("notification_list_override") is None
 
     def test_update_continuous_missing_field(
         self,
@@ -944,9 +1226,11 @@ class TestUpdatePipelineNotificationsAddEndpoint:
         full = mock_get_pipeline_response()
         with (
             patch("dbrx_api.routes.routes_pipelines._get_pipeline_with_full_spec") as mock_get,
+            patch("dbrx_api.routes.routes_pipelines.list_schedules_sdk") as mock_list_sched,
             patch("dbrx_api.routes.routes_pipelines.update_pipeline_configuration_sdk") as mock_update,
         ):
             mock_get.return_value = (existing, full, MagicMock())
+            mock_list_sched.return_value = []
             mock_update.return_value = None
 
             response = client.put(
@@ -956,7 +1240,61 @@ class TestUpdatePipelineNotificationsAddEndpoint:
 
             assert response.status_code == status.HTTP_200_OK
             data = response.json()
-            assert "notifications added successfully" in data["message"]
+            assert "notifications added" in data["message"].lower()
+
+    def test_notifications_add_merges_existing_schedule_recipients(
+        self,
+        client,
+        mock_auth_token,
+        mock_pipeline_state_info,
+        mock_get_pipeline_response,
+    ):
+        """Schedule-only recipients are included in the merge so they remain on the pipeline update."""
+        existing = mock_pipeline_state_info()
+        full = mock_get_pipeline_response()
+        schedule_row = {
+            "job_id": 999,
+            "notifications": {
+                "email_notifications": {
+                    "on_success": ["alice@example.com"],
+                    "on_failure": [],
+                    "on_start": [],
+                }
+            },
+        }
+        with (
+            patch("dbrx_api.routes.routes_pipelines._get_pipeline_with_full_spec") as mock_get,
+            patch("dbrx_api.routes.routes_pipelines.list_schedules_sdk") as mock_list_sched,
+            patch("dbrx_api.routes.routes_pipelines.add_schedule_notifications_sdk") as mock_add_sched,
+            patch("dbrx_api.routes.routes_pipelines.update_pipeline_configuration_sdk") as mock_update,
+        ):
+            mock_get.return_value = (existing, full, MagicMock())
+            mock_list_sched.return_value = [schedule_row]
+            mock_add_sched.return_value = {
+                "job_id": 999,
+                "job_name": "sched",
+                "on_success": ["alice@example.com", "bob@example.com"],
+                "on_failure": [],
+                "on_start": [],
+            }
+            mock_update.return_value = None
+
+            response = client.put(
+                f"{API_BASE}/pipelines/test-pipeline/notifications/add",
+                json={"notifications_list": ["bob@example.com"]},
+            )
+
+        assert response.status_code == status.HTTP_200_OK
+        data = response.json()
+        assert "alice@example.com" in data["notifications"]["on_success"]
+        assert "bob@example.com" in data["notifications"]["on_success"]
+        mock_update.assert_called_once()
+        notifs = mock_update.call_args.kwargs.get("notifications")
+        assert notifs is not None
+        all_success_emails: list[str] = []
+        for n in notifs:
+            all_success_emails.extend(list(n.email_recipients))
+        assert set(all_success_emails) >= {"alice@example.com", "bob@example.com"}
 
     def test_notifications_add_pipeline_not_found(
         self,
@@ -1005,9 +1343,11 @@ class TestUpdatePipelineNotificationsRemoveEndpoint:
             full.spec.notifications = [full.spec.notifications]
         with (
             patch("dbrx_api.routes.routes_pipelines._get_pipeline_with_full_spec") as mock_get,
+            patch("dbrx_api.routes.routes_pipelines.list_schedules_sdk") as mock_list_sched,
             patch("dbrx_api.routes.routes_pipelines.update_pipeline_configuration_sdk") as mock_update,
         ):
             mock_get.return_value = (existing, full, MagicMock())
+            mock_list_sched.return_value = []
             mock_update.return_value = None
 
             response = client.put(
@@ -1017,7 +1357,65 @@ class TestUpdatePipelineNotificationsRemoveEndpoint:
 
             assert response.status_code == status.HTTP_200_OK
             data = response.json()
-            assert "notifications removed successfully" in data["message"]
+            assert "notifications removed" in data["message"].lower()
+
+    def test_notifications_remove_includes_schedule_in_baseline(
+        self,
+        client,
+        mock_auth_token,
+        mock_pipeline_state_info,
+        mock_get_pipeline_response,
+    ):
+        """Recipients present only on the schedule job are included in removal merge."""
+        from databricks.sdk.service.pipelines import Notifications
+
+        existing = mock_pipeline_state_info()
+        full = mock_get_pipeline_response(
+            notifications=Notifications(
+                email_recipients=["admin@example.com"],
+                alerts=["on-update-success", "on-update-failure", "on-update-fatal-failure", "on-flow-failure"],
+            )
+        )
+        if full.spec and full.spec.notifications is not None:
+            full.spec.notifications = [full.spec.notifications]
+        schedule_row = {
+            "job_id": 1001,
+            "notifications": {
+                "email_notifications": {
+                    "on_success": ["user@example.com", "admin@example.com"],
+                    "on_failure": ["admin@example.com"],
+                    "on_start": [],
+                }
+            },
+        }
+        with (
+            patch("dbrx_api.routes.routes_pipelines._get_pipeline_with_full_spec") as mock_get,
+            patch("dbrx_api.routes.routes_pipelines.list_schedules_sdk") as mock_list_sched,
+            patch("dbrx_api.routes.routes_pipelines.remove_schedule_notifications_sdk") as mock_rm_sched,
+            patch("dbrx_api.routes.routes_pipelines.update_pipeline_configuration_sdk") as mock_update,
+        ):
+            mock_get.return_value = (existing, full, MagicMock())
+            mock_list_sched.return_value = [schedule_row]
+            mock_rm_sched.return_value = {
+                "job_id": 1001,
+                "job_name": "sched",
+                "on_success": ["admin@example.com"],
+                "on_failure": ["admin@example.com"],
+                "on_start": [],
+            }
+            mock_update.return_value = None
+
+            response = client.put(
+                f"{API_BASE}/pipelines/test-pipeline/notifications/remove",
+                json={"notifications_list": ["user@example.com"]},
+            )
+
+        assert response.status_code == status.HTTP_200_OK
+        data = response.json()
+        assert "user@example.com" not in data["notifications"]["on_success"]
+        assert "admin@example.com" in data["notifications"]["on_success"]
+        mock_rm_sched.assert_called_once()
+        mock_update.assert_called_once()
 
     def test_notifications_remove_pipeline_not_found(
         self,
@@ -1055,9 +1453,14 @@ class TestCreatePipelineEndpoint:
         with (
             patch("dbrx_api.routes.routes_pipelines.get_pipeline_by_name_sdk") as mock_get,
             patch("dbrx_api.routes.routes_pipelines.create_pipeline_serverless_sdk") as mock_create,
+            patch(
+                "dbrx_api.workflow.db.repository_pipeline.PipelineRepository",
+            ) as mock_repo_cls,
         ):
             mock_get.return_value = None
             mock_create.return_value = CreatePipelineResponse(pipeline_id="new-id-123")
+            mock_repo_cls.return_value.list_by_target_table = AsyncMock(return_value=[])
+            mock_repo_cls.return_value.create_or_upsert_from_api = AsyncMock(return_value=None)
 
             response = client.post(
                 f"{API_BASE}/pipelines/new-pipeline",
@@ -1075,6 +1478,140 @@ class TestCreatePipelineEndpoint:
 
             assert response.status_code == status.HTTP_201_CREATED
             mock_create.assert_called_once()
+            assert mock_create.call_args.kwargs.get("notification_types") == [
+                "on_start",
+                "on_failure",
+                "on_success",
+            ]
+
+    def test_create_pipeline_workflow_db_uses_no_schedule_until_cron_exists(
+        self,
+        client,
+        app,
+        mock_auth_token,
+    ):
+        """Non-continuous create stores NO_SCHEDULE; CRON is set when a schedule is attached/synced."""
+        from databricks.sdk.service.pipelines import CreatePipelineResponse
+
+        app.state.domain_db_pool = MagicMock()
+        app.state.domain_db_pool.pool = MagicMock()
+        app.state.domain_db_pool.close = AsyncMock()
+
+        with (
+            patch("dbrx_api.routes.routes_pipelines.get_pipeline_by_name_sdk") as mock_get,
+            patch("dbrx_api.routes.routes_pipelines.create_pipeline_serverless_sdk") as mock_create,
+            patch(
+                "dbrx_api.workflow.db.repository_pipeline.PipelineRepository",
+            ) as mock_repo_cls,
+        ):
+            mock_get.return_value = None
+            mock_create.return_value = CreatePipelineResponse(pipeline_id="sched-type-pid")
+            mock_repo_cls.return_value.list_by_target_table = AsyncMock(return_value=[])
+            mock_upsert = AsyncMock(return_value=None)
+            mock_repo_cls.return_value.create_or_upsert_from_api = mock_upsert
+
+            response = client.post(
+                f"{API_BASE}/pipelines/sched-type-pipeline",
+                json={
+                    "target_catalog_name": "cat",
+                    "target_schema_name": "schema",
+                    "configuration": {
+                        "pipelines.source_table": "catalog.schema.table",
+                        "pipelines.keys": "id",
+                        "pipelines.target_table": "t_st",
+                        "pipelines.scd_type": "2",
+                    },
+                },
+            )
+
+            assert response.status_code == status.HTTP_201_CREATED
+            mock_upsert.assert_called_once()
+            assert mock_upsert.call_args.kwargs.get("schedule_type") == "NO_SCHEDULE"
+
+    def test_create_pipeline_workflow_db_continuous_uses_continuous_schedule_type(
+        self,
+        client,
+        app,
+        mock_auth_token,
+    ):
+        """continuous=true stores CONTINUOUS in workflow DB."""
+        from databricks.sdk.service.pipelines import CreatePipelineResponse
+
+        app.state.domain_db_pool = MagicMock()
+        app.state.domain_db_pool.pool = MagicMock()
+        app.state.domain_db_pool.close = AsyncMock()
+
+        with (
+            patch("dbrx_api.routes.routes_pipelines.get_pipeline_by_name_sdk") as mock_get,
+            patch("dbrx_api.routes.routes_pipelines.create_pipeline_serverless_sdk") as mock_create,
+            patch(
+                "dbrx_api.workflow.db.repository_pipeline.PipelineRepository",
+            ) as mock_repo_cls,
+        ):
+            mock_get.return_value = None
+            mock_create.return_value = CreatePipelineResponse(pipeline_id="cont-pid")
+            mock_repo_cls.return_value.list_by_target_table = AsyncMock(return_value=[])
+            mock_upsert = AsyncMock(return_value=None)
+            mock_repo_cls.return_value.create_or_upsert_from_api = mock_upsert
+
+            response = client.post(
+                f"{API_BASE}/pipelines/cont-pipeline",
+                json={
+                    "target_catalog_name": "cat",
+                    "target_schema_name": "schema",
+                    "configuration": {
+                        "pipelines.source_table": "catalog.schema.table",
+                        "pipelines.keys": "id",
+                        "pipelines.target_table": "t_c",
+                        "pipelines.scd_type": "2",
+                    },
+                    "continuous": True,
+                },
+            )
+
+            assert response.status_code == status.HTTP_201_CREATED
+            mock_upsert.assert_called_once()
+            assert mock_upsert.call_args.kwargs.get("schedule_type") == "CONTINUOUS"
+
+    def test_create_pipeline_respects_notification_type(
+        self,
+        client,
+        mock_auth_token,
+    ):
+        """notification_type is passed to the SDK (e.g. on_success only)."""
+        from databricks.sdk.service.pipelines import CreatePipelineResponse
+
+        with (
+            patch("dbrx_api.routes.routes_pipelines.get_pipeline_by_name_sdk") as mock_get,
+            patch("dbrx_api.routes.routes_pipelines.create_pipeline_serverless_sdk") as mock_create,
+            patch(
+                "dbrx_api.workflow.db.repository_pipeline.PipelineRepository",
+            ) as mock_repo_cls,
+        ):
+            mock_get.return_value = None
+            mock_create.return_value = CreatePipelineResponse(pipeline_id="new-id-456")
+            mock_repo_cls.return_value.list_by_target_table = AsyncMock(return_value=[])
+            mock_repo_cls.return_value.create_or_upsert_from_api = AsyncMock(return_value=None)
+
+            response = client.post(
+                f"{API_BASE}/pipelines/notif-type-pipeline",
+                json={
+                    "target_catalog_name": "cat",
+                    "target_schema_name": "schema",
+                    "configuration": {
+                        "pipelines.source_table": "catalog.schema.table",
+                        "pipelines.keys": "id",
+                        "pipelines.target_table": "t_notif_type_only",
+                        "pipelines.scd_type": "2",
+                    },
+                    "notifications_list": ["a@example.com"],
+                    "notification_type": ["on_success"],
+                },
+            )
+
+            assert response.status_code == status.HTTP_201_CREATED
+            mock_create.assert_called_once()
+            assert mock_create.call_args.kwargs.get("notification_types") == ["on_success"]
 
     def test_create_pipeline_already_exists(
         self,
@@ -1341,21 +1878,23 @@ class TestSyncPipelineToDbTags:
         mock_repo_inst.create_or_upsert_from_api = AsyncMock()
 
         with patch.object(routes_pipelines, "get_pipeline_by_name_sdk", return_value=mock_pl):
-            with patch("databricks.sdk.WorkspaceClient") as mock_ws:
-                mock_ws.return_value.pipelines.get.return_value = full
-                with patch(
-                    "dbrx_api.dbrx_auth.token_gen.get_auth_token",
-                    return_value=("t", None),
-                ):
+            with patch.object(routes_pipelines, "list_schedules_sdk", return_value=[]):
+                with patch("databricks.sdk.WorkspaceClient") as mock_ws:
+                    mock_ws.return_value.pipelines.get.return_value = full
                     with patch(
-                        "dbrx_api.workflow.db.repository_pipeline.PipelineRepository",
-                        return_value=mock_repo_inst,
+                        "dbrx_api.dbrx_auth.token_gen.get_auth_token",
+                        return_value=("t", None),
                     ):
-                        await _sync_pipeline_to_db(req, "p1", "https://x.azuredatabricks.net/")
+                        with patch(
+                            "dbrx_api.workflow.db.repository_pipeline.PipelineRepository",
+                            return_value=mock_repo_inst,
+                        ):
+                            await _sync_pipeline_to_db(req, "p1", "https://x.azuredatabricks.net/")
 
         call_kw = mock_repo_inst.create_or_upsert_from_api.call_args[1]
         assert call_kw["tags"] is None
         assert call_kw["notification_emails"] is None
+        assert call_kw["schedule_type"] == "NO_SCHEDULE"
 
     @pytest.mark.asyncio
     async def test_empty_pipeline_notifications_passes_none_to_upsert(self) -> None:
@@ -1382,17 +1921,19 @@ class TestSyncPipelineToDbTags:
         mock_repo_inst.create_or_upsert_from_api = AsyncMock()
 
         with patch.object(routes_pipelines, "get_pipeline_by_name_sdk", return_value=mock_pl):
-            with patch("databricks.sdk.WorkspaceClient") as mock_ws:
-                mock_ws.return_value.pipelines.get.return_value = full
-                with patch(
-                    "dbrx_api.dbrx_auth.token_gen.get_auth_token",
-                    return_value=("t", None),
-                ):
+            with patch.object(routes_pipelines, "list_schedules_sdk", return_value=[]):
+                with patch("databricks.sdk.WorkspaceClient") as mock_ws:
+                    mock_ws.return_value.pipelines.get.return_value = full
                     with patch(
-                        "dbrx_api.workflow.db.repository_pipeline.PipelineRepository",
-                        return_value=mock_repo_inst,
+                        "dbrx_api.dbrx_auth.token_gen.get_auth_token",
+                        return_value=("t", None),
                     ):
-                        await _sync_pipeline_to_db(req, "p1", "https://x.azuredatabricks.net/")
+                        with patch(
+                            "dbrx_api.workflow.db.repository_pipeline.PipelineRepository",
+                            return_value=mock_repo_inst,
+                        ):
+                            await _sync_pipeline_to_db(req, "p1", "https://x.azuredatabricks.net/")
 
         call_kw = mock_repo_inst.create_or_upsert_from_api.call_args[1]
         assert call_kw["notification_emails"] is None
+        assert call_kw["schedule_type"] == "NO_SCHEDULE"

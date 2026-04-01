@@ -47,6 +47,80 @@ async def test_create_or_upsert_from_api_carries_forward_list_notifications() ->
 
 
 @pytest.mark.asyncio
+async def test_create_or_upsert_from_api_strips_on_start_from_dict() -> None:
+    """Structured payloads must not persist ``on_start`` on pipeline rows."""
+    pool = MagicMock()
+    repo = PipelineRepository(pool)
+    pid = uuid4()
+    prev = {
+        "pipeline_id": pid,
+        "pipeline_name": "pipe_b",
+        "source_table": "c.s.src",
+        "target_table": "c.s.tgt",
+        "scd_type": "2",
+        "key_columns": "id",
+        "schedule_type": "CRON",
+        "cron_expression": "",
+        "cron_timezone": "UTC",
+        "serverless": True,
+        "cluster_config": None,
+        "share_pack_id": None,
+        "share_id": None,
+        "databricks_job_id": "",
+        "tags": {},
+        "notification_list": {},
+    }
+    with patch.object(repo, "list_by_pipeline_name", new_callable=AsyncMock, return_value=[prev]):
+        mock_cu = AsyncMock(return_value=pid)
+        with patch.object(repo, "create_or_update", mock_cu):
+            await repo.create_or_upsert_from_api(
+                pipeline_name="pipe_b",
+                databricks_pipeline_id="dbrx-9",
+                notification_emails={
+                    "on_start": ["only-start@x.com"],
+                    "on_success": ["ok@x.com"],
+                    "on_failure": ["bad@x.com"],
+                },
+            )
+    fields = mock_cu.call_args[0][1]
+    stored = fields["notification_list"]
+    assert isinstance(stored, dict)
+    assert "on_start" not in stored
+    assert stored["on_success"] == ["ok@x.com"]
+    assert stored["on_failure"] == ["bad@x.com"]
+
+
+@pytest.mark.asyncio
+async def test_create_from_config_strips_on_start() -> None:
+    """Share-pack create path must not persist ``on_start`` on ``notification_list``."""
+    pool = MagicMock()
+    repo = PipelineRepository(pool)
+    pid = uuid4()
+    share_id = uuid4()
+    share_pack_id = uuid4()
+    with patch.object(repo, "list_by_pipeline_name", new_callable=AsyncMock, return_value=[]):
+        mock_cu = AsyncMock(return_value=pid)
+        with patch.object(repo, "get_current", new_callable=AsyncMock, return_value=None):
+            with patch.object(repo, "create_or_update", mock_cu):
+                await repo.create_from_config(
+                    pipeline_id=pid,
+                    share_id=share_id,
+                    share_pack_id=share_pack_id,
+                    pipeline_name="p_cfg",
+                    databricks_pipeline_id="d-cfg",
+                    source_table="c.s.src",
+                    target_table="c.s.tgt",
+                    notification_emails={
+                        "on_start": ["st@x.com"],
+                        "on_success": ["ok@x.com"],
+                        "on_failure": ["bad@x.com"],
+                    },
+                )
+    fields = mock_cu.call_args[0][1]
+    assert "on_start" not in fields["notification_list"]
+
+
+@pytest.mark.asyncio
 async def test_is_share_pack_managed_false_when_no_rows() -> None:
     pool = MagicMock()
     repo = PipelineRepository(pool)

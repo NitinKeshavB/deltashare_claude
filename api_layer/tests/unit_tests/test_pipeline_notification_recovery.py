@@ -4,7 +4,6 @@ from unittest.mock import AsyncMock
 from unittest.mock import MagicMock
 
 import pytest
-
 from dbrx_api.workflow.db.pipeline_notification_recovery import recover_notification_emails_from_db
 
 

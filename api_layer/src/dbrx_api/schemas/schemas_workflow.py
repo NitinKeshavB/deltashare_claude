@@ -169,3 +169,7 @@ class WorkflowHealthResponse(BaseModel):
     DatabaseConnected: bool
     QueueConnected: bool
     TablesCount: int
+    QueueMessageCount: int = Field(
+        0,
+        description="Approximate queue depth when QueueConnected is true; 0 if unavailable.",
+    )
