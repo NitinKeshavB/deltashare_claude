@@ -824,7 +824,7 @@ async def add_notifications_to_job(
     event-type subscriptions are **never** removed. Use the DELETE endpoint
     to remove recipients explicitly.
 
-    **Default event types:** ``failure``, ``start``
+    **Default event types:** ``on_success``, ``on_failure``, ``on_start``
 
     **Validations performed:**
     1. Job exists in the workspace
@@ -832,8 +832,8 @@ async def add_notifications_to_job(
 
     **Request body:**
     - `email_notifications` — list of email addresses and/or AD group names to add
-    - `email_notification_type` — list of event types: `success`, `start`,
-      `failure` (default: `["failure", "start"]`)
+    - `email_notification_type` — list of event types: ``on_success``, ``on_start``,
+      ``on_failure`` (default: all three)
     """
     logger.info(
         "Adding notifications to job",
@@ -920,19 +920,18 @@ async def remove_notifications_from_job(
     """
     Remove email or AD group notifications from an existing job.
 
-    When ``email_notification_type`` is provided, the recipients are removed
-    only from the specified event-type lists. When omitted, the recipients
-    are removed from **all** event-type lists (on_start, on_success,
-    on_failure). Matching is case-insensitive; recipients not currently
-    configured are silently skipped.
+    Recipients are removed from the lists named by ``email_notification_type``.
+    When the field is omitted from the body, the default is **all** lists
+    (``on_success``, ``on_failure``, ``on_start``). Matching is case-insensitive;
+    recipients not currently configured are silently skipped.
 
     **Validations performed:**
     1. Job exists in the workspace
 
     **Request body:**
     - `email_notifications` — list of email addresses and/or AD group names to remove
-    - `email_notification_type` *(optional)* — list of event types to remove from:
-      `success`, `start`, `failure`. Omit to remove from all types.
+    - `email_notification_type` *(optional)* — list: ``on_success``, ``on_start``,
+      ``on_failure``. Omit to use the default (all three).
     """
     logger.info(
         "Removing notifications from job",

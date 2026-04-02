@@ -107,7 +107,36 @@ async def get_shares_by_name(
     response: Response,
     workspace_url: str = Depends(get_workspace_url),
 ) -> ShareInfo:
-    """Return SDK ShareInfo."""
+    """Retrieve a Databricks Delta Sharing share by name.
+
+    Looks up the share in the Databricks workspace specified by the
+    X-Workspace-URL header and returns the full ShareInfo object from
+    the Databricks SDK, including owner, comment, and creation timestamp.
+
+    **Example request:**
+    ```
+    GET /api/shares/finance_share
+    X-Workspace-URL: https://adb-123456789.azuredatabricks.net
+    Ocp-Apim-Subscription-Key: <subscription-key>
+    ```
+
+    **Example success response (200):**
+    ```json
+    {
+        "name": "finance_share",
+        "owner": "6f3c22a1-b8e4-4d5a-9c7f-abc123def456",
+        "full_name": "finance_share",
+        "comment": "Monthly finance data for downstream consumers",
+        "created_at": 1700000000000,
+        "created_by": "6f3c22a1-b8e4-4d5a-9c7f-abc123def456"
+    }
+    ```
+
+    **Example error response (404):**
+    ```json
+    {"detail": "Share not found: finance_share"}
+    ```
+    """
     logger.info("Getting share by name", share_name=share_name, workspace_url=workspace_url)
     share = get_shares(share_name=share_name, dltshr_workspace_url=workspace_url)
 
@@ -169,7 +198,50 @@ async def list_shares_all_or_with_prefix(
     query_params: GetSharesQueryParams = Depends(),
     workspace_url: str = Depends(get_workspace_url),
 ):
-    """Return Message and Share list, or 204 if none."""
+    """List all Delta Sharing shares, optionally filtered by name prefix.
+
+    Returns a GetSharesResponse containing a message with the count and
+    a list of ShareInfo objects. When no shares match, returns 204 No
+    Content with a detail body explaining the empty result.
+
+    **Example request (all shares):**
+    ```
+    GET /api/shares
+    X-Workspace-URL: https://adb-123456789.azuredatabricks.net
+    Ocp-Apim-Subscription-Key: <subscription-key>
+    ```
+
+    **Example request (filtered by prefix):**
+    ```
+    GET /api/shares?prefix=finance&page_size=10
+    X-Workspace-URL: https://adb-123456789.azuredatabricks.net
+    Ocp-Apim-Subscription-Key: <subscription-key>
+    ```
+
+    **Example success response (200):**
+    ```json
+    {
+        "Message": "Fetched 2 shares!",
+        "Share": [
+            {
+                "name": "finance_share",
+                "owner": "6f3c22a1-b8e4-4d5a-9c7f-abc123def456",
+                "full_name": "finance_share"
+            },
+            {
+                "name": "finance_share_emea",
+                "owner": "6f3c22a1-b8e4-4d5a-9c7f-abc123def456",
+                "full_name": "finance_share_emea"
+            }
+        ]
+    }
+    ```
+
+    **Example empty response (204):**
+    ```json
+    {"detail": "No shares found for search criteria."}
+    ```
+    """
     logger.info(
         "Listing shares",
         prefix=query_params.prefix,
@@ -222,7 +294,36 @@ async def delete_share_by_name(
     share_name: str,
     workspace_url: str = Depends(get_workspace_url),
 ):
-    """Hard-delete share in Databricks; sync DB when pool exists."""
+    """Delete a Delta Sharing share by name.
+
+    Performs a hard delete of the share in the Databricks workspace. If a
+    workflow database pool is configured, all matching share records are
+    soft-deleted in the domain database after the Databricks deletion
+    succeeds. The Databricks deletion is the authoritative operation; a
+    DB soft-delete failure is logged but does not change the HTTP response.
+
+    **Example request:**
+    ```
+    DELETE /api/shares/finance_share
+    X-Workspace-URL: https://adb-123456789.azuredatabricks.net
+    Ocp-Apim-Subscription-Key: <subscription-key>
+    ```
+
+    **Example success response (200):**
+    ```json
+    {"message": "Deleted Share successfully!"}
+    ```
+
+    **Example error response (404):**
+    ```json
+    {"detail": "Share not found: finance_share"}
+    ```
+
+    **Example error response (403):**
+    ```json
+    {"detail": "Permission denied to delete share as user is not the owner: finance_share"}
+    ```
+    """
     logger.info(
         "Deleting share",
         share_name=share_name,
@@ -346,7 +447,51 @@ async def create_share(
     ),
     workspace_url: str = Depends(get_workspace_url),
 ) -> ShareInfo:
-    """Create share; may set X-DB-Sync-Status: failed after success."""
+    """Create a new Delta Sharing share in the Databricks workspace.
+
+    Validates the share name format (alphanumeric, underscores, hyphens
+    only), checks for name conflicts, then creates the share via the
+    Databricks SDK. On success, syncs the new share state to the workflow
+    database via _sync_share_to_db(). If the DB sync fails after the
+    Databricks share is created, an X-DB-Sync-Status: failed header is
+    set on the response.
+
+    **Example request:**
+    ```
+    POST /api/shares/finance_share?description=Monthly+finance+data+for+downstream+consumers
+    X-Workspace-URL: https://adb-123456789.azuredatabricks.net
+    Ocp-Apim-Subscription-Key: <subscription-key>
+    ```
+
+    **Example request (with storage root):**
+    ```
+    POST /api/shares/finance_share?description=Finance+data&storage_root=abfss://container@account.dfs.core.windows.net/shares
+    X-Workspace-URL: https://adb-123456789.azuredatabricks.net
+    Ocp-Apim-Subscription-Key: <subscription-key>
+    ```
+
+    **Example success response (201):**
+    ```json
+    {
+        "name": "finance_share",
+        "owner": "6f3c22a1-b8e4-4d5a-9c7f-abc123def456",
+        "full_name": "finance_share",
+        "comment": "Monthly finance data for downstream consumers",
+        "created_at": 1700000000000,
+        "created_by": "6f3c22a1-b8e4-4d5a-9c7f-abc123def456"
+    }
+    ```
+
+    **Example error response (409):**
+    ```json
+    {"detail": "Share already exists: finance_share"}
+    ```
+
+    **Example error response (400):**
+    ```json
+    {"detail": "Share name must be provided and cannot be empty."}
+    ```
+    """
     # Convert empty string to None for storage_root
     if storage_root is not None and storage_root.strip() == "":
         storage_root = None
@@ -457,7 +602,58 @@ async def add_data_objects_to_share(
     ),
     workspace_url: str = Depends(get_workspace_url),
 ) -> ShareInfo:
-    """PATCH share assets via SDK; sync DB after success."""
+    """Add data objects (tables, views, or schemas) to an existing share.
+
+    Accepts a JSON body listing fully-qualified names (3-tier: catalog.schema.object
+    for tables/views, 2-tier: catalog.schema for schemas) to attach to the share.
+    Each object is added via the Databricks SDK using SharedDataObjectUpdateAction.ADD.
+    Object types (TABLE, VIEW, SCHEMA) are inferred from the request field names.
+    If the DB sync fails after the Databricks operation succeeds, an
+    X-DB-Sync-Status: failed header is set on the response.
+
+    **Example request:**
+    ```
+    PUT /api/shares/finance_share/dataobject/add
+    X-Workspace-URL: https://adb-123456789.azuredatabricks.net
+    Ocp-Apim-Subscription-Key: <subscription-key>
+    Content-Type: application/json
+
+    {
+        "tables": ["prod_catalog.sales.orders", "prod_catalog.sales.invoices"],
+        "views": ["prod_catalog.sales.revenue_summary"],
+        "schemas": ["prod_catalog.marketing"]
+    }
+    ```
+
+    **Example success response (200):**
+    ```json
+    {
+        "name": "finance_share",
+        "owner": "6f3c22a1-b8e4-4d5a-9c7f-abc123def456",
+        "objects": [
+            {"name": "prod_catalog.sales.orders", "data_object_type": "TABLE"},
+            {"name": "prod_catalog.sales.invoices", "data_object_type": "TABLE"},
+            {"name": "prod_catalog.sales.revenue_summary", "data_object_type": "VIEW"},
+            {"name": "prod_catalog.marketing", "data_object_type": "SCHEMA"}
+        ]
+    }
+    ```
+
+    **Example error response (404):**
+    ```json
+    {"detail": "Share not found: finance_share"}
+    ```
+
+    **Example error response (409):**
+    ```json
+    {"detail": "Data object already exists in share"}
+    ```
+
+    **Example error response (400):**
+    ```json
+    {"detail": "No data objects provided in request"}
+    ```
+    """
     logger.info(
         "Adding data objects to share",
         share_name=share_name,
@@ -613,7 +809,55 @@ async def revoke_data_objects_from_share(
     ),
     workspace_url: str = Depends(get_workspace_url),
 ) -> ShareInfo:
-    """Remove assets; sync DB after success."""
+    """Revoke (remove) data objects from an existing share.
+
+    Accepts the same JSON body shape as the add endpoint, listing
+    fully-qualified names for tables, views, and schemas to remove.
+    Each object is removed via the Databricks SDK using
+    SharedDataObjectUpdateAction.REMOVE. If the DB sync fails after the
+    Databricks operation succeeds, an X-DB-Sync-Status: failed header is
+    set on the response.
+
+    **Example request:**
+    ```
+    PUT /api/shares/finance_share/dataobject/revoke
+    X-Workspace-URL: https://adb-123456789.azuredatabricks.net
+    Ocp-Apim-Subscription-Key: <subscription-key>
+    Content-Type: application/json
+
+    {
+        "tables": ["prod_catalog.sales.orders"],
+        "views": ["prod_catalog.sales.revenue_summary"],
+        "schemas": []
+    }
+    ```
+
+    **Example success response (200):**
+    ```json
+    {
+        "name": "finance_share",
+        "owner": "6f3c22a1-b8e4-4d5a-9c7f-abc123def456",
+        "objects": [
+            {"name": "prod_catalog.sales.invoices", "data_object_type": "TABLE"}
+        ]
+    }
+    ```
+
+    **Example error response (404):**
+    ```json
+    {"detail": "Share not found: finance_share"}
+    ```
+
+    **Example error response (403):**
+    ```json
+    {"detail": "Permission denied"}
+    ```
+
+    **Example error response (400):**
+    ```json
+    {"detail": "No data objects provided in request"}
+    ```
+    """
     logger.info(
         "Revoking data objects from share",
         share_name=share_name,
@@ -720,7 +964,43 @@ async def add_recipient_to_share(
     response: Response,
     workspace_url: str = Depends(get_workspace_url),
 ) -> UpdateSharePermissionsResponse:
-    """Grant SELECT; sync share row in workflow DB."""
+    """Grant a recipient SELECT access to a share.
+
+    Adds the named recipient to the share's permission list in Databricks
+    by granting the SELECT privilege. The recipient must already exist as
+    a Databricks sharing recipient (D2D or D2O). If the DB sync fails
+    after the Databricks operation succeeds, an X-DB-Sync-Status: failed
+    header is set on the response.
+
+    **Example request:**
+    ```
+    PUT /api/shares/finance_share/recipients/add?recipient_name=acme_corp_recipient
+    X-Workspace-URL: https://adb-123456789.azuredatabricks.net
+    Ocp-Apim-Subscription-Key: <subscription-key>
+    ```
+
+    **Example success response (200):**
+    ```json
+    {
+        "privilege_assignments": []
+    }
+    ```
+
+    **Example error response (404):**
+    ```json
+    {"detail": "Recipient not found"}
+    ```
+
+    **Example error response (409):**
+    ```json
+    {"detail": "Recipient already has access"}
+    ```
+
+    **Example error response (403):**
+    ```json
+    {"detail": "Permission denied"}
+    ```
+    """
     logger.info(
         "Adding recipient to share",
         share_name=share_name,
@@ -815,7 +1095,43 @@ async def remove_recipients_from_share(
     response: Response,
     workspace_url: str = Depends(get_workspace_url),
 ) -> UpdateSharePermissionsResponse:
-    """Revoke SELECT; sync share row in workflow DB."""
+    """Revoke a recipient's SELECT access from a share.
+
+    Removes the named recipient from the share's permission list in
+    Databricks by revoking the SELECT privilege. After revocation the
+    recipient can no longer query any data objects in the share. If the
+    DB sync fails after the Databricks operation succeeds, an
+    X-DB-Sync-Status: failed header is set on the response.
+
+    **Example request:**
+    ```
+    PUT /api/shares/finance_share/recipients/remove?recipient_name=acme_corp_recipient
+    X-Workspace-URL: https://adb-123456789.azuredatabricks.net
+    Ocp-Apim-Subscription-Key: <subscription-key>
+    ```
+
+    **Example success response (200):**
+    ```json
+    {
+        "privilege_assignments": []
+    }
+    ```
+
+    **Example error response (404):**
+    ```json
+    {"detail": "Recipient does not have access"}
+    ```
+
+    **Example error response (403):**
+    ```json
+    {"detail": "Permission denied"}
+    ```
+
+    **Example error response (400):**
+    ```json
+    {"detail": "Failed to remove recipient"}
+    ```
+    """
     logger.info(
         "Removing recipient from share",
         share_name=share_name,

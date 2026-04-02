@@ -60,11 +60,15 @@ class TestScheduleNotificationDbNormalization:
 class TestNotificationListForPipelineDb:
     """Tests for notification_list_for_pipeline_db."""
 
-    def test_dict_drops_on_start(self) -> None:
+    def test_dict_preserves_on_start_canonical_keys(self) -> None:
         out = notification_list_for_pipeline_db(
             {"on_start": ["a@x.com"], "on_success": ["b@x.com"], "on_failure": ["c@x.com"]},
         )
-        assert out == {"on_success": ["b@x.com"], "on_failure": ["c@x.com"]}
+        assert out == {
+            "on_success": ["b@x.com"],
+            "on_failure": ["c@x.com"],
+            "on_start": ["a@x.com"],
+        }
 
     def test_list_unchanged(self) -> None:
         assert notification_list_for_pipeline_db(["x@y.com"]) == ["x@y.com"]

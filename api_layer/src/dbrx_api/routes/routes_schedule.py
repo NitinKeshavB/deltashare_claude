@@ -360,7 +360,58 @@ async def list_schedules_all(
         default=None, description="Optional search string to filter pipelines by name"
     ),
 ) -> dict:
-    """Return total and schedule rows; filter pipelines by name when query is set."""
+    """List all pipeline schedules across the workspace.
+
+    Retrieves every DLT pipeline schedule job visible in the Databricks workspace.
+    When the optional ``pipeline_name_search_string`` query parameter is provided,
+    only schedules belonging to pipelines whose names match the search string are
+    returned. The search first resolves matching pipeline IDs via the Pipelines API,
+    then filters the Jobs API listing to those IDs. If no pipelines match, an empty
+    result set is returned immediately.
+
+    **Example request:**
+    ```
+    GET /api/schedules?pipeline_name_search_string=daily_etl
+    X-Workspace-URL: https://adb-1234567890.azuredatabricks.net
+    ```
+
+    **Example success response (200):**
+    ```json
+    {
+      "total": 2,
+      "schedules": [
+        {
+          "job_id": "112233445566",
+          "job_name": "daily_etl_schedule",
+          "cron_schedule": {
+            "cron_expression": "0 0 8 * * ?",
+            "timezone": "America/New_York",
+            "pause_status": "UNPAUSED"
+          },
+          "notifications": {
+            "email_notifications": {
+              "on_success": ["team@company.com"],
+              "on_failure": ["oncall@company.com"],
+              "on_start": []
+            }
+          },
+          "tags": {"env": "prod", "team": "data-engineering"}
+        },
+        {
+          "job_id": "998877665544",
+          "job_name": "daily_etl_v2_schedule",
+          "cron_schedule": {
+            "cron_expression": "0 30 9 ? * MON-FRI",
+            "timezone": "UTC",
+            "pause_status": "UNPAUSED"
+          },
+          "notifications": {"email_notifications": {}},
+          "tags": {}
+        }
+      ]
+    }
+    ```
+    """
     logger.info(
         "Listing all schedules",
         pipeline_name_search_string=pipeline_name_search_string,
@@ -429,7 +480,53 @@ async def list_schedules_for_pipeline(
     pipeline_name: str,
     workspace_url: str = Depends(get_workspace_url),
 ) -> dict:
-    """Schedules for pipeline_name from Jobs API listing."""
+    """List all schedules for a specific pipeline.
+
+    Resolves the pipeline by name via the Databricks Pipelines API. If the pipeline
+    does not exist, raises 404. Otherwise queries the Jobs API for schedule jobs
+    linked to that pipeline's ID and returns them along with the pipeline metadata.
+
+    **Example request:**
+    ```
+    GET /api/schedules/pipeline/daily_etl_pipeline
+    X-Workspace-URL: https://adb-1234567890.azuredatabricks.net
+    ```
+
+    **Example success response (200):**
+    ```json
+    {
+      "pipeline_name": "daily_etl_pipeline",
+      "pipeline_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "total": 1,
+      "schedules": [
+        {
+          "job_id": "112233445566",
+          "job_name": "daily_etl_schedule",
+          "cron_schedule": {
+            "cron_expression": "0 0 8 * * ?",
+            "timezone": "America/New_York",
+            "pause_status": "UNPAUSED"
+          },
+          "notifications": {
+            "email_notifications": {
+              "on_success": ["team@company.com"],
+              "on_failure": ["oncall@company.com"],
+              "on_start": []
+            }
+          },
+          "tags": {"env": "prod"}
+        }
+      ]
+    }
+    ```
+
+    **Example error response (404):**
+    ```json
+    {
+      "detail": "Pipeline not found: daily_etl_pipeline"
+    }
+    ```
+    """
     logger.info(
         "Listing schedules for pipeline",
         pipeline_name=pipeline_name,
@@ -536,7 +633,62 @@ async def create_schedule_for_pipeline(
     schedule_request: CreateScheduleRequest,
     workspace_url: str = Depends(get_workspace_url),
 ) -> JSONResponse:
-    """Create one cron job linked to the pipeline; see CreateScheduleRequest Field descriptions."""
+    """Create a cron-based schedule job for a DLT pipeline.
+
+    Creates a single Databricks job that triggers the pipeline on a Quartz cron
+    schedule. Only one schedule per pipeline is allowed; attempting to create a
+    second returns 409 Conflict. Pipelines managed by a share pack also return
+    409 -- schedule changes for those must go through the workflow YAML.
+
+    On creation, existing DLT pipeline-level notification recipients are merged
+    onto the new job's email notification channels (on_success, on_failure,
+    on_start). After the schedule job is created, the pipeline-level DLT alerts
+    are cleared so that notifications flow exclusively through the schedule job.
+
+    **Example request:**
+    ```
+    POST /api/pipelines/daily_etl_pipeline/schedules
+    X-Workspace-URL: https://adb-1234567890.azuredatabricks.net
+    Content-Type: application/json
+
+    {
+      "job_name": "daily_etl_schedule",
+      "cron_expression": "0 0 8 * * ?",
+      "time_zone": "America/New_York",
+      "paused": false,
+      "email_notifications": ["oncall@company.com", "data-engineering-team"],
+      "tags": {"env": "prod", "team": "data-engineering"},
+      "notification_type": ["on_failure", "on_start"]
+    }
+    ```
+
+    **Example success response (201):**
+    ```json
+    {
+      "message": "Schedule created successfully",
+      "pipeline_name": "daily_etl_pipeline",
+      "pipeline_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "job_name": "daily_etl_schedule",
+      "cron_expression": "0 0 8 * * ?",
+      "time_zone": "America/New_York",
+      "paused": false
+    }
+    ```
+
+    **Example error response (409 -- duplicate schedule):**
+    ```json
+    {
+      "detail": "Pipeline 'daily_etl_pipeline' already has a schedule. Only one schedule per pipeline is allowed."
+    }
+    ```
+
+    **Example error response (409 -- share-pack managed):**
+    ```json
+    {
+      "detail": "This pipeline is managed by a share pack. Create schedules by uploading an updated share pack YAML via the workflow API, not via this endpoint."
+    }
+    ```
+    """
     logger.info(
         "Creating schedule for pipeline",
         pipeline_name=pipeline_name,
@@ -713,7 +865,38 @@ async def update_cron_expression_for_schedule(
     cron_expression: str = Query(..., description="New Quartz cron expression"),
     workspace_url: str = Depends(get_workspace_url),
 ) -> dict:
-    """Set new cron on the named job for this pipeline."""
+    """Update the cron expression for a pipeline's schedule job.
+
+    Changes the Quartz cron expression on an existing schedule job identified by
+    ``job_name`` under the given pipeline. The cron expression is validated for
+    Quartz format (6-7 fields: seconds minutes hours dayOfMonth month dayOfWeek
+    [year]). Returns 409 Conflict if the new expression is identical to the current
+    one, preventing no-op updates.
+
+    **Example request:**
+    ```
+    PATCH /api/pipelines/daily_etl_pipeline/schedules/daily_etl_schedule/cron?cron_expression=0 30 9 ? * MON-FRI
+    X-Workspace-URL: https://adb-1234567890.azuredatabricks.net
+    ```
+
+    **Example success response (200):**
+    ```json
+    {
+      "message": "Cron expression updated successfully",
+      "pipeline_name": "daily_etl_pipeline",
+      "job_name": "daily_etl_schedule",
+      "job_id": "112233445566",
+      "cron_expression": "0 30 9 ? * MON-FRI"
+    }
+    ```
+
+    **Example error response (409 -- unchanged):**
+    ```json
+    {
+      "detail": "Schedule 'daily_etl_schedule' already has cron expression: 0 30 9 ? * MON-FRI"
+    }
+    ```
+    """
     logger.info(
         "Updating cron expression for schedule",
         pipeline_name=pipeline_name,
@@ -872,7 +1055,37 @@ async def update_timezone_for_schedule(
     time_zone: str = Query(default="UTC", description="New timezone (e.g., 'America/New_York', 'UTC')"),
     workspace_url: str = Depends(get_workspace_url),
 ) -> dict:
-    """Set IANA timezone on the pipeline's schedule job."""
+    """Update the timezone for a pipeline's schedule job.
+
+    Changes the IANA timezone on an existing schedule job identified by
+    ``job_name`` under the given pipeline. The timezone controls when the cron
+    expression fires (e.g. ``"America/New_York"``, ``"Europe/London"``, ``"UTC"``).
+    Returns 409 Conflict if the new timezone matches the current one.
+
+    **Example request:**
+    ```
+    PATCH /api/pipelines/daily_etl_pipeline/schedules/daily_etl_schedule/timezone?time_zone=Australia/Sydney
+    X-Workspace-URL: https://adb-1234567890.azuredatabricks.net
+    ```
+
+    **Example success response (200):**
+    ```json
+    {
+      "message": "Timezone updated successfully",
+      "pipeline_name": "daily_etl_pipeline",
+      "job_name": "daily_etl_schedule",
+      "job_id": "112233445566",
+      "time_zone": "Australia/Sydney"
+    }
+    ```
+
+    **Example error response (409 -- unchanged):**
+    ```json
+    {
+      "detail": "Schedule 'daily_etl_schedule' already has timezone: Australia/Sydney"
+    }
+    ```
+    """
     logger.info(
         "Updating timezone for schedule",
         pipeline_name=pipeline_name,
@@ -1016,7 +1229,35 @@ async def delete_schedule_by_job_name(
     job_name: str,
     workspace_url: str = Depends(get_workspace_url),
 ) -> dict:
-    """Remove named schedule job from pipeline."""
+    """Delete a specific schedule job by name from a pipeline.
+
+    Removes the Databricks job identified by ``job_name`` that is linked to the
+    given pipeline. The endpoint first validates that the pipeline exists and that
+    the named job is actually associated with it before issuing the delete.
+
+    **Example request:**
+    ```
+    DELETE /api/pipelines/daily_etl_pipeline/schedules/daily_etl_schedule
+    X-Workspace-URL: https://adb-1234567890.azuredatabricks.net
+    ```
+
+    **Example success response (200):**
+    ```json
+    {
+      "message": "Schedule 'daily_etl_schedule' deleted successfully",
+      "pipeline_name": "daily_etl_pipeline",
+      "pipeline_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "job_name": "daily_etl_schedule"
+    }
+    ```
+
+    **Example error response (404):**
+    ```json
+    {
+      "detail": "Schedule 'daily_etl_schedule' is not associated with pipeline 'daily_etl_pipeline'"
+    }
+    ```
+    """
     logger.info(
         "Deleting schedule for pipeline",
         pipeline_name=pipeline_name,
@@ -1135,7 +1376,36 @@ async def delete_all_schedules_for_pipeline(
     pipeline_name: str,
     workspace_url: str = Depends(get_workspace_url),
 ) -> dict:
-    """Delete every schedule job linked to the pipeline."""
+    """Delete all schedule jobs for a pipeline.
+
+    Removes every Databricks schedule job associated with the given pipeline.
+    This is a bulk-delete operation that passes ``job_name=None`` to the SDK,
+    which iterates and deletes all matching jobs. The SDK result message is
+    forwarded in the response when it returns a string; otherwise a generic
+    success message is used.
+
+    **Example request:**
+    ```
+    DELETE /api/pipelines/daily_etl_pipeline/schedules
+    X-Workspace-URL: https://adb-1234567890.azuredatabricks.net
+    ```
+
+    **Example success response (200):**
+    ```json
+    {
+      "message": "Schedules deleted successfully",
+      "pipeline_name": "daily_etl_pipeline",
+      "pipeline_id": "01234567-89ab-cdef-0123-456789abcdef"
+    }
+    ```
+
+    **Example error response (404):**
+    ```json
+    {
+      "detail": "Pipeline not found: daily_etl_pipeline"
+    }
+    ```
+    """
     logger.info(
         "Deleting all schedules for pipeline",
         pipeline_name=pipeline_name,
@@ -1246,7 +1516,47 @@ async def add_schedule_notifications_route(
     job_name: str = Path(..., min_length=1, description="Name of the scheduled job"),
     workspace_url: str = Depends(get_workspace_url),
 ) -> JSONResponse:
-    """Merge recipients onto job notification lists (AddJobNotificationsRequest body)."""
+    """Add notification recipients to a pipeline's schedule job.
+
+    Appends email addresses and/or Azure AD group names to the schedule job's
+    notification channels using an append-only merge. Existing recipients on each
+    channel are preserved; new ones are added. If ``email_notification_type`` is
+    omitted in the request body, recipients are added to all three channels
+    (on_success, on_failure, on_start). Pipelines managed by a share pack return
+    409 Conflict -- notification changes for those must go through the workflow YAML.
+
+    **Example request:**
+    ```
+    PUT /api/pipelines/daily_etl_pipeline/schedules/daily_etl_schedule/notifications
+    X-Workspace-URL: https://adb-1234567890.azuredatabricks.net
+    Content-Type: application/json
+
+    {
+      "email_notifications": ["oncall@company.com", "data-engineering-team"],
+      "email_notification_type": ["on_failure", "on_start"]
+    }
+    ```
+
+    **Example success response (200):**
+    ```json
+    {
+      "message": "Notifications added successfully",
+      "pipeline_name": "daily_etl_pipeline",
+      "job_id": "112233445566",
+      "job_name": "daily_etl_schedule",
+      "on_start": ["oncall@company.com", "data-engineering-team"],
+      "on_success": ["team@company.com"],
+      "on_failure": ["oncall@company.com", "data-engineering-team", "team@company.com"]
+    }
+    ```
+
+    **Example error response (409 -- share-pack managed):**
+    ```json
+    {
+      "detail": "This pipeline is managed by a share pack. Change schedule notifications by uploading an updated share pack YAML via the workflow API, not via this endpoint."
+    }
+    ```
+    """
     logger.info(
         "Adding notifications to pipeline schedule",
         pipeline_name=pipeline_name,
@@ -1379,7 +1689,46 @@ async def remove_schedule_notifications_route(
     job_name: str = Path(..., min_length=1, description="Name of the scheduled job"),
     workspace_url: str = Depends(get_workspace_url),
 ) -> JSONResponse:
-    """Remove recipients from job lists per RemoveJobNotificationsRequest."""
+    """Remove notification recipients from a pipeline's schedule job.
+
+    Removes the specified email addresses and/or Azure AD group names from the
+    schedule job's notification channels. If ``email_notification_type`` is omitted
+    in the request body, the recipients are removed from all three channels
+    (on_success, on_failure, on_start). Pipelines managed by a share pack return
+    409 Conflict -- notification changes for those must go through the workflow YAML.
+
+    **Example request:**
+    ```
+    DELETE /api/pipelines/daily_etl_pipeline/schedules/daily_etl_schedule/notifications
+    X-Workspace-URL: https://adb-1234567890.azuredatabricks.net
+    Content-Type: application/json
+
+    {
+      "email_notifications": ["oncall@company.com"],
+      "email_notification_type": ["on_failure"]
+    }
+    ```
+
+    **Example success response (200):**
+    ```json
+    {
+      "message": "Notifications removed successfully",
+      "pipeline_name": "daily_etl_pipeline",
+      "job_id": "112233445566",
+      "job_name": "daily_etl_schedule",
+      "on_start": ["data-engineering-team"],
+      "on_success": ["team@company.com"],
+      "on_failure": ["team@company.com"]
+    }
+    ```
+
+    **Example error response (404):**
+    ```json
+    {
+      "detail": "Schedule not found: daily_etl_schedule for pipeline daily_etl_pipeline"
+    }
+    ```
+    """
     logger.info(
         "Removing notifications from pipeline schedule",
         pipeline_name=pipeline_name,
@@ -1523,7 +1872,55 @@ async def pause_or_unpause_pipeline_schedule(
     job_name: str = Path(..., min_length=1, description="Name of the scheduled job"),
     workspace_url: str = Depends(get_workspace_url),
 ) -> JSONResponse:
-    """Toggle job pause_status when a cron schedule exists."""
+    """Pause or unpause a pipeline's schedule job.
+
+    Toggles the pause status of an existing cron-based schedule job. A paused
+    schedule retains its cron expression and timezone but does not trigger pipeline
+    runs. Returns 409 Conflict if the schedule is already in the requested state
+    (e.g. pausing an already-paused schedule). Returns 400 if the schedule has no
+    cron expression (e.g. a continuous-mode pipeline).
+
+    **Example request (pause):**
+    ```
+    PATCH /api/pipelines/daily_etl_pipeline/schedules/daily_etl_schedule/pause
+    X-Workspace-URL: https://adb-1234567890.azuredatabricks.net
+    Content-Type: application/json
+
+    {
+      "paused": true
+    }
+    ```
+
+    **Example success response (200):**
+    ```json
+    {
+      "message": "Schedule paused successfully",
+      "pipeline_name": "daily_etl_pipeline",
+      "job_id": "112233445566",
+      "job_name": "daily_etl_schedule",
+      "paused": true,
+      "cron_expression": "0 0 8 * * ?",
+      "timezone": "America/New_York"
+    }
+    ```
+
+    **Example request (unpause):**
+    ```
+    PATCH /api/pipelines/daily_etl_pipeline/schedules/daily_etl_schedule/pause
+    Content-Type: application/json
+
+    {
+      "paused": false
+    }
+    ```
+
+    **Example error response (409 -- already in target state):**
+    ```json
+    {
+      "detail": "Schedule is already paused"
+    }
+    ```
+    """
     paused = pause_request.paused
 
     logger.info(

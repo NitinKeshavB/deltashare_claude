@@ -395,7 +395,40 @@ async def get_recipients(
     response: Response,
     workspace_url: str = Depends(get_workspace_url),
 ) -> RecipientInfo:
-    """Return RecipientInfo from Databricks."""
+    """
+    Retrieve a Databricks recipient by exact name.
+
+    Returns the full ``RecipientInfo`` object from Databricks including authentication type,
+    owner, tokens (D2O), IP access list, sharing code, and creation metadata.
+
+    **Path parameter:**
+    - ``recipient_name``: Exact recipient name (case-sensitive)
+
+    **Response fields (key):**
+    - ``name``: Recipient name
+    - ``authentication_type``: ``DATABRICKS`` (D2D) or ``TOKEN`` (D2O)
+    - ``owner``: Service principal or user who created the recipient
+    - ``tokens``: Activation tokens (D2O only)
+    - ``ip_access_list``: Allowed IP addresses (D2O only)
+
+    **Example request:**
+    ```
+    GET /api/recipients/acme_client
+    ```
+
+    **Example success response (200):**
+    ```json
+    {
+      "name": "acme_client",
+      "authentication_type": "DATABRICKS",
+      "data_recipient_global_metastore_id": "azure:westus:12345678-abcd-efgh-ijkl-123456789abc",
+      "owner": "service-principal-uuid",
+      "comment": "Acme Corp production recipient",
+      "created_at": 1700000000000,
+      "updated_at": 1700000000000
+    }
+    ```
+    """
     logger.info(
         "Getting recipient by name",
         recipient_name=recipient_name,
@@ -472,7 +505,50 @@ async def list_recipients_all(
     query_params: GetRecipientsQueryParams = Depends(),
     workspace_url: str = Depends(get_workspace_url),
 ):
-    """Return Message and Recipient list, or detail when none."""
+    """
+    List all recipients with optional prefix filtering.
+
+    Returns recipients from the Databricks workspace. Supports optional name prefix
+    filtering and pagination.
+
+    **Query parameters:**
+    - ``prefix`` (optional): Filter recipients by name prefix
+    - ``page_size`` (optional, default 100): Maximum number of recipients to return
+
+    **Example request:**
+    ```
+    GET /api/recipients?prefix=acme&page_size=50
+    ```
+
+    **Example success response (200):**
+    ```json
+    {
+      "Message": "Fetched 2 recipients!",
+      "Recipient": [
+        {
+          "name": "acme_client",
+          "authentication_type": "DATABRICKS",
+          "data_recipient_global_metastore_id": "azure:westus:12345678-abcd-efgh-ijkl-123456789abc",
+          "owner": "service-principal-uuid"
+        },
+        {
+          "name": "acme_external",
+          "authentication_type": "TOKEN",
+          "owner": "service-principal-uuid",
+          "tokens": [{"activation_url": "https://..."}],
+          "ip_access_list": {"allowed_ip_addresses": ["10.0.0.0/24"]}
+        }
+      ]
+    }
+    ```
+
+    **Example empty response (200):**
+    ```json
+    {
+      "detail": "No recipients found for search criteria."
+    }
+    ```
+    """
     logger.info(
         "Listing recipients",
         prefix=query_params.prefix,
@@ -533,7 +609,39 @@ async def delete_recipient_by_name(
     recipient_name: str,
     workspace_url: str = Depends(get_workspace_url),
 ):
-    """Hard-delete in Databricks; workflow soft-delete and token REVOKED when pool exists."""
+    """
+    Delete a recipient from Databricks.
+
+    Permanently removes the recipient from Databricks. When a workflow database is
+    configured, also performs:
+    - SCD2 soft-delete of all recipient records in ``deltashare.recipients``
+    - Marks active D2O activation tokens as ``REVOKED`` in ``deltashare.recipient_activation_tokens``
+
+    **Path parameter:**
+    - ``recipient_name``: Exact recipient name to delete (case-sensitive)
+
+    **Note:** Recipients managed by a share pack should be removed via the share pack
+    DELETE strategy, not via this endpoint.
+
+    **Example request:**
+    ```
+    DELETE /api/recipients/acme_client
+    ```
+
+    **Example success response (200):**
+    ```json
+    {
+      "message": "Deleted Recipient successfully!"
+    }
+    ```
+
+    **Example error response (404):**
+    ```json
+    {
+      "detail": "Recipient not found: acme_client"
+    }
+    ```
+    """
     logger.info(
         "Deleting recipient",
         recipient_name=recipient_name,
@@ -646,7 +754,45 @@ async def create_recipient_databricks_to_databricks(
     sharing_code: Optional[str] = None,
     workspace_url: str = Depends(get_workspace_url),
 ) -> RecipientInfo:
-    """DATABRICKS auth; logs workflow row when pool configured."""
+    """
+    Create a Databricks-to-Databricks (D2D) recipient.
+
+    D2D recipients use ``DATABRICKS`` authentication and require a global metastore ID
+    to establish cross-workspace sharing. They do **not** support IP access lists.
+
+    **Query parameters:**
+    - ``recipient_identifier`` (required): Global metastore ID in format ``cloud:region:uuid``
+      (e.g., ``azure:westus:12345678-abcd-efgh-ijkl-123456789abc``)
+    - ``description`` (required): Human-readable description of the recipient
+    - ``sharing_code`` (optional): One-time sharing code for recipient activation
+
+    **Side effects:** When workflow DB is configured, creates a record in ``deltashare.recipients``.
+
+    **Example request:**
+    ```
+    POST /api/recipients/d2d/acme_client?recipient_identifier=azure:westus:12345678-abcd-efgh-ijkl-123456789abc&description=Acme%20Corp%20Production
+    ```
+
+    **Example success response (201):**
+    ```json
+    {
+      "name": "acme_client",
+      "authentication_type": "DATABRICKS",
+      "data_recipient_global_metastore_id": "azure:westus:12345678-abcd-efgh-ijkl-123456789abc",
+      "comment": "Acme Corp Production",
+      "owner": "service-principal-uuid",
+      "created_at": 1700000000000,
+      "updated_at": 1700000000000
+    }
+    ```
+
+    **Example error response (409):**
+    ```json
+    {
+      "detail": "Recipient already exists: acme_client"
+    }
+    ```
+    """
     logger.info(
         "Creating D2D recipient",
         recipient_name=recipient_name,
@@ -761,7 +907,63 @@ async def create_recipient_databricks_to_opensharing(
     ),
     workspace_url: str = Depends(get_workspace_url),
 ) -> RecipientInfo:
-    """TOKEN (open) recipient; persists activation token and may email configurators."""
+    """
+    Create a Databricks-to-Open (D2O) recipient.
+
+    D2O recipients use ``TOKEN`` authentication for sharing data with external parties
+    that do not have Databricks infrastructure. On creation:
+    1. A recipient is created in Databricks with TOKEN auth
+    2. An activation token is generated and tracked in the workflow DB
+    3. An activation URL email is sent to configurators (when SendGrid is configured)
+
+    **Query parameters:**
+    - ``description`` (required): Human-readable description of the recipient
+    - ``ip_access_list`` (optional): Comma-separated IP addresses or CIDR blocks
+      (e.g., ``192.168.1.1,10.0.0.0/24``)
+
+    **Response:** Returns ``RecipientInfo`` with activation ``tokens`` array containing
+    the ``activation_url`` that the external recipient uses to activate their share.
+
+    **Side effects:**
+    - Creates recipient record in ``deltashare.recipients``
+    - Creates activation token record in ``deltashare.recipient_activation_tokens``
+    - Sends D2O activation email to configurators (when ``enable_notifications=true``)
+
+    **Example request:**
+    ```
+    POST /api/recipients/d2o/external_client?description=External%20Partner&ip_access_list=10.0.0.0/24,172.16.0.0/12
+    ```
+
+    **Example success response (201):**
+    ```json
+    {
+      "name": "external_client",
+      "authentication_type": "TOKEN",
+      "owner": "service-principal-uuid",
+      "comment": "External Partner",
+      "tokens": [
+        {
+          "id": "token-id-uuid",
+          "activation_url": "https://adb-1234567890.azuredatabricks.net/activation/abcdef123456",
+          "created_at": 1700000000000,
+          "expiration_time": null
+        }
+      ],
+      "ip_access_list": {
+        "allowed_ip_addresses": ["10.0.0.0/24", "172.16.0.0/12"]
+      },
+      "created_at": 1700000000000,
+      "updated_at": 1700000000000
+    }
+    ```
+
+    **Example error response (400):**
+    ```json
+    {
+      "detail": "Invalid IP addresses or CIDR blocks: bad-ip"
+    }
+    ```
+    """
     # Parse comma-delimited IP access list
     parsed_ip_list = None
     if ip_access_list:
@@ -886,7 +1088,65 @@ async def rotate_recipient_tokens(
     expire_in_seconds: int = 0,
     workspace_url: str = Depends(get_workspace_url),
 ) -> RecipientInfo:
-    """D2O only; syncs DB and activation token rows; may email ROTATED."""
+    """
+    Rotate the activation token for a D2O recipient.
+
+    Generates a new activation token and optionally expires the old one after a
+    specified number of seconds. The new token always starts with no expiry (never expires).
+
+    **Path parameter:**
+    - ``recipient_name``: Name of the D2O recipient
+
+    **Query parameter:**
+    - ``expire_in_seconds`` (default 0): Seconds until the old token expires.
+      ``0`` = old token expires immediately. Must be >= 0.
+
+    **Token lifecycle:**
+    1. Old token is marked as ``ROTATED`` in the DB with calculated expiry
+    2. New token is created with ``ACTIVE`` status and no expiry
+    3. Activation URL email is sent to configurators (when configured)
+
+    **Restrictions:**
+    - Only works for TOKEN (D2O) recipients — D2D recipients return 400
+    - Maximum active tokens limit enforced by Databricks
+
+    **Side effects:** Syncs recipient state and activation token to workflow DB.
+    Sets ``X-DB-Sync-Status: failed`` header if DB sync fails.
+
+    **Example request:**
+    ```
+    PUT /api/recipients/external_client/tokens/rotate?expire_in_seconds=3600
+    ```
+
+    **Example success response (200):**
+    ```json
+    {
+      "name": "external_client",
+      "authentication_type": "TOKEN",
+      "owner": "service-principal-uuid",
+      "tokens": [
+        {
+          "id": "old-token-id",
+          "created_at": 1700000000000,
+          "expiration_time": 1700003600000
+        },
+        {
+          "id": "new-token-id",
+          "activation_url": "https://adb-1234567890.azuredatabricks.net/activation/newtoken123",
+          "created_at": 1700001000000,
+          "expiration_time": null
+        }
+      ]
+    }
+    ```
+
+    **Example error response (400):**
+    ```json
+    {
+      "detail": "expire_in_seconds must be a non-negative integer"
+    }
+    ```
+    """
     logger.info(
         "Rotating recipient token",
         recipient_name=recipient_name,
@@ -1012,7 +1272,50 @@ async def add_client_ip_to_databricks_opensharing(
     ),
     workspace_url: str = Depends(get_workspace_url),
 ):
-    """Merge IPs into TOKEN recipient allow list; sync workflow DB."""
+    """
+    Add IP addresses to a D2O recipient's allow list.
+
+    Merges new IP addresses or CIDR blocks into the recipient's existing IP access list.
+    Only works for TOKEN (D2O) recipients — D2D recipients are rejected.
+
+    **Path parameter:**
+    - ``recipient_name``: Name of the D2O recipient
+
+    **Query parameter:**
+    - ``ip_access_list`` (required): Comma-separated IP addresses or CIDR blocks
+      (e.g., ``192.168.1.1,10.0.0.0/24,172.16.0.0/12``)
+
+    **Validation:**
+    - Each entry must be a valid IPv4/IPv6 address or CIDR block
+    - D2D (DATABRICKS auth) recipients are rejected with 400
+
+    **Side effects:** Syncs updated IP list to workflow DB. Sets ``X-DB-Sync-Status: failed``
+    header if DB sync fails.
+
+    **Example request:**
+    ```
+    PUT /api/recipients/external_client/ipaddress/add?ip_access_list=192.168.1.1,10.0.0.0/24
+    ```
+
+    **Example success response (200):**
+    ```json
+    {
+      "name": "external_client",
+      "authentication_type": "TOKEN",
+      "owner": "service-principal-uuid",
+      "ip_access_list": {
+        "allowed_ip_addresses": ["10.0.0.0/8", "192.168.1.1", "10.0.0.0/24"]
+      }
+    }
+    ```
+
+    **Example error response (400 - D2D recipient):**
+    ```json
+    {
+      "detail": "Cannot add IP addresses for DATABRICKS to DATABRICKS type recipient. IP access lists only work with TOKEN authentication."
+    }
+    ```
+    """
     # Parse comma-delimited IP access list
     parsed_ip_list = [ip.strip() for ip in ip_access_list.split(",") if ip.strip()]
 
@@ -1123,7 +1426,50 @@ async def revoke_client_ip_from_databricks_opensharing(
     ),
     workspace_url: str = Depends(get_workspace_url),
 ) -> RecipientInfo:
-    """Remove IPs from TOKEN allow list; sync workflow DB."""
+    """
+    Remove IP addresses from a D2O recipient's allow list.
+
+    Removes specified IP addresses or CIDR blocks from the recipient's existing
+    IP access list. All specified IPs must currently exist on the recipient's
+    allow list — otherwise returns 404 listing the missing IPs.
+
+    **Path parameter:**
+    - ``recipient_name``: Name of the D2O recipient
+
+    **Query parameter:**
+    - ``ip_access_list`` (required): Comma-separated IP addresses or CIDR blocks to remove
+
+    **Validation:**
+    - Each entry must be a valid IPv4/IPv6 address or CIDR block
+    - All IPs must exist in the recipient's current allow list (404 if not)
+    - D2D (DATABRICKS auth) recipients are rejected with 400
+
+    **Side effects:** Syncs updated IP list to workflow DB.
+
+    **Example request:**
+    ```
+    PUT /api/recipients/external_client/ipaddress/revoke?ip_access_list=192.168.1.1
+    ```
+
+    **Example success response (200):**
+    ```json
+    {
+      "name": "external_client",
+      "authentication_type": "TOKEN",
+      "owner": "service-principal-uuid",
+      "ip_access_list": {
+        "allowed_ip_addresses": ["10.0.0.0/24"]
+      }
+    }
+    ```
+
+    **Example error response (404 - IP not on list):**
+    ```json
+    {
+      "detail": "The following IP addresses are not present in the recipient's IP access list and cannot be revoked: 192.168.1.1"
+    }
+    ```
+    """
     # Parse comma-delimited IP access list
     parsed_ip_list = [ip.strip() for ip in ip_access_list.split(",") if ip.strip()]
 
@@ -1264,7 +1610,43 @@ async def update_recipients_description(
     response: Response,
     workspace_url: str = Depends(get_workspace_url),
 ) -> RecipientInfo:
-    """Set recipient comment and optionally sync workflow DB."""
+    """
+    Update a recipient's description (comment field).
+
+    Sets the human-readable description/comment on a Databricks recipient.
+    Works for both D2D and D2O recipients.
+
+    **Path parameter:**
+    - ``recipient_name``: Name of the recipient to update
+
+    **Query parameter:**
+    - ``description`` (required): New description text. Must contain non-whitespace content.
+
+    **Side effects:** Syncs updated description to workflow DB.
+
+    **Example request:**
+    ```
+    PUT /api/recipients/acme_client/description/update?description=Acme%20Corp%20-%20Production
+    ```
+
+    **Example success response (200):**
+    ```json
+    {
+      "name": "acme_client",
+      "authentication_type": "DATABRICKS",
+      "data_recipient_global_metastore_id": "azure:westus:12345678-abcd-efgh-ijkl-123456789abc",
+      "comment": "Acme Corp - Production",
+      "owner": "service-principal-uuid"
+    }
+    ```
+
+    **Example error response (400):**
+    ```json
+    {
+      "detail": "Description cannot be empty or contain only spaces, quotes, or a combination thereof"
+    }
+    ```
+    """
     logger.info(
         "Updating recipient description",
         recipient_name=recipient_name,
@@ -1373,7 +1755,60 @@ async def update_recipients_expiration_time(
     response: Response,
     workspace_url: str = Depends(get_workspace_url),
 ) -> RecipientInfo:
-    """TOKEN only; extends activation expiry and syncs DB."""
+    """
+    Extend the activation token expiry for a D2O recipient.
+
+    Updates the token expiration time by setting a new duration in days from now.
+    Only works for TOKEN (D2O) recipients — D2D recipients are rejected.
+
+    **Path parameter:**
+    - ``recipient_name``: Name of the D2O recipient
+
+    **Query parameter:**
+    - ``expiration_time_in_days`` (required): Number of days from now until token expires.
+      Must be a positive integer.
+
+    **Side effects:**
+    - Syncs updated expiry to ``deltashare.recipients`` and ``deltashare.recipient_activation_tokens``
+    - Sends D2O activation email with updated expiry to configurators (when configured)
+    - Sets ``X-DB-Sync-Status: failed`` header if DB sync fails
+
+    **Example request:**
+    ```
+    PUT /api/recipients/external_client/expiration_time/update?expiration_time_in_days=90
+    ```
+
+    **Example success response (200):**
+    ```json
+    {
+      "name": "external_client",
+      "authentication_type": "TOKEN",
+      "owner": "service-principal-uuid",
+      "tokens": [
+        {
+          "id": "token-id-uuid",
+          "activation_url": "https://adb-1234567890.azuredatabricks.net/activation/abcdef123456",
+          "created_at": 1700000000000,
+          "expiration_time": 1707776000000
+        }
+      ]
+    }
+    ```
+
+    **Example error response (400 - D2D recipient):**
+    ```json
+    {
+      "detail": "Cannot update expiration time for DATABRICKS to DATABRICKS type recipient. Expiration time only works with TOKEN authentication."
+    }
+    ```
+
+    **Example error response (400 - invalid days):**
+    ```json
+    {
+      "detail": "Expiration time in days cannot be negative or empty"
+    }
+    ```
+    """
     logger.info(
         "Updating recipient expiration time",
         recipient_name=recipient_name,

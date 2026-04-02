@@ -26,6 +26,16 @@ class RecipientMetadata(BaseModel):
     auth_type: str
     created_at: datetime
 
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "name": "acme-corp-recipient",
+                "auth_type": "DATABRICKS",
+                "created_at": "2025-01-15T10:30:00Z",
+            }
+        }
+    )
+
 
 # read (cRud)
 class GetRecipientsResponse(BaseModel):
@@ -34,12 +44,41 @@ class GetRecipientsResponse(BaseModel):
     Message: str
     Recipient: List[RecipientInfo]
 
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "Message": "Recipients retrieved successfully",
+                "Recipient": [
+                    {
+                        "name": "acme-corp-d2d",
+                        "authentication_type": "DATABRICKS",
+                        "data_recipient_global_metastore_id": "aws:us-east-1:abcd-1234-efgh-5678",
+                    }
+                ],
+            }
+        }
+    )
+
 
 class GetSharesResponse(BaseModel):
     """Response model for listing shares."""
 
     Message: str
     Share: List[ShareInfo]
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "Message": "Shares retrieved successfully",
+                "Share": [
+                    {
+                        "name": "analytics-share",
+                        "comment": "Shared analytics data for downstream consumers",
+                    }
+                ],
+            }
+        }
+    )
 
 
 # read (cRud)
@@ -48,6 +87,15 @@ class GetRecipientsQueryParams(BaseModel):
 
     prefix: Optional[str] = None
     page_size: Optional[int] = 100
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "prefix": "acme",
+                "page_size": 50,
+            }
+        }
+    )
 
     @field_validator("page_size")
     @classmethod
@@ -64,6 +112,15 @@ class GetSharesQueryParams(BaseModel):
     prefix: Optional[str] = None
     page_size: Optional[int] = 100
 
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "prefix": "analytics",
+                "page_size": 50,
+            }
+        }
+    )
+
     @field_validator("page_size")
     @classmethod
     def validate_page_size(cls, v):
@@ -78,6 +135,15 @@ class GetPipelinesQueryParams(BaseModel):
 
     search_string: Optional[str] = None
     page_size: Optional[int] = 100
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "search_string": "citibike",
+                "page_size": 25,
+            }
+        }
+    )
 
     @field_validator("page_size")
     @classmethod
@@ -137,6 +203,15 @@ class DeleteRecipientResponse(BaseModel):
 
     message: str
     status_code: int
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "message": "Recipient 'acme-corp-recipient' deleted successfully",
+                "status_code": 200,
+            }
+        }
+    )
 
 
 class PipelineConfigurationModel(BaseModel):
@@ -270,6 +345,16 @@ class AutoScaleModel(BaseModel):
     min_workers: int = Field(default=1, ge=1, le=50, description="Minimum number of workers")
     max_workers: int = Field(default=5, ge=1, le=50, description="Maximum number of workers")
     mode: str = Field(default="ENHANCED", pattern="^(ENHANCED|LEGACY)$", description="Autoscale mode")
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "min_workers": 1,
+                "max_workers": 5,
+                "mode": "ENHANCED",
+            }
+        }
+    )
 
     @model_validator(mode="after")
     def validate_worker_range(self) -> "AutoScaleModel":
@@ -1222,6 +1307,15 @@ class MergeJobAutoScaleModel(BaseModel):
     min_workers: int = Field(default=1, ge=1, le=10, description="Minimum number of workers (1-10)")
     max_workers: int = Field(default=5, ge=1, le=10, description="Maximum number of workers (1-10)")
 
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "min_workers": 1,
+                "max_workers": 5,
+            }
+        }
+    )
+
     @model_validator(mode="after")
     def validate_worker_range(self) -> "MergeJobAutoScaleModel":
         """Ensure max_workers >= min_workers + 1."""
@@ -1384,7 +1478,7 @@ class AddJobNotificationsRequest(BaseModel):
 
     Args:
         email_notifications: List of email addresses or AD group names
-        email_notification_type: Event types to notify on (default: ["on_failure", "on_start"])
+        email_notification_type: Event types to notify on (default: on_success, on_failure, on_start)
     """
 
     email_notifications: List[str] = Field(
@@ -1393,8 +1487,10 @@ class AddJobNotificationsRequest(BaseModel):
         description="List of email addresses or AD group names to add/update",
     )
     email_notification_type: List[str] = Field(
-        default_factory=lambda: ["on_failure", "on_start"],
-        description="Event types to notify on: 'on_success', 'on_start', 'on_failure' (default: ['on_failure', 'on_start'])",
+        default_factory=lambda: ["on_success", "on_failure", "on_start"],
+        description=(
+            "Event types to notify on: 'on_success', 'on_start', 'on_failure'. " "Default when omitted: all three."
+        ),
     )
 
     @field_validator("email_notifications")
@@ -1437,7 +1533,7 @@ class AddJobNotificationsRequest(BaseModel):
         json_schema_extra={
             "example": {
                 "email_notifications": ["user@example.com", "data-engineering-team"],
-                "email_notification_type": ["on_failure", "on_start"],
+                "email_notification_type": ["on_success", "on_failure", "on_start"],
             }
         }
     )
@@ -1447,13 +1543,13 @@ class RemoveJobNotificationsRequest(BaseModel):
     """
     Request model for removing notifications from an existing job.
 
-    When ``email_notification_type`` is provided, the recipients are removed
-    only from the specified event-type lists.  When omitted, the recipients
-    are removed from **all** event-type lists (on_start, on_success, on_failure).
+    Recipients are removed from the event-type lists given by
+    ``email_notification_type``. When the field is omitted from the JSON body,
+    the default is all three lists (on_success, on_failure, on_start).
 
     Args:
         email_notifications: List of email addresses or AD group names to remove
-        email_notification_type: Event types to remove from (default: all types)
+        email_notification_type: Event types to remove from (default: all three)
     """
 
     email_notifications: List[str] = Field(
@@ -1461,11 +1557,11 @@ class RemoveJobNotificationsRequest(BaseModel):
         min_length=1,
         description="List of email addresses or AD group names to remove",
     )
-    email_notification_type: Optional[List[str]] = Field(
-        default=None,
+    email_notification_type: List[str] = Field(
+        default_factory=lambda: ["on_success", "on_failure", "on_start"],
         description=(
             "Event types to remove recipients from: 'on_success', 'on_start', 'on_failure'. "
-            "Omit to remove from all event types."
+            "Default when omitted: all three."
         ),
     )
 
@@ -1483,10 +1579,8 @@ class RemoveJobNotificationsRequest(BaseModel):
 
     @field_validator("email_notification_type")
     @classmethod
-    def validate_notification_types(cls, v: Optional[List[str]]) -> Optional[List[str]]:
+    def validate_notification_types(cls, v: List[str]) -> List[str]:
         """Validate notification types are from allowed values."""
-        if v is None:
-            return v
         allowed = {"on_success", "on_start", "on_failure"}
         validated = []
         for t in v:
@@ -1495,14 +1589,14 @@ class RemoveJobNotificationsRequest(BaseModel):
                 raise ValueError(f"Invalid notification type '{t}'. Allowed: {', '.join(sorted(allowed))}")
             validated.append(t)
         if not validated:
-            raise ValueError("At least one notification type is required when provided")
+            raise ValueError("At least one notification type is required")
         return validated
 
     model_config = ConfigDict(
         json_schema_extra={
             "example": {
                 "email_notifications": ["user@example.com", "data-engineering-team"],
-                "email_notification_type": ["failure"],
+                "email_notification_type": ["on_success", "on_failure", "on_start"],
             }
         }
     )

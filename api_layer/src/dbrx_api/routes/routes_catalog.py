@@ -89,7 +89,42 @@ async def create_catalog(
     workspace_url: str = Depends(get_workspace_url),
     create_request: CreateCatalogRequest = None,
 ) -> JSONResponse:
-    """Create catalog in Databricks and grant privileges; optional body sets comment or external location."""
+    """Create a Unity Catalog and grant service principal privileges.
+
+    Creates a new catalog in the Databricks workspace using the Unity Catalog API,
+    then grants ALL PRIVILEGES (including USE CATALOG and USE SCHEMA) to the
+    authenticated service principal. The catalog uses default UC managed storage
+    unless an external storage location is provided in the request body.
+
+    The catalog name is validated for leading/trailing whitespace before creation.
+    If the catalog already exists, a 409 Conflict is returned. A SQL warehouse
+    must be available in the target workspace for the CREATE CATALOG statement
+    to execute.
+
+    Parameters:
+        request: The incoming FastAPI request object.
+        response: The FastAPI response object (status code set to 201 on success).
+        catalog_name: Name of the catalog to create (path parameter, non-empty).
+            Must not contain leading or trailing whitespace.
+        workspace_url: Databricks workspace URL resolved from the X-Workspace-URL
+            header via the get_workspace_url dependency.
+        create_request: Optional request body with ``comment`` (catalog description)
+            and ``external_location`` (external storage path). Defaults to a
+            standard comment if not provided.
+
+    Returns:
+        JSONResponse with fields:
+            - message (str): Human-readable success description.
+            - catalog_name (str): The name of the created catalog.
+            - created (bool): True if the catalog was newly created.
+
+    Raises:
+        HTTPException 400: Catalog name has whitespace issues, no SQL warehouse
+            available, or other creation failure.
+        HTTPException 403: Service principal lacks CREATE CATALOG privilege.
+        HTTPException 409: Catalog with this name already exists.
+        HTTPException 500: Unexpected SDK or server error.
+    """
     # Validate catalog name (no leading/trailing spaces)
     if catalog_name != catalog_name.strip():
         logger.warning(
@@ -202,7 +237,30 @@ async def get_catalog(
     catalog_name: str = Path(..., min_length=1, description="Name of the catalog"),
     workspace_url: str = Depends(get_workspace_url),
 ) -> JSONResponse:
-    """Return catalog_name, exists, and owner (if known)."""
+    """Check whether a Unity Catalog exists and retrieve its owner.
+
+    Queries the Databricks workspace to determine if the specified catalog
+    exists in the Unity Catalog metastore. When found, returns the catalog
+    name, existence flag, and the owner principal. This is useful as a
+    pre-flight check before provisioning shares or pipelines that reference
+    a specific catalog in the 3-tier namespace (catalog.schema.table).
+
+    Parameters:
+        request: The incoming FastAPI request object.
+        catalog_name: Name of the catalog to look up (path parameter, non-empty).
+        workspace_url: Databricks workspace URL resolved from the X-Workspace-URL
+            header via the get_workspace_url dependency.
+
+    Returns:
+        JSONResponse with fields:
+            - catalog_name (str): The queried catalog name.
+            - exists (bool): True if the catalog was found.
+            - owner (str or None): The owner of the catalog, if available.
+
+    Raises:
+        HTTPException 404: Catalog does not exist in the workspace.
+        HTTPException 500: Unexpected error from the SDK or server.
+    """
     logger.info(
         "Getting catalog",
         catalog_name=catalog_name,
@@ -260,7 +318,25 @@ async def list_catalogs(
     request: Request,
     workspace_url: str = Depends(get_workspace_url),
 ) -> JSONResponse:
-    """Return catalogs array and count."""
+    """List all Unity Catalogs visible to the service principal.
+
+    Enumerates every catalog that the authenticated service principal has
+    permission to see in the target Databricks workspace. The result includes
+    each catalog's name and owner. This endpoint is useful for discovering
+    available catalogs before creating shares, pipelines, or jobs that
+    reference specific catalogs in the 3-tier namespace.
+
+    Parameters:
+        request: The incoming FastAPI request object.
+        workspace_url: Databricks workspace URL resolved from the X-Workspace-URL
+            header via the get_workspace_url dependency.
+
+    Returns:
+        JSONResponse with fields:
+            - catalogs (list[dict]): Array of catalog objects, each containing
+              ``name`` and ``owner`` fields.
+            - count (int): Total number of catalogs returned.
+    """
     logger.info(
         "Listing catalogs",
         method=request.method,
@@ -353,7 +429,46 @@ async def check_catalog_binding(
     ),
     workspace_url: str = Depends(get_workspace_url),
 ) -> JSONResponse:
-    """Return binding flags, optional schema check, accessible_catalogs, and diagnosis text."""
+    """Diagnose catalog accessibility and optional schema access from the current workspace.
+
+    Performs a multi-step diagnostic check to determine whether the specified
+    catalog is visible and accessible from the workspace identified by the
+    X-Workspace-URL header. Optionally checks schema-level access within
+    the catalog when the ``schema_name`` query parameter is provided.
+
+    The check distinguishes between a catalog that does not exist and one that
+    exists but is not accessible due to workspace binding or ACL restrictions.
+    It also returns the full list of catalogs the service principal can see,
+    which aids in troubleshooting binding issues with ISOLATED catalogs.
+
+    Parameters:
+        request: The incoming FastAPI request object.
+        catalog_name: Name of the catalog to check (path parameter, non-empty).
+        schema_name: Optional schema name within the catalog to verify access
+            (e.g., ``02_silver``). When provided, the response includes whether
+            the schema is accessible.
+        workspace_url: Databricks workspace URL resolved from the X-Workspace-URL
+            header via the get_workspace_url dependency.
+
+    Returns:
+        JSONResponse with fields:
+            - bound (bool): True if the catalog is accessible from this workspace.
+            - catalog_name (str): The queried catalog name.
+            - catalog_exists (bool): True if the catalog exists in the metastore.
+            - schema_name (str or None): The schema checked, if provided.
+            - schema_accessible (bool or None): Whether the schema is accessible,
+              or None if no schema was requested.
+            - accessible_catalogs (list[str]): All catalog names visible to the
+              service principal in this workspace.
+            - diagnosis (str): Human-readable explanation of the check result.
+
+    Raises:
+        HTTPException 403: Catalog exists but is not accessible from this
+            workspace, likely due to an ISOLATED isolation mode without an
+            explicit workspace binding.
+        HTTPException 404: Catalog was not found or is not bound to this
+            workspace.
+    """
     logger.info(
         "Checking catalog workspace binding",
         catalog_name=catalog_name,
@@ -475,7 +590,50 @@ async def check_workspace_binding(
     ),
     workspace_url: str = Depends(get_workspace_url),
 ) -> JSONResponse:
-    """Return bound, binding_type, isolation_mode, workspace_id, and message for the target workspace."""
+    """Check catalog isolation mode and workspace binding for a target workspace.
+
+    Determines whether the specified catalog is bound to a particular target
+    workspace by inspecting the catalog's isolation mode and explicit workspace
+    bindings. The target workspace can be specified as a full Databricks URL
+    (e.g., ``https://adb-123456789.19.azuredatabricks.net``) or a numeric
+    workspace ID.
+
+    Catalogs with OPEN isolation mode are accessible from all workspaces and
+    always report ``bound=True``. Catalogs with ISOLATED isolation mode require
+    an explicit binding entry (BINDING_TYPE_READ_WRITE or BINDING_TYPE_READ_ONLY)
+    for the target workspace. Reading bindings may require metastore admin or
+    catalog owner privileges.
+
+    Parameters:
+        request: The incoming FastAPI request object.
+        catalog_name: Name of the catalog to check (path parameter, non-empty).
+        workspace: Target workspace identifier (query parameter, required).
+            Accepts a Databricks workspace URL or a numeric workspace ID.
+        workspace_url: Databricks workspace URL resolved from the X-Workspace-URL
+            header via the get_workspace_url dependency. Used for SDK
+            authentication (the API call is made against this workspace).
+
+    Returns:
+        JSONResponse with fields:
+            - bound (bool): True if the catalog is accessible from the target
+              workspace.
+            - binding_type (str or None): The binding type if ISOLATED
+              (e.g., ``READ_WRITE``, ``READ_ONLY``), or None for OPEN catalogs.
+            - isolation_mode (str): The catalog's isolation mode
+              (``OPEN`` or ``ISOLATED``).
+            - catalog_name (str): The queried catalog name.
+            - workspace_id (int or None): The resolved numeric workspace ID.
+            - message (str): Human-readable description of the binding status.
+
+    Raises:
+        HTTPException 400: The workspace parameter could not be parsed as a
+            valid URL or numeric ID.
+        HTTPException 403: Insufficient privileges to read catalog bindings
+            (metastore admin or catalog owner required).
+        HTTPException 404: Catalog does not exist in the metastore.
+        HTTPException 500: Unexpected SDK error.
+        HTTPException 503: Databricks SDK is not available.
+    """
     logger.info(
         "Checking catalog workspace binding",
         catalog_name=catalog_name,

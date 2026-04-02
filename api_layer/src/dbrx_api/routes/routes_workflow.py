@@ -101,7 +101,70 @@ async def upload_and_validate_sharepack(
     file: UploadFile = File(..., description="YAML or Excel share pack configuration file"),
     settings: Settings = Depends(get_settings),
 ):
-    """Validate share pack, persist row, enqueue provisioning; returns PascalCase upload payload."""
+    """Upload, validate, and enqueue a share pack for asynchronous provisioning.
+
+    Accepts a YAML or Excel share pack configuration file and performs the following
+    steps synchronously before returning a 202 Accepted response:
+
+    1. **Tenant YAML guard** -- If the uploaded YAML contains a top-level ``tenant``
+       key it is rejected with 400; the caller should use
+       ``POST /api/workflow/tenant/upload`` instead.
+    2. **Parsing** -- The file is parsed via ``parser_factory.parse_sharepack_file``.
+       Excel (``.xlsx``) and YAML (``.yaml``/``.yml``) formats are supported.
+    3. **Workspace URL validation** -- ``metadata.workspace_url`` from the YAML is
+       compared against the whitelisted URL registered for the tenant's region during
+       tenant onboarding.  A mismatch returns 400 with guidance.
+    4. **Strategy detection** -- For NEW and UPDATE strategies, the system auto-detects
+       whether the declared strategy matches existing Databricks resources and may
+       auto-correct it (e.g. NEW -> UPDATE if resources already exist).  DELETE
+       bypasses detection.
+    5. **Schema-level job expansion** -- 2-tier ``source_asset`` entries in job configs
+       are expanded to concrete objects for naming-collision and cross-mechanism overlap
+       checks.  Expansion failures that are fatal return 400; transient SDK failures
+       produce warnings and defer expansion to provisioning time.
+    6. **DB persistence** -- A ``deltashare.share_packs`` row is created (or an
+       existing row with the same stable name is versioned).  Optional fields
+       (``configurator``, ``approver``, ``executive_team``, ``contact_email``,
+       ``client``, ``description``) are auto-populated from the tenant/project DB
+       when not supplied in the YAML.  A ``deltashare.requests`` record is also
+       created for approval tracking.
+    7. **Queue enqueue** -- The share pack ID is sent to the Azure Storage Queue for
+       background provisioning by the queue consumer.
+
+    Parameters
+    ----------
+    request : Request
+        FastAPI request; ``app.state.domain_db_pool`` and ``app.state.queue_client``
+        must be initialized (workflow feature flag enabled).
+    file : UploadFile
+        YAML (``.yaml``/``.yml``) or Excel (``.xlsx``) share pack configuration file.
+    settings : Settings
+        Injected application settings (unused directly but required by dependency chain).
+
+    Request body
+    ------------
+    ``multipart/form-data`` with a single ``file`` field.
+
+    Response (202 Accepted)
+    -----------------------
+    .. code-block:: json
+
+        {
+            "Message": "Share pack uploaded successfully and queued for provisioning",
+            "SharePackId": "550e8400-e29b-41d4-a716-446655440000",
+            "SharePackName": "SharePack_requestor_acme_default",
+            "Status": "IN_PROGRESS",
+            "ValidationErrors": [],
+            "ValidationWarnings": []
+        }
+
+    Side effects
+    ------------
+    - Creates or updates a row in ``deltashare.share_packs``.
+    - Creates a row in ``deltashare.requests`` for approval tracking.
+    - Auto-creates the project under the tenant if it does not exist.
+    - Enqueues a message on the provisioning queue for async processing.
+    """
     logger.info(f"Received share pack upload: {file.filename}")
 
     # 1. Parse file
@@ -478,7 +541,42 @@ async def get_sharepack_status(
     request: Request,
     share_pack_id: str,
 ):
-    """Return SharePackStatusResponse for one share_pack_id."""
+    """Retrieve the current provisioning status of a share pack.
+
+    Looks up the most recent SCD Type 2 row for the given ``share_pack_id`` in
+    ``deltashare.share_packs`` and returns its status, strategy, provisioning
+    progress, and any error message.  This is the primary polling endpoint used
+    after ``POST /workflow/sharepack/upload_and_validate`` to track whether the
+    asynchronous provisioning has completed, failed, or is still in progress.
+
+    Parameters
+    ----------
+    request : Request
+        FastAPI request; ``app.state.domain_db_pool`` must be initialized.
+    share_pack_id : str
+        UUID of the share pack to query.  Must be a valid UUID string; invalid
+        values or unknown IDs return 404.
+
+    Response (200 OK)
+    -----------------
+    .. code-block:: json
+
+        {
+            "SharePackId": "550e8400-e29b-41d4-a716-446655440000",
+            "SharePackName": "SharePack_user_acme_proj",
+            "Status": "IN_PROGRESS",
+            "Strategy": "NEW",
+            "ProvisioningStatus": "",
+            "ErrorMessage": "",
+            "RequestedBy": "user@example.com",
+            "CreatedAt": "2026-04-01T12:00:00Z",
+            "LastUpdated": "2026-04-01T12:00:00Z"
+        }
+
+    Side effects
+    ------------
+    None -- read-only operation.
+    """
     from dbrx_api.workflow.db.repository_share_pack import SharePackRepository
 
     db_pool = request.app.state.domain_db_pool
@@ -552,7 +650,45 @@ async def get_sharepack_status(
 async def workflow_health(
     request: Request,
 ):
-    """Ping domain DB pool, queue length, and table count."""
+    """Check the health of the workflow subsystem (database and queue).
+
+    Performs two reachability checks and returns their results in a single
+    response:
+
+    1. **Database** -- Calls ``db_pool.health_check()`` to verify the PostgreSQL
+       connection pool is alive and responsive.
+    2. **Queue** -- Calls ``queue_client.get_queue_length()`` to confirm the Azure
+       Storage Queue is accessible and returns the current pending message count.
+
+    Additionally retrieves the count of ``deltashare.*`` tables via
+    ``db_pool.get_table_counts()`` as a schema-integrity signal.
+
+    Returns 200 when both database and queue are healthy, or 503 Service
+    Unavailable when either check fails.  The response body has the same JSON
+    shape in both cases so callers can parse it uniformly.
+
+    Parameters
+    ----------
+    request : Request
+        FastAPI request; ``app.state.domain_db_pool`` and ``app.state.queue_client``
+        must be initialized.
+
+    Response (200 OK / 503 Service Unavailable)
+    --------------------------------------------
+    .. code-block:: json
+
+        {
+            "Message": "Workflow system healthy",
+            "DatabaseConnected": true,
+            "QueueConnected": true,
+            "TablesCount": 17,
+            "QueueMessageCount": 0
+        }
+
+    Side effects
+    ------------
+    None -- read-only health probe.
+    """
     db_pool = request.app.state.domain_db_pool
     queue_client = request.app.state.queue_client
 
@@ -1138,7 +1274,66 @@ async def upload_tenant_onboarding(
     request: Request,
     file: UploadFile = File(..., description="Tenant onboarding YAML file"),
 ):
-    """Create tenant_pack row and enqueue (or run sync if no queue)."""
+    """Upload a tenant onboarding YAML and enqueue it for processing.
+
+    Tenant onboarding is a prerequisite for share pack provisioning.  This
+    endpoint accepts a YAML file with a top-level ``tenant`` key and performs
+    the following steps:
+
+    1. **Format validation** -- Only ``.yaml``/``.yml`` files are accepted.
+       If the YAML contains a ``metadata`` key instead of ``tenant``, the
+       caller is redirected to the share pack upload endpoint with a 400 error.
+    2. **Stale cleanup** -- Any ``deltashare.tenant_packs`` rows stuck in
+       ``IN_PROGRESS`` for more than 5 minutes are marked ``FAILED`` to prevent
+       stale lock-ups from previous crashes.
+    3. **DB persistence** -- A new ``deltashare.tenant_packs`` row is created
+       with status ``IN_PROGRESS``.
+    4. **Queue enqueue** -- The tenant pack ID is sent to the Azure Storage
+       Queue for background processing by the queue consumer.  If no queue is
+       configured (development mode), processing falls back to synchronous
+       execution via ``process_tenant_onboarding``; a failure in this path
+       returns 500.
+
+    The background processor (or synchronous fallback) creates or updates
+    tenants, tenant regions (AM/EMEA mapped to workspace URLs), and projects
+    according to field-level update rules:
+
+    - ``short_name`` / ``requestor_email``: overwrite on update.
+    - ``executive_team`` / ``configurator_team`` / ``source_workspace_ids``:
+      append-only with ``_to_remove`` support.
+    - Project ``client``: immutable after creation.
+    - Project ``approver`` / ``configurator``: append-only with ``_to_remove``.
+
+    Parameters
+    ----------
+    request : Request
+        FastAPI request; ``app.state.domain_db_pool`` and optionally
+        ``app.state.queue_client`` must be initialized.
+    file : UploadFile
+        Tenant onboarding YAML file (``.yaml`` or ``.yml``).
+
+    Request body
+    ------------
+    ``multipart/form-data`` with a single ``file`` field.
+
+    Response (202 Accepted)
+    -----------------------
+    .. code-block:: json
+
+        {
+            "Message": "Tenant pack uploaded and queued for processing",
+            "TenantPackId": "550e8400-e29b-41d4-a716-446655440000",
+            "TenantName": "acme",
+            "Status": "IN_PROGRESS"
+        }
+
+    Side effects
+    ------------
+    - Creates a row in ``deltashare.tenant_packs`` with status ``IN_PROGRESS``.
+    - Enqueues a message on the tenant processing queue (or processes
+      synchronously if no queue is configured).
+    - Marks stale ``IN_PROGRESS`` tenant packs older than 5 minutes as ``FAILED``.
+    """
     import yaml
 
     content = await file.read()
@@ -1281,7 +1476,43 @@ async def get_tenant_pack_status(
     request: Request,
     tenant_pack_id: str,
 ):
-    """Return tenant pack provisioning status and counters."""
+    """Retrieve the current status and result counters for a tenant pack.
+
+    Looks up the most recent row for the given ``tenant_pack_id`` in
+    ``deltashare.tenant_packs`` and returns its processing status, associated
+    tenant ID, and onboarding counters (regions created, projects created/updated).
+    This is the primary polling endpoint used after
+    ``POST /workflow/tenant/upload`` to track whether the tenant onboarding has
+    completed, failed, or is still in progress.
+
+    Parameters
+    ----------
+    request : Request
+        FastAPI request; ``app.state.domain_db_pool`` must be initialized.
+    tenant_pack_id : str
+        UUID of the tenant pack to query.  Must be a valid UUID string; invalid
+        values or unknown IDs return 404.
+
+    Response (200 OK)
+    -----------------
+    .. code-block:: json
+
+        {
+            "TenantPackId": "550e8400-e29b-41d4-a716-446655440000",
+            "Status": "COMPLETED",
+            "TenantId": "660e8400-e29b-41d4-a716-446655440001",
+            "RequestedBy": "admin@example.com",
+            "RegionsCreated": 2,
+            "ProjectsCreated": 1,
+            "ProjectsUpdated": 0,
+            "ErrorMessage": "",
+            "CreatedAt": "2026-04-01T12:00:00Z"
+        }
+
+    Side effects
+    ------------
+    None -- read-only operation.
+    """
     from dbrx_api.workflow.db.repository_tenant_pack import TenantPackRepository
 
     db_pool = request.app.state.domain_db_pool

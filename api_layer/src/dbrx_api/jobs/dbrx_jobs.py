@@ -1117,7 +1117,8 @@ def add_job_notifications(
     Existing notifications and recipients are **never** removed — use the
     DELETE endpoint for that.
 
-    Default event types when none provided: ``["on_failure", "on_start"]``
+    Event types come from the request (API default: all of ``on_success``,
+    ``on_failure``, ``on_start``).
 
     Validations:
     1. Job exists in the workspace

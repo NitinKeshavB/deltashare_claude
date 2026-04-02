@@ -145,7 +145,7 @@ share_assets_to_add:
 
 ### Recipient Approaches (UPDATE)
 
-**Explicit:**
+**Explicit (required when removing recipients):**
 ```yaml
 recipients_to_add:
   - new_recipient
@@ -153,7 +153,9 @@ recipients_to_remove:
   - old_recipient
 ```
 
-**Declarative:**
+Do **not** combine `recipients` with `recipients_to_remove` in the same share block — validation will fail. Use `recipients_to_add` for the recipients that should stay or be added, and `recipients_to_remove` for detachments.
+
+**Declarative (append-only; cannot remove in the same block):**
 ```yaml
 recipients:
   - recipient_a
@@ -306,6 +308,7 @@ share:
 | `key_columns` | string | Yes (SCD2) | Comma-separated key columns |
 | `ext_catalog_name` | string | No | Override target catalog |
 | `ext_schema_name` | string | No | Override target schema |
+| `reuse` | bool | No | Attach existing Databricks pipeline for this share only (no Databricks changes); new workflow DB row **clones** persisted columns from an existing sibling row (same Databricks pipeline id)—cluster config, notifications, tags, SCD fields, pre-continuous snapshot, etc.—while **job id, cron, and timezone** are taken from the **live** workspace schedule |
 
 ### Schedule Format
 
@@ -320,6 +323,14 @@ schedule:
 ```yaml
 schedule: "continuous"
 ```
+
+### Continuous mode: notifications and tags
+
+When you move a pipeline from a **cron schedule** to **`continuous: true`** (or `schedule: continuous`), schedule **job** notification recipients are **migrated onto the pipeline** using **per-channel** lists (`on_success`, `on_failure`, `on_start`). Use **`notification_to_remove`** with keys such as `on_success` to remove addresses from **that channel only**; other channels keep their recipients.
+
+**Databricks vs database:** DLT **pipeline** notifications do **not** include **start** alerts in the API the same way Jobs do. The share-pack flow still persists **`on_start`** in the **workflow database** so those recipients are not lost and can be restored when you switch back to a **scheduled** pipeline.
+
+For **`reuse: true`**, each share gets its own `pipeline_id` row: fields are copied from an existing DB row for that pipeline where possible, **schedule identifiers** come from the live Jobs schedule, **live** continuous/serverless flags drive `schedule_type`, and **tags** merge pipeline GET, sibling row, then schedule job tags (schedule wins on duplicate keys). If no sibling row exists yet, the row is built from Databricks only (same as prior behavior).
 
 ---
 
@@ -455,7 +466,7 @@ delete_all: true                    # Required for schema bulk removal
 ### Recipients
 
 - No overlap: recipient cannot be in both `recipients_to_add` and `recipients_to_remove`
-- Cannot mix: `recipients` (declarative) with `recipients_to_remove` (explicit)
+- Forbidden combination: **`recipients` and `recipients_to_remove` cannot appear together** on the same share (even when the lists do not overlap). Use **`recipients_to_add`** instead of `recipients` when you need `recipients_to_remove`
 
 ### Recipient IPs (D2O)
 

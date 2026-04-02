@@ -37,6 +37,8 @@ from dbrx_api.workflow.orchestrator.share_flow import _rollback_shares
 from dbrx_api.workflow.orchestrator.share_flow import apply_share_tags
 from dbrx_api.workflow.orchestrator.share_flow import ensure_shares
 from dbrx_api.workflow.orchestrator.status_tracker import StatusTracker
+from dbrx_api.workflow.pipeline_continuous import normalize_sharepack_config_pipelines
+from dbrx_api.workflow.pipeline_continuous import pipeline_effective_continuous
 from loguru import logger
 
 
@@ -642,14 +644,13 @@ def validate_field_values(config: Dict[str, Any]) -> None:
                         f"Allowed aliases: {', '.join(ALLOWED_ALIASES_DOC)}."
                     )
 
-            # continuous requires serverless
-            is_continuous = pipe.get("continuous", False)
+            # effective continuous (flag or schedule); share-pack normalizes to serverless=true beforehand
+            is_effective_continuous = pipeline_effective_continuous(pipe)
             is_serverless = pipe.get("serverless", True)
-            if is_continuous and not is_serverless:
+            if is_effective_continuous and not is_serverless:
                 errors.append(
                     f"Pipeline '{pipe_name}' in share '{share_name}': "
-                    "continuous=true requires serverless=true. "
-                    "Continuous mode is only supported on serverless compute."
+                    "continuous mode requires serverless=true (internal: run normalize_sharepack_config_pipelines first)."
                 )
 
             # Pipeline-level ext_catalog/ext_schema
@@ -687,7 +688,7 @@ def validate_field_values(config: Dict[str, Any]) -> None:
 
             # cluster_config validation (when serverless=False)
             cluster_cfg = pipe.get("cluster_config")
-            if not is_serverless and cluster_cfg is None and not is_continuous:
+            if not is_serverless and cluster_cfg is None and not is_effective_continuous:
                 errors.append(
                     f"Pipeline '{pipe_name}' in share '{share_name}': "
                     "cluster_config is required when serverless=false."
@@ -2612,6 +2613,7 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
     share_db_entries = []
     pipeline_rollback_list = []
     pipeline_db_entries = []
+    pipeline_compute_migration_warnings: list[str] = []
     removed_assets_per_share: list = []
     added_assets_per_share: list = []
     pending_asset_additions: list = []
@@ -2637,6 +2639,7 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
         await validate_metadata(config["metadata"])
         await resolve_metadata_from_db(config, pool)
         propagate_shared_pipeline_configs(config)
+        normalize_sharepack_config_pipelines(config)
         await auto_resolve_pipelines_for_assets(config, pipeline_repo)
         validate_sharepack_config(config)
         validate_field_values(config)
@@ -2858,6 +2861,58 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                         f"from share '{item['share_name']}': {deleted_pipelines}"
                     )
 
+            # Step 5.5b: Delete jobs for removed assets (parity with UPDATE — was missing on NEW).
+            for item in removed_assets_per_share:
+                _resolved_targets_jobs = list(
+                    set(item.get("removed_target_assets", [])) | set(item.get("target_assets", []))
+                )
+                _share_delete_all_new = False
+                _share_cfg_matched_new: dict = {}
+                for _sc in config.get("share", []):
+                    if _sc.get("name") == item["share_name"]:
+                        _share_cfg_matched_new = _sc
+                        if _sc.get("delete_all", False):
+                            _share_delete_all_new = True
+                        break
+                _delta_jobs_new = (_share_cfg_matched_new.get("delta_share") or {}) if _share_cfg_matched_new else {}
+                _prefix_jobs_new = (_delta_jobs_new.get("prefix_assetname") or "").strip()
+                try:
+                    from uuid import UUID as _UUID
+
+                    from dbrx_api.workflow.orchestrator.job_flow import delete_jobs_for_removed_assets
+                    from dbrx_api.workflow.orchestrator.provisioning_update import _resolve_share_id_for_job_removal
+                except ImportError:
+                    pass
+                else:
+                    job_repo_removal = JobRepository(pool) if hasattr(pool, "acquire") else None
+                    if job_repo_removal:
+                        _pack_uuid = share_pack_id if isinstance(share_pack_id, _UUID) else _UUID(str(share_pack_id))
+                        _job_removal_share_id = await _resolve_share_id_for_job_removal(
+                            share_repo,
+                            _pack_uuid,
+                            item["share_name"],
+                            share_db_entries,
+                        )
+                        deleted_jobs_new = await delete_jobs_for_removed_assets(
+                            workspace_url=workspace_url,
+                            share_name=item["share_name"],
+                            removed_assets=item["removed_assets"],
+                            target_assets=_resolved_targets_jobs or None,
+                            job_repo=job_repo_removal,
+                            delete_all=_share_delete_all_new,
+                            share_id=_job_removal_share_id,
+                            yaml_jobs=_share_cfg_matched_new.get("jobs") if _share_cfg_matched_new else None,
+                            ext_catalog_name=str(item.get("ext_catalog_name") or ""),
+                            ext_schema_name=str(item.get("ext_schema_name") or ""),
+                            prefix_assetname=_prefix_jobs_new,
+                        )
+                        if deleted_jobs_new:
+                            created_resources.setdefault("deleted_jobs", []).extend(deleted_jobs_new)
+                            logger.info(
+                                f"Deleted {len(deleted_jobs_new)} job(s) for removed assets "
+                                f"from share '{item['share_name']}': {deleted_jobs_new}"
+                            )
+
             # Build a per-share set of resolved target assets that were removed.
             _removed_targets_by_share: dict[str, set[str]] = {}
             for _ritem in removed_assets_per_share:
@@ -2917,6 +2972,7 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                 db_entries=pipeline_db_entries,
                 created_resources=created_resources,
                 pipeline_repo=pipeline_repo,
+                pipeline_compute_migration_warnings=pipeline_compute_migration_warnings,
             )
 
             # Persist pipelines to DB immediately after Databricks success.
@@ -3166,7 +3222,9 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
 
         # Collect all warnings from provisioning steps
         job_warns = job_provisioning_warnings if has_jobs else []
-        all_warnings = list(recipient_warnings) + token_warnings + job_warns
+        all_warnings = (
+            list(recipient_warnings) + token_warnings + job_warns + list(pipeline_compute_migration_warnings)
+        )
 
         # Build actionable warnings for any pipeline refresh/attachment failures
         num_refresh_failures = len(failed_refreshes)

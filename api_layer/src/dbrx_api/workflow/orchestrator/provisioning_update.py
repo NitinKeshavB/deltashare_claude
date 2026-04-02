@@ -61,6 +61,7 @@ from dbrx_api.workflow.orchestrator.share_flow import _rollback_shares
 from dbrx_api.workflow.orchestrator.share_flow import apply_share_tags
 from dbrx_api.workflow.orchestrator.share_flow import ensure_shares
 from dbrx_api.workflow.orchestrator.status_tracker import StatusTracker
+from dbrx_api.workflow.pipeline_continuous import normalize_sharepack_config_pipelines
 from loguru import logger
 
 
@@ -231,6 +232,7 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
     share_db_entries = []
     pipeline_rollback_list = []
     pipeline_db_entries = []
+    pipeline_compute_migration_warnings: list[str] = []
     removed_assets_per_share: list = []
     added_assets_per_share: list = []
     pending_asset_additions: list = []
@@ -256,6 +258,7 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
         await validate_metadata(config["metadata"])
         await resolve_metadata_from_db(config, pool)
         propagate_shared_pipeline_configs(config)
+        normalize_sharepack_config_pipelines(config)
         await auto_resolve_pipelines_for_assets(config, pipeline_repo)
         validate_sharepack_config(config)
         validate_field_values(config)
@@ -626,6 +629,7 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                 db_entries=pipeline_db_entries,
                 created_resources=updated_resources,
                 pipeline_repo=pipeline_repo,
+                pipeline_compute_migration_warnings=pipeline_compute_migration_warnings,
             )
 
             # Persist pipelines to DB immediately after Databricks success.
@@ -909,7 +913,12 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                 all_unchanged = False
 
         # Collect all warnings from provisioning steps
-        all_warnings = list(recipient_warnings) + token_warnings + job_provisioning_warnings
+        all_warnings = (
+            list(recipient_warnings)
+            + token_warnings
+            + job_provisioning_warnings
+            + list(pipeline_compute_migration_warnings)
+        )
 
         # Build actionable warnings for any pipeline refresh/attachment failures
         num_refresh_failures = len(failed_refreshes)

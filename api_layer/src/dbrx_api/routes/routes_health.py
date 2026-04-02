@@ -39,7 +39,12 @@ ROUTER_HEALTH = APIRouter(tags=["Health"])
     },
 )
 async def health_check(request: Request):
-    """Return health status, version, and configured reference workspace URL."""
+    """Check application health.
+
+    Returns version, build marker, git SHA, status, timestamp,
+    and the configured reference workspace URL. No database or
+    Databricks calls are made.
+    """
     settings = request.app.state.settings
 
     response_data = {
@@ -123,7 +128,12 @@ async def health_check(request: Request):
     },
 )
 async def test_blob_logging(request: Request):
-    """Trigger a single test log write to the configured blob sink."""
+    """Test the Azure Blob Storage logging sink.
+
+    Returns the upload result including blob name on success.
+    Responds with 503 if the blob handler is not initialized,
+    or 500 if the test upload fails.
+    """
     from dbrx_api.monitoring.logger import _azure_blob_handler
 
     if not _azure_blob_handler:

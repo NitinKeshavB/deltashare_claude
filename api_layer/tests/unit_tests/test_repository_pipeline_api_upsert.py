@@ -47,8 +47,8 @@ async def test_create_or_upsert_from_api_carries_forward_list_notifications() ->
 
 
 @pytest.mark.asyncio
-async def test_create_or_upsert_from_api_strips_on_start_from_dict() -> None:
-    """Structured payloads must not persist ``on_start`` on pipeline rows."""
+async def test_create_or_upsert_from_api_preserves_on_start_in_dict() -> None:
+    """Structured payloads persist ``on_start`` alongside success/failure channels."""
     pool = MagicMock()
     repo = PipelineRepository(pool)
     pid = uuid4()
@@ -85,14 +85,14 @@ async def test_create_or_upsert_from_api_strips_on_start_from_dict() -> None:
     fields = mock_cu.call_args[0][1]
     stored = fields["notification_list"]
     assert isinstance(stored, dict)
-    assert "on_start" not in stored
+    assert stored["on_start"] == ["only-start@x.com"]
     assert stored["on_success"] == ["ok@x.com"]
     assert stored["on_failure"] == ["bad@x.com"]
 
 
 @pytest.mark.asyncio
-async def test_create_from_config_strips_on_start() -> None:
-    """Share-pack create path must not persist ``on_start`` on ``notification_list``."""
+async def test_create_from_config_preserves_on_start() -> None:
+    """Share-pack create path persists ``on_start`` on ``notification_list`` when provided."""
     pool = MagicMock()
     repo = PipelineRepository(pool)
     pid = uuid4()
@@ -117,7 +117,9 @@ async def test_create_from_config_strips_on_start() -> None:
                     },
                 )
     fields = mock_cu.call_args[0][1]
-    assert "on_start" not in fields["notification_list"]
+    _nl = fields["notification_list"]
+    assert isinstance(_nl, dict)
+    assert _nl.get("on_start") == ["st@x.com"]
 
 
 @pytest.mark.asyncio

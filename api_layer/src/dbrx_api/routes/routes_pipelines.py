@@ -307,9 +307,8 @@ async def _sync_pipeline_notifications_to_db(
 ) -> dict:
     """Sync notification structure to DB from API merge results (add/remove).
 
-    ``on_start`` is omitted when persisting: ``PipelineRepository`` stores only
-    ``on_success`` / ``on_failure`` on pipeline rows; schedule jobs still carry
-    start notifications in Databricks separately.
+    Structured dicts may include ``on_start`` so ``notification_list`` matches
+    schedule job notification configuration.
 
     Args:
         request: FastAPI request
@@ -479,7 +478,6 @@ async def _require_not_share_pack_pipeline(
 @ROUTER_DBRX_PIPELINES.get(
     "/pipelines/{pipeline_name}",
     summary="Get DLT pipeline by name",
-    description="Returns Databricks GetPipelineResponse (spec, state, libraries, tags).",
     responses={
         status.HTTP_200_OK: {"description": "GetPipelineResponse body"},
         status.HTTP_404_NOT_FOUND: {
@@ -502,7 +500,51 @@ async def get_pipeline_by_name(
     pipeline_name: str = Path(..., min_length=1, description="Name of the pipeline (cannot be empty)"),
     workspace_url: str = Depends(get_workspace_url),
 ) -> GetPipelineResponse:
-    """Return full DLT pipeline definition from Databricks."""
+    """
+    Retrieve a DLT pipeline by its exact name.
+
+    Looks up the pipeline in the target Databricks workspace and returns the full
+    ``GetPipelineResponse`` object — including spec, current state, libraries, tags,
+    cluster settings, notifications, and recent update history.
+
+    **Headers required:**
+    - ``X-Workspace-URL``: Target Databricks workspace (e.g. ``https://adb-123.azuredatabricks.net``)
+    - ``Ocp-Apim-Subscription-Key``: APIM subscription key
+
+    **Response fields of interest:**
+    - ``pipeline_id`` — UUID assigned by Databricks
+    - ``name`` — display name
+    - ``state`` — ``IDLE``, ``RUNNING``, ``STARTING``, ``STOPPING``, or ``DELETED``
+    - ``spec.configuration`` — the ``pipelines.*`` key-value map
+    - ``spec.notifications`` — email alert configuration (``on_success``, ``on_failure``)
+    - ``spec.tags`` — key-value tags
+    - ``latest_updates`` — most recent pipeline runs with timestamps and states
+
+    **Example request:**
+    ```
+    GET /api/pipelines/my_scd2_pipeline
+    X-Workspace-URL: https://adb-123456.azuredatabricks.net
+    ```
+
+    **Example success response (200):**
+    ```json
+    {
+      "pipeline_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "name": "my_scd2_pipeline",
+      "state": "IDLE",
+      "spec": {
+        "configuration": {
+          "pipelines.source_table": "catalog.bronze.orders",
+          "pipelines.keys": "order_id",
+          "pipelines.target_table": "orders_scd2",
+          "pipelines.scd_type": "2"
+        },
+        "catalog": "ext_catalog",
+        "target": "ext_schema"
+      }
+    }
+    ```
+    """
     # Validate no leading or trailing spaces
     if pipeline_name != pipeline_name.strip():
         logger.warning(
@@ -549,7 +591,6 @@ async def get_pipeline_by_name(
 @ROUTER_DBRX_PIPELINES.get(
     "/pipelines",
     summary="List DLT pipelines",
-    description="Optional search_string filter and page_size. Empty result is 200 with detail (not 204).",
     responses={
         status.HTTP_200_OK: {
             "description": "Message + Pipeline list, or empty-detail JSON",
@@ -585,7 +626,46 @@ async def list_pipelines_all(
     query_params: GetPipelinesQueryParams = Depends(),
     workspace_url: str = Depends(get_workspace_url),
 ):
-    """Return Message and Pipeline list, or detail when none."""
+    """
+    List all DLT pipelines in the workspace, with optional search filtering.
+
+    Returns an array of pipeline summaries from the Databricks workspace.
+    Use ``search_string`` to filter by name pattern and ``page_size`` to cap results.
+
+    **Query parameters:**
+    - ``search_string`` (optional) — filter expression for pipeline names
+      (e.g. ``"scd2"`` returns only pipelines whose name contains "scd2")
+    - ``page_size`` (optional, default ``100``) — max pipelines returned (min 1)
+
+    **Example request:**
+    ```
+    GET /api/pipelines?search_string=citibike&page_size=10
+    ```
+
+    **Example success response (200):**
+    ```json
+    {
+      "Message": "Fetched 3 pipelines!",
+      "Pipeline": [
+        {
+          "pipeline_id": "aaa-bbb-ccc",
+          "name": "citibike_scd2_pipeline",
+          "state": "IDLE"
+        },
+        {
+          "pipeline_id": "ddd-eee-fff",
+          "name": "citibike_scd1_pipeline",
+          "state": "RUNNING"
+        }
+      ]
+    }
+    ```
+
+    **Empty result (200):**
+    ```json
+    {"detail": "No pipelines found for search criteria."}
+    ```
+    """
     logger.info(
         "Listing pipelines",
         page_size=query_params.page_size,
@@ -618,10 +698,6 @@ async def list_pipelines_all(
 @ROUTER_DBRX_PIPELINES.post(
     "/pipelines/{pipeline_name}",
     summary="Create DLT pipeline",
-    description=(
-        "Serverless or cluster per body. Target collision check when workflow DB is configured. "
-        "X-DB-Sync-Status=failed if domain upsert fails after Databricks create."
-    ),
     responses={
         status.HTTP_201_CREATED: {
             "description": "Databricks create response (serialized CreatePipelineResponse)",
@@ -688,7 +764,79 @@ async def create_dlt_pipeline(
     pipeline_name: str = Path(..., min_length=1, description="Name of the pipeline (cannot be empty)"),
     workspace_url: str = Depends(get_workspace_url),
 ) -> Union[CreatePipelineResponse, GetPipelineResponse]:
-    """Create DLT pipeline from body; persists initial row to workflow DB when configured."""
+    """
+    Create a new DLT pipeline for SCD Type 1 or Type 2 change-data-capture.
+
+    Provisions a Databricks Delta Live Tables pipeline that reads from a source table
+    (with CDF enabled) and writes to a target table in a Unity Catalog schema.
+
+    **Required body fields:**
+
+    | Field | Description | Example |
+    |-------|-------------|---------|
+    | ``target_catalog_name`` | UC catalog that owns the target | ``"dltshr_prod"`` |
+    | ``target_schema_name`` | Schema inside that catalog | ``"02_silver"`` |
+    | ``configuration.pipelines.source_table`` | Fully-qualified source (catalog.schema.table) | ``"dltshr_prod.01_bronze.orders"`` |
+    | ``configuration.pipelines.keys`` | Primary key column(s), comma-separated | ``"order_id"`` or ``"id,ts"`` |
+    | ``configuration.pipelines.target_table`` | Target table **name only** (no catalog/schema) | ``"orders_scd2"`` |
+    | ``configuration.pipelines.scd_type`` | ``"1"`` (upsert) or ``"2"`` (full history) | ``"2"`` |
+
+    **Optional body fields:**
+
+    | Field | Default | Description |
+    |-------|---------|-------------|
+    | ``notifications_list`` | ``[]`` | Emails / AD groups to alert |
+    | ``notification_type`` | ``["on_success","on_failure","on_start"]`` | Which events to alert on |
+    | ``tags`` | ``{}`` | Key-value tags for cost-tracking / filtering |
+    | ``serverless`` | ``true`` | Use serverless compute |
+    | ``continuous`` | ``false`` | Streaming mode (serverless only) |
+    | ``cluster_config`` | auto-defaults | Node type + autoscale (only when ``serverless=false``) |
+
+    **Example request — serverless SCD2 pipeline with notifications:**
+    ```json
+    {
+      "target_catalog_name": "dltshr_prod",
+      "target_schema_name": "02_silver",
+      "configuration": {
+        "pipelines.source_table": "dltshr_prod.01_bronze.jc_citibike_01",
+        "pipelines.keys": "ride_id",
+        "pipelines.target_table": "jc_citibike_01_type2",
+        "pipelines.scd_type": "2"
+      },
+      "notifications_list": ["admin@company.com", "data-engineering-team"],
+      "notification_type": ["on_failure", "on_success"],
+      "tags": {"env": "prod", "team": "data-engineering"},
+      "serverless": true
+    }
+    ```
+
+    **Example request — cluster-based SCD1 pipeline:**
+    ```json
+    {
+      "target_catalog_name": "dltshr_prod",
+      "target_schema_name": "02_silver",
+      "configuration": {
+        "pipelines.source_table": "dltshr_prod.01_bronze.orders",
+        "pipelines.keys": "order_id",
+        "pipelines.target_table": "orders_scd1",
+        "pipelines.scd_type": "1"
+      },
+      "serverless": false,
+      "cluster_config": {
+        "node_type_id": "Standard_D4s_v3",
+        "autoscale": {"min_workers": 2, "max_workers": 10, "mode": "ENHANCED"}
+      }
+    }
+    ```
+
+    **Behaviour notes:**
+    - If a pipeline with the same name already exists → **409 Conflict**.
+    - If the workflow DB is configured and another pipeline already writes to the
+      same ``target_table`` FQN → **409 Conflict** (target collision).
+    - The initial row is written to ``deltashare.pipelines`` when the workflow DB is
+      available; if that write fails the Databricks pipeline still exists and the
+      response carries ``X-DB-Sync-Status: failed``.
+    """
     # Validate no leading or trailing spaces
     if pipeline_name != pipeline_name.strip():
         logger.warning(
@@ -846,7 +994,6 @@ async def create_dlt_pipeline(
 @ROUTER_DBRX_PIPELINES.delete(
     "/pipelines/{pipeline_name}",
     summary="Delete DLT pipeline",
-    description="Removes pipeline in Databricks; soft-deletes workflow row when DB configured. Share-pack pipelines should use workflow DELETE.",
     responses={
         status.HTTP_404_NOT_FOUND: {
             "description": "Pipeline not found",
@@ -884,7 +1031,31 @@ async def delete_pipeline_by_name(
     pipeline_name: str = Path(..., min_length=1, description="Name of the pipeline (cannot be empty)"),
     workspace_url: str = Depends(get_workspace_url),
 ):
-    """Delete pipeline in workspace; domain DB inactivation when configured."""
+    """
+    Delete a DLT pipeline by name.
+
+    Permanently removes the pipeline from Databricks. If the workflow database is
+    configured, every matching record in ``deltashare.pipelines`` is SCD2-soft-deleted
+    (row expired, not physically removed) so the audit trail is preserved.
+
+    **Example request:**
+    ```
+    DELETE /api/pipelines/my_scd2_pipeline
+    X-Workspace-URL: https://adb-123456.azuredatabricks.net
+    ```
+
+    **Example success response (200):**
+    ```json
+    {"message": "Pipeline 'my_scd2_pipeline' deleted successfully"}
+    ```
+
+    **Error responses:**
+    - **404** — pipeline not found in the workspace
+    - **403** — the service principal is not the pipeline owner
+
+    **Note:** Pipelines provisioned via a share pack should be removed through the
+    workflow DELETE strategy, not this endpoint.
+    """
     # Validate no leading or trailing spaces
     if pipeline_name != pipeline_name.strip():
         logger.warning(
@@ -1001,10 +1172,6 @@ async def delete_pipeline_by_name(
 @ROUTER_DBRX_PIPELINES.put(
     "/pipelines/{pipeline_name}/configuration",
     summary="Update pipeline keys or target table",
-    description=(
-        "Partial config: pipelines.keys and/or pipelines.target_table only. "
-        "Validates keys against source; 409 if UC target FQN collides. X-DB-Sync-Status on sync failure."
-    ),
     responses={
         status.HTTP_404_NOT_FOUND: {
             "description": "Pipeline not found",
@@ -1075,7 +1242,55 @@ async def update_pipeline_parameters(
     pipeline_name: str = Path(..., min_length=1, description="Name of the pipeline (cannot be empty)"),
     workspace_url: str = Depends(get_workspace_url),
 ):
-    """Merge keys/target into pipeline config; source_table and scd_type stay fixed."""
+    """
+    Update DLT pipeline configuration (partial update — keys and/or target_table only).
+
+    Merges the provided fields into the existing configuration while keeping
+    ``source_table`` and ``scd_type`` immutable. At least one of the two
+    updatable fields must be present in the body.
+
+    **Updatable fields:**
+
+    | Body key | What it changes | Example |
+    |----------|----------------|---------|
+    | ``pipelines.keys`` | Primary-key column(s) | ``"ride_id,trip_id"`` |
+    | ``pipelines.target_table`` | Target table name (no catalog/schema) | ``"orders_v2"`` |
+
+    **Auto-set fields** (always overwritten regardless of body):
+    - ``pipelines.sequence_by`` → ``"_commit_version"``
+    - ``pipelines.delete_expr`` → ``"_change_type = 'delete'"``
+
+    **Immutable fields** (cannot be changed after pipeline creation):
+    - ``pipelines.source_table``
+    - ``pipelines.scd_type``
+
+    **Key validation:** When updating ``pipelines.keys``, the API reads the source
+    table's columns from Databricks and validates every key exists (case-insensitive).
+    Invalid keys cause a **400** with a list of the offending column names.
+
+    **Target collision check:** When ``pipelines.target_table`` is present and the
+    workflow DB is configured, the API resolves the full 3-tier FQN
+    (``spec.catalog.spec.target.new_table``) and checks for conflicts with other
+    active pipelines or jobs → **409 Conflict** if a collision is found.
+
+    **Example — update keys only:**
+    ```json
+    {"pipelines.keys": "order_id,updated_at"}
+    ```
+
+    **Example — update target table only:**
+    ```json
+    {"pipelines.target_table": "orders_v2"}
+    ```
+
+    **Example — update both:**
+    ```json
+    {
+      "pipelines.keys": "order_id,updated_at",
+      "pipelines.target_table": "orders_v2"
+    }
+    ```
+    """
     # Validate no leading or trailing spaces
     if pipeline_name != pipeline_name.strip():
         logger.warning(
@@ -1352,7 +1567,6 @@ async def update_pipeline_parameters(
 @ROUTER_DBRX_PIPELINES.put(
     "/pipelines/{pipeline_name}/libraries",
     summary="Update pipeline notebook library",
-    description="At least one of library_path or root_path. Preserves catalog, config, notifications, compute.",
     responses={
         status.HTTP_200_OK: {
             "description": "Pipeline libraries updated successfully",
@@ -1404,7 +1618,44 @@ async def update_pipeline_libraries(
     pipeline_name: str = Path(..., min_length=1, description="Name of the pipeline (cannot be empty)"),
     workspace_url: str = Depends(get_workspace_url),
 ):
-    """Replace FileLibrary path and optional root; full PUT merge via SDK."""
+    """
+    Update the DLT pipeline notebook library and/or root folder path.
+
+    Replaces the pipeline's ``FileLibrary`` path and/or development ``root_path``
+    while preserving every other setting (configuration, catalog, target schema,
+    notifications, tags, cluster, serverless flag).
+
+    At least one of the two fields must be provided.
+
+    **Body fields:**
+
+    | Field | Rules | Example |
+    |-------|-------|---------|
+    | ``library_path`` | Must start with ``/Workspace/`` or ``/Repos/`` and end with ``.py`` | ``"/Workspace/Shared/dltshr/pipelines_pattern_load.py"`` |
+    | ``root_path`` | Must start with ``/Workspace/`` or ``/Repos/``; must be a directory (no ``.py``) | ``"/Workspace/Shared/dltshr/dbrx_patterns/prod/files/src"`` |
+
+    **Example — update library only:**
+    ```json
+    {"library_path": "/Workspace/Shared/dltshr/dbrx_patterns/prod/files/src/pipelines_pattern_load.py"}
+    ```
+
+    **Example — update both:**
+    ```json
+    {
+      "library_path": "/Workspace/Shared/dltshr/dbrx_patterns/prod/files/src/pipelines_pattern_load.py",
+      "root_path": "/Workspace/Shared/dltshr/dbrx_patterns/prod/files/src"
+    }
+    ```
+
+    **Example success response (200):**
+    ```json
+    {
+      "message": "Pipeline 'my_pipeline' libraries updated successfully",
+      "library_path": "/Workspace/Shared/dltshr/.../pipelines_pattern_load.py",
+      "root_path": "/Workspace/Shared/dltshr/.../src"
+    }
+    ```
+    """
     # Validate no leading or trailing spaces
     if pipeline_name != pipeline_name.strip():
         logger.warning(
@@ -1561,10 +1812,6 @@ async def update_pipeline_libraries(
 @ROUTER_DBRX_PIPELINES.put(
     "/pipelines/{pipeline_name}/notifications/add",
     summary="Add pipeline notification recipients",
-    description=(
-        "Appends emails/groups to structured lists; merges schedule job list when a pipeline schedule exists. "
-        "Omit notification_type → on_success + on_failure. X-DB-Sync-Status if workflow sync fails."
-    ),
     responses={
         status.HTTP_409_CONFLICT: {
             "description": "Pipeline managed by share pack; use workflow upload",
@@ -1635,7 +1882,65 @@ async def update_pipeline_notifications_add(
     pipeline_name: str = Path(..., min_length=1, description="Name of the pipeline (cannot be empty)"),
     workspace_url: str = Depends(get_workspace_url),
 ):
-    """Append recipients to pipeline (and schedule when present); returns structured notifications."""
+    """
+    Add notification recipients to a DLT pipeline (append-only).
+
+    Merges new email addresses and/or Azure AD group names into the pipeline's
+    existing notification list. Duplicates are silently ignored — existing
+    recipients stay untouched. If the pipeline also has a schedule job, the
+    same recipients are added to the job's email list too.
+
+    **Notification type schema** — controls which event buckets receive the new
+    recipients:
+
+    | ``notification_type`` value | Meaning |
+    |-----------------------------|---------|
+    | ``"on_success"`` | Pipeline update completed successfully |
+    | ``"on_failure"`` | Pipeline update failed |
+    | ``"on_start"`` | Pipeline/job started (DB + job email only; DLT has no native start alert) |
+
+    When ``notification_type`` is **omitted / null**, recipients are added to
+    ``on_success`` and ``on_failure`` only (the two native DLT alert channels).
+    Include ``"on_start"`` explicitly if you want start alerts on the schedule job.
+
+    **Example — add to all default channels (success + failure):**
+    ```json
+    {
+      "notifications_list": ["admin@company.com", "data-engineering-team"]
+    }
+    ```
+
+    **Example — add to failure channel only:**
+    ```json
+    {
+      "notifications_list": ["oncall@company.com", "pager-duty-team"],
+      "notification_type": ["on_failure"]
+    }
+    ```
+
+    **Example — add to success, failure, and start:**
+    ```json
+    {
+      "notifications_list": ["full-alerts@company.com"],
+      "notification_type": ["on_success", "on_failure", "on_start"]
+    }
+    ```
+
+    **Example success response (200):**
+    ```json
+    {
+      "message": "Pipeline 'my_pipeline' notifications added successfully",
+      "notifications": {
+        "on_success": ["admin@company.com", "data-engineering-team"],
+        "on_failure": ["admin@company.com", "oncall@company.com", "data-engineering-team"],
+        "on_start": ["admin@company.com"]
+      }
+    }
+    ```
+
+    **Share-pack guard:** Pipelines managed by a share pack return **409 Conflict** —
+    update the share pack YAML instead.
+    """
     # Validate no leading or trailing spaces
     if pipeline_name != pipeline_name.strip():
         logger.warning(
@@ -1877,10 +2182,6 @@ async def update_pipeline_notifications_add(
 @ROUTER_DBRX_PIPELINES.put(
     "/pipelines/{pipeline_name}/notifications/remove",
     summary="Remove pipeline notification recipients",
-    description=(
-        "Cannot clear all on_success and on_failure. Default removes from success+failure; "
-        "include on_start in notification_type to drop start list."
-    ),
     responses={
         status.HTTP_409_CONFLICT: {
             "description": "Pipeline managed by share pack; use workflow upload",
@@ -1971,7 +2272,58 @@ async def update_pipeline_notifications_remove(
     pipeline_name: str = Path(..., min_length=1, description="Name of the pipeline (cannot be empty)"),
     workspace_url: str = Depends(get_workspace_url),
 ):
-    """Drop recipients from pipeline/schedule lists; 400 if would empty success+failure."""
+    """
+    Remove notification recipients from a DLT pipeline.
+
+    Drops specified email addresses / AD group names from the pipeline's
+    notification lists. If the pipeline also has a schedule job, the same
+    recipients are removed from the job's email list too.
+
+    **Notification type schema** — controls which event buckets are affected:
+
+    | ``notification_type`` value | Meaning |
+    |-----------------------------|---------|
+    | ``"on_success"`` | Pipeline update completed successfully |
+    | ``"on_failure"`` | Pipeline update failed |
+    | ``"on_start"`` | Pipeline/job started (DB + job email only) |
+
+    When ``notification_type`` is **omitted / null**, recipients are removed from
+    ``on_success`` and ``on_failure`` only. Include ``"on_start"`` explicitly to
+    remove from start lists.
+
+    **Constraint:** At least one recipient must remain across ``on_success`` and
+    ``on_failure`` combined. If removal would empty both → **400 Bad Request**.
+
+    **Example — remove from all default channels:**
+    ```json
+    {
+      "notifications_list": ["old-user@company.com", "deprecated-team"]
+    }
+    ```
+
+    **Example — remove from failure only (keep in success):**
+    ```json
+    {
+      "notifications_list": ["noisy-alerts@company.com"],
+      "notification_type": ["on_failure"]
+    }
+    ```
+
+    **Example success response (200):**
+    ```json
+    {
+      "message": "Pipeline 'my_pipeline' notifications removed successfully",
+      "notifications": {
+        "on_success": ["admin@company.com"],
+        "on_failure": ["admin@company.com", "oncall@company.com"],
+        "on_start": []
+      }
+    }
+    ```
+
+    **Share-pack guard:** Pipelines managed by a share pack return **409** —
+    update the share pack YAML instead.
+    """
     # Validate no leading or trailing spaces
     if pipeline_name != pipeline_name.strip():
         logger.warning(
@@ -2226,10 +2578,6 @@ async def update_pipeline_notifications_remove(
 @ROUTER_DBRX_PIPELINES.put(
     "/pipelines/{pipeline_name}/continuous",
     summary="Toggle DLT continuous mode",
-    description=(
-        "Requires workflow DB (snapshot). Enable may pause schedule and merge notifications; "
-        "disable needs prior enable via this API. X-DB-Sync-Status if post-sync fails."
-    ),
     responses={
         status.HTTP_409_CONFLICT: {
             "description": "Share-pack pipeline or missing snapshot when disabling",
@@ -2331,7 +2679,51 @@ async def update_pipeline_continuous_mode(
     pipeline_name: str = Path(..., min_length=1, description="Name of the pipeline (cannot be empty)"),
     workspace_url: str = Depends(get_workspace_url),
 ):
-    """Set continuous true/false with compute snapshot restore; domain row must exist."""
+    """
+    Toggle the continuous (streaming) mode of a DLT pipeline.
+
+    Switches the pipeline between **continuous** (always-on streaming) and
+    **triggered** (batch / scheduled) processing modes.
+
+    | ``continuous`` | Mode | Best for | Cost |
+    |----------------|------|----------|------|
+    | ``true`` | Streaming | Real-time ingestion, low-latency | Higher (always running) |
+    | ``false`` | Triggered | Scheduled / on-demand batch loads | Lower (runs then stops) |
+
+    **What happens on enable (``true``):**
+    1. Current compute model (serverless / cluster config) is snapshot-saved in the
+       workflow DB so it can be restored later.
+    2. Pipeline is switched to serverless (required for continuous).
+    3. Pipeline is flipped to continuous mode.
+
+    **What happens on disable (``false``):**
+    1. Pipeline is switched back to triggered mode.
+    2. The snapshot-saved compute model is restored (serverless or original cluster).
+
+    **Example — enable continuous:**
+    ```json
+    {"continuous": true}
+    ```
+
+    **Example — disable continuous:**
+    ```json
+    {"continuous": false}
+    ```
+
+    **Example success response (200):**
+    ```json
+    {
+      "message": "Pipeline 'my_pipeline' continuous mode updated successfully",
+      "pipeline_name": "my_pipeline",
+      "continuous": true,
+      "mode": "continuous"
+    }
+    ```
+
+    **Prerequisites:**
+    - A workflow DB row must exist for this pipeline (the compute snapshot is stored there).
+    - Share-pack-managed pipelines return **409** — update via share pack YAML instead.
+    """
     # Validate no leading or trailing spaces
     if pipeline_name != pipeline_name.strip():
         logger.warning(
@@ -2642,10 +3034,6 @@ async def update_pipeline_continuous_mode(
 @ROUTER_DBRX_PIPELINES.post(
     "/pipelines/{pipeline_name}/full-refresh",
     summary="Start DLT full refresh",
-    description=(
-        "Stops running pipeline if needed (wait up to 10m). May merge schedule emails onto pipeline "
-        "temporarily for monitoring; restores after run completes."
-    ),
     responses={
         status.HTTP_404_NOT_FOUND: {
             "description": "Pipeline not found",
@@ -2694,7 +3082,45 @@ async def pipeline_full_refresh_endpoint(
     pipeline_name: str = Path(..., min_length=1, description="Name of the pipeline (cannot be empty)"),
     workspace_url: str = Depends(get_workspace_url),
 ):
-    """Trigger full refresh run; targets are rebuilt from source (destructive)."""
+    """
+    Trigger a full refresh of a DLT pipeline (destructive rebuild).
+
+    Forces the pipeline to recompute **all** target tables from scratch:
+    existing data in target tables is dropped and rebuilt from the source.
+    No request body is needed — all pipeline configurations are preserved.
+
+    **Pipeline state handling:**
+    - **IDLE / STOPPED** → full refresh starts immediately
+    - **RUNNING / STARTING / STOPPING** → pipeline is stopped first (up to 10 min
+      wait), then full refresh starts
+    - If the pipeline does not stop within 600 seconds → **408 Request Timeout**
+
+    **When to use:**
+    - Schema changes in the source that require a full rebuild
+    - Data-quality incidents requiring complete reprocessing
+    - Testing with a clean target slate
+    - Recovering from a corrupted pipeline state
+
+    **Example request:**
+    ```
+    POST /api/pipelines/my_scd2_pipeline/full-refresh
+    X-Workspace-URL: https://adb-123456.azuredatabricks.net
+    ```
+
+    **Example success response (200):**
+    ```json
+    {
+      "message": "Full refresh started successfully for pipeline 'my_scd2_pipeline'",
+      "pipeline_name": "my_scd2_pipeline",
+      "action": "full_refresh",
+      "status": "started"
+    }
+    ```
+
+    **Warning:** This operation **deletes all existing data** in the pipeline's target
+    tables. It can take significant time depending on data volume, and the pipeline
+    is unavailable for normal updates during the refresh.
+    """
     # Validate no leading or trailing spaces
     if pipeline_name != pipeline_name.strip():
         logger.warning(

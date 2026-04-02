@@ -33,7 +33,7 @@ def _normalize_schedule_notification_list_for_db(data: NotificationData) -> Any:
 
 
 def _normalize_notification_list_for_db(data: NotificationData) -> Any:
-    """Sanitize ``on_*`` payloads for ``notification_list`` (drops ``on_start``)."""
+    """Sanitize ``on_*`` payloads for ``notification_list`` (includes ``on_start`` when present)."""
     from dbrx_api.workflow.db.pipeline_notification_structured import notification_list_for_pipeline_db
 
     if data is None:
@@ -100,6 +100,8 @@ class PipelineRepository(BaseRepository):
         notification_emails: NotificationData = None,
         created_by: str = "orchestrator",
         databricks_job_id: Optional[str] = None,
+        pre_continuous_serverless: Optional[bool] = None,
+        pre_continuous_cluster_config: Optional[Dict[str, Any]] = None,
     ) -> UUID:
         """Create a new pipeline from provisioning.
 
@@ -146,6 +148,11 @@ class PipelineRepository(BaseRepository):
         if current_row:
             fields["pre_continuous_serverless"] = current_row.get("pre_continuous_serverless")
             fields["pre_continuous_cluster_config"] = current_row.get("pre_continuous_cluster_config")
+        elif pre_continuous_serverless is not None or pre_continuous_cluster_config is not None:
+            if pre_continuous_serverless is not None:
+                fields["pre_continuous_serverless"] = pre_continuous_serverless
+            if pre_continuous_cluster_config is not None:
+                fields["pre_continuous_cluster_config"] = _normalize_json_data(pre_continuous_cluster_config)
 
         return await self.create_or_update(pipeline_id, fields, created_by, "Provisioned from share pack")
 
@@ -169,6 +176,7 @@ class PipelineRepository(BaseRepository):
         created_by: str = "orchestrator",
         pipeline_id: Optional[UUID] = None,
         databricks_job_id: Optional[str] = None,
+        change_reason: Optional[str] = None,
     ) -> UUID:
         """Create or update a pipeline in the data model (SCD2 + audit trail).
 
@@ -199,7 +207,11 @@ class PipelineRepository(BaseRepository):
             is_update = match is not None
         else:
             is_update = await self.exists(pipeline_id)
-        change_reason = "Updated from share pack provisioning" if is_update else "Provisioned from share pack"
+        resolved_change_reason = (
+            change_reason
+            if change_reason is not None
+            else ("Updated from share pack provisioning" if is_update else "Provisioned from share pack")
+        )
         _notif_default: Any = {} if notification_emails is None else notification_emails
         fields: Dict[str, Any] = {
             "share_id": share_id,
@@ -227,7 +239,7 @@ class PipelineRepository(BaseRepository):
                 fields["pre_continuous_serverless"] = current_row.get("pre_continuous_serverless")
                 fields["pre_continuous_cluster_config"] = current_row.get("pre_continuous_cluster_config")
 
-        return await self.create_or_update(pipeline_id, fields, created_by, change_reason)
+        return await self.create_or_update(pipeline_id, fields, created_by, resolved_change_reason)
 
     async def list_by_pipeline_name(
         self,

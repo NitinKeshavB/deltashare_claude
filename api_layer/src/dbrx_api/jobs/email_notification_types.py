@@ -47,18 +47,20 @@ def pipeline_notification_emails_by_channel(
 ) -> dict[str, list[str]]:
     """Map recipients onto each requested channel for pipeline ``notification_list`` in the DB.
 
-    ``on_start`` is omitted — DLT pipeline email alerts are success/failure only; the DB matches that.
+    When ``types`` is omitted, defaults to ``on_failure`` and ``on_success`` only
+    (DLT-native alerts). When ``types`` is provided, ``on_start`` is included if
+    listed — matching schedule job notification configuration.
     """
     if not recipients:
         return {}
     if types is None:
-        normalized = list(ORDERED_ON_EVENTS)
+        normalized = ["on_failure", "on_success"]
     else:
         normalized = normalize_email_notification_types(types)
         if not normalized:
-            normalized = list(ORDERED_ON_EVENTS)
+            normalized = ["on_failure", "on_success"]
     deduped = list(dict.fromkeys(recipients))
-    wanted = set(normalized) - {"on_start"}
+    wanted = set(normalized)
     return {channel: list(deduped) for channel in ORDERED_ON_EVENTS if channel in wanted}
 
 

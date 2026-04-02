@@ -102,7 +102,14 @@ async def get_pipeline_run_metrics(
         examples=["2026-01-23T10:30:00Z", "2026-01-23T10:30:00+00:00"],
     ),
 ) -> dict:
-    """Return total_runs and runs list from get_pipeline_metrics (SDK)."""
+    """Retrieve DLT pipeline update run metrics.
+
+    Returns pipeline_name, pipeline_id, total_runs, and a runs list
+    with timing, status, and per-table row counts for each update.
+
+    Query parameters:
+        start_timestamp: Optional ISO-8601 lower bound to filter runs.
+    """
     logger.info(
         "Extracting pipeline run metrics",
         pipeline_name=pipeline_name,
@@ -268,7 +275,15 @@ async def get_job_run_metrics(
         examples=["2026-01-23T10:30:00Z", "2026-01-23T10:30:00+00:00"],
     ),
 ) -> dict:
-    """Return total_runs and runs list from get_job_run_metrics (SDK)."""
+    """Retrieve job trigger run metrics for a DLT pipeline.
+
+    Returns pipeline_name, pipeline_id, total_runs, and a runs list
+    with schedule info, result state, and duration for each job run
+    that includes this pipeline as a task.
+
+    Query parameters:
+        start_timestamp: Optional ISO-8601 lower bound to filter runs.
+    """
     logger.info(
         "Extracting job run metrics",
         pipeline_name=pipeline_name,

@@ -13,6 +13,7 @@ from typing import Union
 
 from dbrx_api.jobs.email_notification_types import normalize_email_notification_types
 from dbrx_api.jobs.email_notification_types import normalize_notification_dict_keys
+from dbrx_api.workflow.pipeline_continuous import pipeline_effective_continuous_from_parts
 from pydantic import BaseModel
 from pydantic import Field
 from pydantic import field_validator
@@ -389,15 +390,6 @@ class PipelineConfig(BaseModel):
         populate_by_name = True  # Allow both 'description' and 'comment'
 
     @model_validator(mode="after")
-    def validate_continuous_requires_serverless(self) -> "PipelineConfig":
-        """Continuous mode is only supported on serverless pipelines."""
-        if self.continuous and not self.serverless:
-            raise ValueError(
-                "continuous=True requires serverless=True. " "Cluster pipelines do not support continuous mode."
-            )
-        return self
-
-    @model_validator(mode="after")
     def validate_reuse_relaxes_schedule(self) -> "PipelineConfig":
         """When reuse=True, schedule/notification/compute fields are ignored (pipeline already exists)."""
         if self.reuse:
@@ -558,6 +550,23 @@ class PipelineConfig(BaseModel):
 
         return self
 
+    @model_validator(mode="after")
+    def coerce_serverless_for_continuous_share_pack(self) -> "PipelineConfig":
+        """Continuous intent (flag or schedule) requires serverless; coerce instead of failing."""
+        if self.reuse:
+            return self
+        eff = pipeline_effective_continuous_from_parts(
+            continuous=self.continuous,
+            schedule=self.schedule,
+            reuse=False,
+        )
+        if eff and not self.serverless:
+            self.serverless = True
+            self.cluster_config = None
+        if eff and not self.continuous:
+            self.continuous = True
+        return self
+
 
 class ShareConfig(BaseModel):
     """Share configuration with assets, recipients, and pipelines."""
@@ -654,7 +663,7 @@ class ShareConfig(BaseModel):
 
         Checks:
         1. recipients_to_add vs recipients_to_remove (explicit approach conflict)
-        2. recipients vs recipients_to_remove (declarative vs explicit conflict)
+        2. recipients vs recipients_to_remove (forbidden combination — use recipients_to_add)
         """
         # Check 1: Explicit approach conflict (recipients_to_add vs recipients_to_remove)
         if self.recipients_to_add and self.recipients_to_remove:
@@ -677,28 +686,23 @@ class ShareConfig(BaseModel):
                     f"You cannot add and remove the same recipient in a single operation."
                 )
 
-        # Check 2: Declarative vs explicit conflict (recipients vs recipients_to_remove)
-        if self.recipients and self.recipients_to_remove:
-            # Normalize recipient names
-            recipients_declarative = {name.strip().lower() for name in self.recipients if name.strip()}
-            recipients_to_remove = {name.strip().lower() for name in self.recipients_to_remove if name.strip()}
-
-            # Find conflicting recipients
-            conflicting_recipients = recipients_declarative & recipients_to_remove
-
-            if conflicting_recipients:
-                conflicting_list = sorted(conflicting_recipients)
-                raise ValueError(
-                    f"Share '{self.name}': Same recipient(s) cannot be in both "
-                    f"'recipients' (declarative) and 'recipients_to_remove' (explicit).\n"
-                    f"  Conflicting recipients: {', '.join(conflicting_list)}\n\n"
-                    f"This is a logical conflict:\n"
-                    f"  - 'recipients' declares: \"The share SHOULD HAVE these recipients\"\n"
-                    f"  - 'recipients_to_remove' says: \"REMOVE these recipients from the share\"\n\n"
-                    f"Please choose one approach:\n"
-                    f"  - DECLARATIVE: Use 'recipients' to specify the complete desired state (remove conflicting recipient from this list to delete it)\n"
-                    f"  - EXPLICIT: Use 'recipients_to_add' and 'recipients_to_remove' for incremental changes (don't use 'recipients' field)"
-                )
+        # Check 2: recipients + recipients_to_remove is never valid (runtime ignores remove on declarative path)
+        has_declarative_recipients = any(str(n).strip() for n in self.recipients)
+        has_recipients_to_remove = any(str(n).strip() for n in self.recipients_to_remove)
+        if has_declarative_recipients and has_recipients_to_remove:
+            raise ValueError(
+                f"Share '{self.name}': Cannot use 'recipients' together with 'recipients_to_remove'. "
+                f"These fields are not supported in combination — detach operations only run when you use "
+                f"the explicit recipient lists.\n\n"
+                f"Fix: replace 'recipients' with 'recipients_to_add' and list every recipient that should "
+                f"remain on or be added to the share; keep 'recipients_to_remove' for names to detach.\n\n"
+                f"Example:\n"
+                f"  recipients_to_add:\n"
+                f"    - recipient_a\n"
+                f"    - recipient_b\n"
+                f"  recipients_to_remove:\n"
+                f"    - recipient_to_detach"
+            )
 
         return self
 

@@ -71,6 +71,53 @@ class TestShareConfigAssetValidation:
             ShareConfig(name="s1", share_assets_to_remove=["a.b.c.d"])
 
 
+class TestShareConfigRecipientListValidation:
+    """recipients + recipients_to_remove is rejected; use recipients_to_add for explicit removes."""
+
+    def test_recipients_and_recipients_to_remove_disjoint_names_raises(self):
+        with pytest.raises(ValueError, match="Cannot use 'recipients' together with 'recipients_to_remove'"):
+            ShareConfig(
+                name="CMG_share_API",
+                recipients=["wd_recipient_d2o", "wd_recipient_msft_d2d"],
+                recipients_to_remove=["wd_recipient_yh_d2d"],
+            )
+
+    def test_recipients_and_recipients_to_remove_same_name_raises(self):
+        with pytest.raises(ValueError, match="Cannot use 'recipients' together with 'recipients_to_remove'"):
+            ShareConfig(
+                name="s1",
+                recipients=["r_a"],
+                recipients_to_remove=["r_a"],
+            )
+
+    def test_error_message_mentions_recipients_to_add(self):
+        with pytest.raises(ValueError, match="recipients_to_add"):
+            ShareConfig(
+                name="s1",
+                recipients=["r_a"],
+                recipients_to_remove=["r_b"],
+            )
+
+    def test_recipients_only_ok(self):
+        cfg = ShareConfig(name="s1", recipients=["r_a", "r_b"])
+        assert cfg.recipients == ["r_a", "r_b"]
+        assert cfg.recipients_to_remove == []
+
+    def test_recipients_to_remove_only_ok(self):
+        cfg = ShareConfig(name="s1", recipients_to_remove=["old_r"])
+        assert cfg.recipients == []
+        assert cfg.recipients_to_remove == ["old_r"]
+
+    def test_recipients_to_add_and_recipients_to_remove_ok(self):
+        cfg = ShareConfig(
+            name="s1",
+            recipients_to_add=["r_a"],
+            recipients_to_remove=["r_b"],
+        )
+        assert cfg.recipients_to_add == ["r_a"]
+        assert cfg.recipients_to_remove == ["r_b"]
+
+
 # ---------------------------------------------------------------------------
 # _assets_to_objects_dict (heuristic — no Databricks call)
 # ---------------------------------------------------------------------------

@@ -1,9 +1,9 @@
 """Structured pipeline notification helpers.
 
 Converts between the Databricks DLT pipeline spec notification format and
-structured ``on_*`` dicts. Schedule snapshots may include ``on_start``; the
-workflow DB ``pipelines.notification_list`` stores **only** ``on_success`` and
-``on_failure`` (``on_start`` is stripped at persist time — see
+structured ``on_*`` dicts. The workflow DB ``pipelines.notification_list`` may
+include ``on_start``, ``on_success``, and ``on_failure`` so rows match schedule
+job notification config (``on_start`` is schedule-level; see
 ``notification_list_for_pipeline_db``).
 
 Consumed by:
@@ -11,11 +11,11 @@ Consumed by:
 - ``routes_schedule.py`` (first schedule create: merge DLT + request notifications)
 - Orchestrator flows (if needed) via import
 
-DLT alert mapping:
+DLT alert mapping (for ``structured_dict_to_pipeline_notifications`` only):
     on-update-success                          -> on_success
     on-update-failure, on-update-fatal-failure,
     on-flow-failure                            -> on_failure
-    (no DLT alert for pipeline start)         -> not persisted on pipeline rows
+    (no DLT alert for pipeline start)         -> ``on_start`` not sent to DLT API
 """
 
 from __future__ import annotations
@@ -32,23 +32,25 @@ NotificationListForDbInput = Union[List[str], Dict[str, List[str]], None]
 
 
 def notification_list_for_pipeline_db(data: NotificationListForDbInput) -> NotificationListForDbInput:
-    """Drop ``on_start`` before writing ``notification_list`` on pipeline rows.
+    """Normalize structured dicts for ``pipelines.notification_list`` (keeps ``on_start``).
 
-    Legacy flat lists are unchanged. ``None`` is returned as ``None`` so callers
-    can distinguish absent payloads; use ``{}`` when committing an empty column.
+    Dict inputs are rewritten to canonical ``on_success`` / ``on_failure`` /
+    ``on_start`` list keys (empty lists for missing keys). Legacy flat lists are
+    unchanged. ``None`` is returned as ``None`` so callers can distinguish absent
+    payloads; use ``{}`` when committing an empty column.
 
     Args:
         data: Structured dict, legacy email list, or ``None``.
 
     Returns:
-        Same shape without ``on_start`` in dicts, or ``None`` if input was ``None``.
+        Canonical dict, legacy list, or ``None`` if input was ``None``.
     """
     if data is None:
         return None
     if isinstance(data, list):
         return data
     if isinstance(data, dict):
-        return {k: v for k, v in data.items() if k != "on_start"}
+        return {k: list(data.get(k) or []) for k in NOTIFICATION_STRUCTURED_KEYS}
     return data
 
 

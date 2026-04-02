@@ -1,7 +1,6 @@
 """Tests for dbrx_api.jobs.email_notification_types."""
 
 import pytest
-
 from dbrx_api.jobs.email_notification_types import normalize_email_notification_types
 from dbrx_api.jobs.email_notification_types import normalize_notification_dict_keys
 from dbrx_api.jobs.email_notification_types import pipeline_notification_emails_by_channel
@@ -70,19 +69,20 @@ def test_pipeline_notification_emails_by_channel_empty_recipients() -> None:
     assert pipeline_notification_emails_by_channel([], ["on_success"]) == {}
 
 
-def test_pipeline_notification_emails_by_channel_omits_on_start() -> None:
-    """Pipeline DB helper never maps recipients to ``on_start`` (even if requested)."""
+def test_pipeline_notification_emails_by_channel_includes_on_start_when_requested() -> None:
+    """Explicit ``on_start`` in types maps recipients to that channel."""
     out = pipeline_notification_emails_by_channel(
         ["a@x.com"],
         ["on_start", "on_success"],
     )
-    assert out == {"on_success": ["a@x.com"]}
-    assert "on_start" not in out
+    assert out["on_success"] == ["a@x.com"]
+    assert out["on_start"] == ["a@x.com"]
+    assert "on_failure" not in out
 
 
-def test_pipeline_notification_emails_by_channel_only_on_start_yields_empty() -> None:
-    """When only ``on_start`` is requested, no dict keys are emitted."""
-    assert pipeline_notification_emails_by_channel(["a@x.com"], ["on_start"]) == {}
+def test_pipeline_notification_emails_by_channel_only_on_start() -> None:
+    """When only ``on_start`` is requested, only that channel is emitted."""
+    assert pipeline_notification_emails_by_channel(["a@x.com"], ["on_start"]) == {"on_start": ["a@x.com"]}
 
 
 def test_pipeline_notification_emails_by_channel_default_skips_on_start() -> None:

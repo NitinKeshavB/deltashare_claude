@@ -535,7 +535,7 @@ When the agent builds YAML via `draft_share_pack`, it must respect these rules:
 | D2D recipients require `recipient_databricks_org` | Format: `cloud:region:uuid` |
 | D2O recipients cannot have `recipient_databricks_org` | Mutually exclusive with type |
 | `recipient_ips_to_add` and `recipient_ips_to_remove` cannot overlap | No IP in both lists |
-| Cannot mix declarative `recipients` with explicit `recipients_to_remove` | Pick one approach |
+| Do not combine `recipients` with `recipients_to_remove` on the same share | Use `recipients_to_add` + `recipients_to_remove` instead |
 | Cannot mix declarative `share_assets` with explicit `share_assets_to_remove` | Pick one approach |
 | `key_columns` required when `scd_type` = "2" | Pipeline validation |
 | `workspace_url` must be HTTPS Databricks URL | `*.azuredatabricks.net`, `*.cloud.databricks.com`, `*.gcp.databricks.com` |
