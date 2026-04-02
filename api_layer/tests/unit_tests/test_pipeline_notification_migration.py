@@ -4,7 +4,6 @@ from unittest.mock import MagicMock
 from unittest.mock import patch
 
 import pytest
-
 from dbrx_api.jobs.email_notification_types import normalize_email_notification_types
 from dbrx_api.workflow.orchestrator.pipeline_flow import _apply_yaml_notification_deltas_to_structured
 from dbrx_api.workflow.orchestrator.pipeline_flow import _flatten_structured_notification_emails

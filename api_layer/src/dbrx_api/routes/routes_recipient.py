@@ -380,7 +380,6 @@ async def _sync_activation_token_expiry_extension_to_db(
 @ROUTER_RECIPIENT.get(
     "/recipients/{recipient_name}",
     summary="Get recipient by name",
-    description="Returns Databricks RecipientInfo.",
     responses={
         status.HTTP_200_OK: {"description": "RecipientInfo"},
         status.HTTP_404_NOT_FOUND: {
@@ -469,7 +468,6 @@ async def get_recipients(
 @ROUTER_RECIPIENT.get(
     "/recipients",
     summary="List recipients",
-    description="prefix and page_size optional. Empty result returns 200 with detail (not 204).",
     responses={
         status.HTTP_200_OK: {
             "description": "GetRecipientsResponse or empty-detail JSON",
@@ -582,7 +580,6 @@ async def list_recipients_all(
 @ROUTER_RECIPIENT.delete(
     "/recipients/{recipient_name}",
     summary="Delete recipient",
-    description="Databricks delete; soft-delete workflow rows and revoke D2O tokens when DB configured.",
     responses={
         status.HTTP_404_NOT_FOUND: {
             "description": "Recipient not found",
@@ -721,7 +718,6 @@ async def delete_recipient_by_name(
 @ROUTER_RECIPIENT.post(
     "/recipients/d2d/{recipient_name}",
     summary="Create D2D recipient",
-    description="Query: recipient_identifier (global metastore id), description, optional sharing_code.",
     responses={
         status.HTTP_201_CREATED: {
             "description": "RecipientInfo",
@@ -870,7 +866,6 @@ async def create_recipient_databricks_to_databricks(
 @ROUTER_RECIPIENT.post(
     "/recipients/d2o/{recipient_name}",
     summary="Create D2O recipient",
-    description="TOKEN auth; optional ip_access_list (comma-separated). Activates token sync and optional email.",
     responses={
         status.HTTP_201_CREATED: {
             "description": "RecipientInfo",
@@ -1062,7 +1057,6 @@ async def create_recipient_databricks_to_opensharing(
 @ROUTER_RECIPIENT.put(
     "/recipients/{recipient_name}/tokens/rotate",
     summary="Rotate D2O activation token",
-    description="Query expire_in_seconds (>=0) for old token lifetime. X-DB-Sync-Status if recipient sync fails.",
     responses={
         status.HTTP_200_OK: {"description": "RecipientInfo with new token"},
         status.HTTP_404_NOT_FOUND: {
@@ -1245,7 +1239,6 @@ async def rotate_recipient_tokens(
 @ROUTER_RECIPIENT.put(
     "/recipients/{recipient_name}/ipaddress/add",
     summary="Add IPs to D2O allow list",
-    description="Comma-separated CIDR or IPs in query ip_access_list. D2D recipients rejected.",
     responses={
         status.HTTP_200_OK: {"description": "Updated RecipientInfo"},
         status.HTTP_404_NOT_FOUND: {
@@ -1399,7 +1392,6 @@ async def add_client_ip_to_databricks_opensharing(
 @ROUTER_RECIPIENT.put(
     "/recipients/{recipient_name}/ipaddress/revoke",
     summary="Remove IPs from D2O allow list",
-    description="IPs must exist on recipient or 404. D2D rejected.",
     responses={
         status.HTTP_200_OK: {"description": "Updated RecipientInfo"},
         status.HTTP_404_NOT_FOUND: {
@@ -1574,7 +1566,6 @@ async def revoke_client_ip_from_databricks_opensharing(
 @ROUTER_RECIPIENT.put(
     "/recipients/{recipient_name}/description/update",
     summary="Update recipient comment",
-    description="Query parameter description must contain non-whitespace text.",
     responses={
         status.HTTP_200_OK: {"description": "RecipientInfo"},
         status.HTTP_404_NOT_FOUND: {
@@ -1707,7 +1698,6 @@ async def update_recipients_description(
 @ROUTER_RECIPIENT.put(
     "/recipients/{recipient_name}/expiration_time/update",
     summary="Extend D2O token expiry",
-    description="Query expiration_time_in_days (positive). D2D rejected. May email EXTENDED; X-DB-Sync-Status if sync fails.",
     responses={
         status.HTTP_200_OK: {"description": "RecipientInfo"},
         status.HTTP_404_NOT_FOUND: {

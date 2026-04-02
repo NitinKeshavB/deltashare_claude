@@ -10,14 +10,13 @@ from typing import Optional
 from typing import Set
 from typing import Tuple
 
-from loguru import logger
-
 from dbrx_api.workflow.orchestrator.job_flow import _db_job_rows_for_three_tier_removed_asset
 from dbrx_api.workflow.orchestrator.job_flow import _db_job_rows_matching_schema_removal_string
 from dbrx_api.workflow.orchestrator.job_flow import _filter_job_rows_not_processed
 from dbrx_api.workflow.orchestrator.job_flow import _narrow_source_matches_with_yaml_or_raise
 from dbrx_api.workflow.orchestrator.pipeline_flow import _narrow_pipeline_source_matches_with_yaml_or_raise
 from dbrx_api.workflow.orchestrator.pipeline_flow import _target_assets_normalized_set
+from loguru import logger
 
 
 def _at_risk_pipeline_ids(

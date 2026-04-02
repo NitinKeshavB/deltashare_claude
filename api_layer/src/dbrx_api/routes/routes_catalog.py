@@ -26,10 +26,6 @@ ROUTER_CATALOG = APIRouter(tags=["Catalogs"])
 @ROUTER_CATALOG.post(
     "/catalogs/{catalog_name}",
     summary="Create Unity Catalog and grant SP privileges",
-    description=(
-        "Creates the catalog (default UC storage), grants ALL PRIVILEGES to the service principal. "
-        "Requires a SQL warehouse and CREATE CATALOG. Call before pipelines reference this catalog."
-    ),
     responses={
         status.HTTP_201_CREATED: {
             "description": "Catalog created successfully",
@@ -212,7 +208,6 @@ async def create_catalog(
 @ROUTER_CATALOG.get(
     "/catalogs/{catalog_name}",
     summary="Get catalog existence and owner",
-    description="Returns whether the catalog exists and the owner when present.",
     responses={
         status.HTTP_200_OK: {
             "description": "Catalog found",
@@ -296,7 +291,6 @@ async def get_catalog(
 @ROUTER_CATALOG.get(
     "/catalogs",
     summary="List catalogs visible to the service principal",
-    description="All Unity Catalogs the credential can see in the workspace.",
     responses={
         status.HTTP_200_OK: {
             "description": "Catalogs retrieved successfully",
@@ -363,10 +357,6 @@ async def list_catalogs(
 @ROUTER_CATALOG.get(
     "/catalogs/{catalog_name}/binding",
     summary="Diagnose catalog and optional schema access from workspace",
-    description=(
-        "Uses the API workspace credential to verify catalog visibility, optional schema access, "
-        "and lists accessible catalogs. 403 when catalog exists but is not accessible (binding)."
-    ),
     responses={
         status.HTTP_200_OK: {
             "description": "Catalog is bound and accessible",
@@ -527,10 +517,6 @@ async def check_catalog_binding(
 @ROUTER_CATALOG.get(
     "/catalogs/{catalog_name}/workspace-bindings",
     summary="Check catalog isolation and binding to a target workspace",
-    description=(
-        "Query param `workspace` is a workspace URL or numeric ID. OPEN catalogs report bound=true; "
-        "ISOLATED catalogs require an explicit binding. Metastore admin or catalog owner may be required."
-    ),
     responses={
         status.HTTP_200_OK: {
             "description": "Binding check completed",

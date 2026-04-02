@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-from dbrx_api.workflow.pipeline_continuous import (
-    CONTINUOUS_CLUSTER_TO_SERVERLESS_CHANGE_REASON,
-    completion_warning_cluster_to_serverless_continuous,
-    normalize_sharepack_config_pipelines,
-    pipeline_effective_continuous,
-)
+from dbrx_api.workflow.pipeline_continuous import CONTINUOUS_CLUSTER_TO_SERVERLESS_CHANGE_REASON
+from dbrx_api.workflow.pipeline_continuous import completion_warning_cluster_to_serverless_continuous
+from dbrx_api.workflow.pipeline_continuous import normalize_sharepack_config_pipelines
+from dbrx_api.workflow.pipeline_continuous import pipeline_effective_continuous
 
 
 def test_pipeline_effective_continuous_flag_and_schedule_shapes() -> None:

@@ -26,11 +26,6 @@ ROUTER_WORKFLOW = APIRouter(tags=["Workflow"], prefix="/workflow")
     response_model=SharePackUploadResponse,
     status_code=status.HTTP_202_ACCEPTED,
     summary="Upload and queue share pack",
-    description=(
-        "YAML or Excel share pack only; workspace URL comes from metadata (not X-Workspace-URL). "
-        "Files with a top-level `tenant` key belong on POST /workflow/tenant/upload. "
-        "After validation, message is sent to the provisioning queue (async)."
-    ),
     responses={
         status.HTTP_202_ACCEPTED: {
             "description": "Validated and queued",
@@ -145,17 +140,64 @@ async def upload_and_validate_sharepack(
     ------------
     ``multipart/form-data`` with a single ``file`` field.
 
-    Response (202 Accepted)
-    -----------------------
+    **Example success response (202 Accepted):**
+
     .. code-block:: json
 
         {
             "Message": "Share pack uploaded successfully and queued for provisioning",
             "SharePackId": "550e8400-e29b-41d4-a716-446655440000",
-            "SharePackName": "SharePack_requestor_acme_default",
+            "SharePackName": "SharePack_jdoe_acme_default",
             "Status": "IN_PROGRESS",
             "ValidationErrors": [],
             "ValidationWarnings": []
+        }
+
+    **Example success response with strategy auto-correction (202 Accepted):**
+
+    .. code-block:: json
+
+        {
+            "Message": "Share pack uploaded and queued. Strategy auto-corrected from NEW to UPDATE based on existing resources.",
+            "SharePackId": "550e8400-e29b-41d4-a716-446655440000",
+            "SharePackName": "SharePack_jdoe_acme_default",
+            "Status": "IN_PROGRESS",
+            "ValidationErrors": [],
+            "ValidationWarnings": [
+                "Recipient 'acme_d2d' already exists in Databricks. Strategy changed to UPDATE."
+            ]
+        }
+
+    **Example validation error -- tenant not onboarded (400):**
+
+    .. code-block:: json
+
+        {
+            "detail": "Tenant 'acme' not found. Please onboard the tenant first by uploading a tenant onboarding YAML via the same upload endpoint."
+        }
+
+    **Example validation error -- workspace URL mismatch (400):**
+
+    .. code-block:: json
+
+        {
+            "detail": "Workspace URL mismatch for tenant 'acme' in region 'AM'. You provided: https://adb-wrong.azuredatabricks.net -- but the whitelisted workspace URL for this tenant is: https://adb-123456.azuredatabricks.net. Please use the whitelisted workspace URL registered during tenant onboarding. If the workspace URL has changed, update the tenant onboarding YAML first."
+        }
+
+    **Example validation error -- tenant YAML on wrong endpoint (400):**
+
+    .. code-block:: json
+
+        {
+            "detail": "This file is a tenant onboarding YAML (contains 'tenant' key). Please upload it via the Tenant Onboarding API: POST /api/workflow/tenant/upload"
+        }
+
+    **Example validation error -- schema expansion failure (400):**
+
+    .. code-block:: json
+
+        {
+            "detail": "Schema expansion validation failed: Job 'orders_sync' source_asset 'catalog.sales' contains objects that collide with pipeline targets in the same share"
         }
 
     Side effects
@@ -507,7 +549,6 @@ async def upload_and_validate_sharepack(
     "/sharepack/{share_pack_id}",
     response_model=SharePackStatusResponse,
     summary="Get share pack status",
-    description="Current SCD2 row for the share pack UUID.",
     responses={
         status.HTTP_200_OK: {
             "description": "Share pack found",
@@ -557,20 +598,60 @@ async def get_sharepack_status(
         UUID of the share pack to query.  Must be a valid UUID string; invalid
         values or unknown IDs return 404.
 
-    Response (200 OK)
-    -----------------
+    **Example response -- provisioning in progress (200):**
+
     .. code-block:: json
 
         {
             "SharePackId": "550e8400-e29b-41d4-a716-446655440000",
-            "SharePackName": "SharePack_user_acme_proj",
+            "SharePackName": "SharePack_jdoe_acme_default",
             "Status": "IN_PROGRESS",
             "Strategy": "NEW",
-            "ProvisioningStatus": "",
+            "ProvisioningStatus": "Step 3/7: Creating pipelines",
             "ErrorMessage": "",
-            "RequestedBy": "user@example.com",
+            "RequestedBy": "jdoe@example.com",
             "CreatedAt": "2026-04-01T12:00:00Z",
-            "LastUpdated": "2026-04-01T12:00:00Z"
+            "LastUpdated": "2026-04-01T12:05:30Z"
+        }
+
+    **Example response -- provisioning completed (200):**
+
+    .. code-block:: json
+
+        {
+            "SharePackId": "550e8400-e29b-41d4-a716-446655440000",
+            "SharePackName": "SharePack_jdoe_acme_default",
+            "Status": "COMPLETED",
+            "Strategy": "NEW",
+            "ProvisioningStatus": "All resources provisioned successfully",
+            "ErrorMessage": "",
+            "RequestedBy": "jdoe@example.com",
+            "CreatedAt": "2026-04-01T12:00:00Z",
+            "LastUpdated": "2026-04-01T12:08:45Z"
+        }
+
+    **Example response -- provisioning failed (200):**
+
+    .. code-block:: json
+
+        {
+            "SharePackId": "550e8400-e29b-41d4-a716-446655440000",
+            "SharePackName": "SharePack_jdoe_acme_default",
+            "Status": "FAILED",
+            "Strategy": "UPDATE",
+            "ProvisioningStatus": "Rolled back after pipeline creation failure",
+            "ErrorMessage": "Pipeline 'acme_pl' failed: source table 'catalog.schema.orders' not found in workspace",
+            "RequestedBy": "jdoe@example.com",
+            "CreatedAt": "2026-04-01T12:00:00Z",
+            "LastUpdated": "2026-04-01T12:06:12Z"
+        }
+
+    **Example response -- not found (404):**
+
+    .. code-block:: json
+
+        {
+            "detail": "Share pack not found: 550e8400-e29b-41d4-a716-446655440000"
         }
 
     Side effects
@@ -615,7 +696,6 @@ async def get_sharepack_status(
     "/health",
     response_model=WorkflowHealthResponse,
     summary="Check workflow DB and queue",
-    description="200 when DB and queue reachability succeed; 503 if either fails (same JSON shape).",
     responses={
         status.HTTP_200_OK: {
             "description": "DB and queue OK",
@@ -673,15 +753,39 @@ async def workflow_health(
         FastAPI request; ``app.state.domain_db_pool`` and ``app.state.queue_client``
         must be initialized.
 
-    Response (200 OK / 503 Service Unavailable)
-    --------------------------------------------
+    **Example healthy response (200):**
+
     .. code-block:: json
 
         {
             "Message": "Workflow system healthy",
             "DatabaseConnected": true,
             "QueueConnected": true,
-            "TablesCount": 17,
+            "TablesCount": 18,
+            "QueueMessageCount": 3
+        }
+
+    **Example unhealthy response -- database down (503):**
+
+    .. code-block:: json
+
+        {
+            "Message": "Workflow system unhealthy",
+            "DatabaseConnected": false,
+            "QueueConnected": true,
+            "TablesCount": 0,
+            "QueueMessageCount": 3
+        }
+
+    **Example unhealthy response -- queue unreachable (503):**
+
+    .. code-block:: json
+
+        {
+            "Message": "Workflow system unhealthy",
+            "DatabaseConnected": true,
+            "QueueConnected": false,
+            "TablesCount": 18,
             "QueueMessageCount": 0
         }
 
@@ -1214,10 +1318,6 @@ async def _do_tenant_onboarding(
     "/tenant/upload",
     status_code=status.HTTP_202_ACCEPTED,
     summary="Upload and queue tenant onboarding YAML",
-    description=(
-        "YAML with top-level `tenant` required. Share pack files (metadata key) belong on "
-        "/workflow/sharepack/upload_and_validate. Queued by default; sync fallback if queue unset (500 on failure)."
-    ),
     responses={
         status.HTTP_202_ACCEPTED: {
             "description": "Tenant pack record created and queued",
@@ -1316,8 +1416,8 @@ async def upload_tenant_onboarding(
     ------------
     ``multipart/form-data`` with a single ``file`` field.
 
-    Response (202 Accepted)
-    -----------------------
+    **Example success response (202 Accepted):**
+
     .. code-block:: json
 
         {
@@ -1325,6 +1425,38 @@ async def upload_tenant_onboarding(
             "TenantPackId": "550e8400-e29b-41d4-a716-446655440000",
             "TenantName": "acme",
             "Status": "IN_PROGRESS"
+        }
+
+    **Example validation error -- share pack on wrong endpoint (400):**
+
+    .. code-block:: json
+
+        {
+            "detail": "This file is a share pack YAML (contains 'metadata' key). Please upload it via the Share Pack API: POST /api/workflow/sharepack/upload_and_validate"
+        }
+
+    **Example validation error -- missing tenant key (400):**
+
+    .. code-block:: json
+
+        {
+            "detail": "Not a tenant onboarding file: missing 'tenant' key"
+        }
+
+    **Example validation error -- non-YAML file (400):**
+
+    .. code-block:: json
+
+        {
+            "detail": "Only YAML files supported for tenant onboarding currently"
+        }
+
+    **Example synchronous fallback failure (500):**
+
+    .. code-block:: json
+
+        {
+            "detail": "Tenant onboarding failed: connection refused to PostgreSQL at host:5432"
         }
 
     Side effects
@@ -1442,7 +1574,6 @@ async def upload_tenant_onboarding(
 @ROUTER_WORKFLOW.get(
     "/tenant/{tenant_pack_id}",
     summary="Get tenant pack status",
-    description="Current row from deltashare.tenant_packs (counts and error when terminal).",
     responses={
         status.HTTP_200_OK: {
             "description": "Tenant pack row",
@@ -1493,8 +1624,24 @@ async def get_tenant_pack_status(
         UUID of the tenant pack to query.  Must be a valid UUID string; invalid
         values or unknown IDs return 404.
 
-    Response (200 OK)
-    -----------------
+    **Example response -- onboarding in progress (200):**
+
+    .. code-block:: json
+
+        {
+            "TenantPackId": "550e8400-e29b-41d4-a716-446655440000",
+            "Status": "IN_PROGRESS",
+            "TenantId": "",
+            "RequestedBy": "admin@example.com",
+            "RegionsCreated": 0,
+            "ProjectsCreated": 0,
+            "ProjectsUpdated": 0,
+            "ErrorMessage": "",
+            "CreatedAt": "2026-04-01T12:00:00Z"
+        }
+
+    **Example response -- onboarding completed (200):**
+
     .. code-block:: json
 
         {
@@ -1503,10 +1650,34 @@ async def get_tenant_pack_status(
             "TenantId": "660e8400-e29b-41d4-a716-446655440001",
             "RequestedBy": "admin@example.com",
             "RegionsCreated": 2,
-            "ProjectsCreated": 1,
-            "ProjectsUpdated": 0,
+            "ProjectsCreated": 3,
+            "ProjectsUpdated": 1,
             "ErrorMessage": "",
             "CreatedAt": "2026-04-01T12:00:00Z"
+        }
+
+    **Example response -- onboarding failed (200):**
+
+    .. code-block:: json
+
+        {
+            "TenantPackId": "550e8400-e29b-41d4-a716-446655440000",
+            "Status": "FAILED",
+            "TenantId": "660e8400-e29b-41d4-a716-446655440001",
+            "RequestedBy": "admin@example.com",
+            "RegionsCreated": 1,
+            "ProjectsCreated": 0,
+            "ProjectsUpdated": 0,
+            "ErrorMessage": "Region 'EMEA': workspace_url must be HTTPS: http://wrong-url",
+            "CreatedAt": "2026-04-01T12:00:00Z"
+        }
+
+    **Example response -- not found (404):**
+
+    .. code-block:: json
+
+        {
+            "detail": "Tenant pack not found: 550e8400-e29b-41d4-a716-446655440000"
         }
 
     Side effects

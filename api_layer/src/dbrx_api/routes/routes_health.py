@@ -15,10 +15,6 @@ ROUTER_HEALTH = APIRouter(tags=["Health"])
 @ROUTER_HEALTH.get(
     "/health",
     summary="Return application health and build metadata",
-    description=(
-        "Lightweight liveness probe: no database or Databricks calls. "
-        "Use with load balancers, Azure Web App health checks, or Kubernetes probes."
-    ),
     responses={
         status.HTTP_200_OK: {
             "description": "Application is healthy",
@@ -68,10 +64,6 @@ async def health_check(request: Request):
 @ROUTER_HEALTH.post(
     "/health/logging/test",
     summary="Upload a test log blob",
-    description=(
-        "Verifies Azure Blob logging when enabled (SAS, connection string, or managed identity). "
-        "Returns 503 if the blob handler is not initialized."
-    ),
     responses={
         status.HTTP_200_OK: {
             "description": "Test upload succeeded",

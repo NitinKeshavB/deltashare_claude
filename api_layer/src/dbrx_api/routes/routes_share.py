@@ -92,7 +92,6 @@ async def _sync_share_to_db(request: Request, share_name: str, workspace_url: st
 @ROUTER_SHARE.get(
     "/shares/{share_name}",
     summary="Get share by name",
-    description="Returns Databricks ShareInfo for the named Delta Sharing share.",
     responses={
         status.HTTP_200_OK: {"description": "Share metadata (ShareInfo)"},
         status.HTTP_404_NOT_FOUND: {
@@ -161,7 +160,6 @@ async def get_shares_by_name(
 @ROUTER_SHARE.get(
     "/shares",
     summary="List shares",
-    description="Optional prefix and page_size query params; empty result yields 204 with detail body.",
     responses={
         status.HTTP_200_OK: {
             "description": "GetSharesResponse",
@@ -269,7 +267,6 @@ async def list_shares_all_or_with_prefix(
 @ROUTER_SHARE.delete(
     "/shares/{share_name}",
     summary="Delete share",
-    description="Databricks delete plus soft-delete workflow DB rows when configured. Response body uses lowercase message.",
     responses={
         status.HTTP_404_NOT_FOUND: {
             "description": "Share not found",
@@ -407,7 +404,6 @@ async def delete_share_by_name(
 @ROUTER_SHARE.post(
     "/shares/{share_name:path}",
     summary="Create share",
-    description="Query: description (required), optional storage_root. Returns ShareInfo; X-DB-Sync-Status on workflow sync failure.",
     responses={
         status.HTTP_201_CREATED: {
             "description": "ShareInfo body",
@@ -565,7 +561,6 @@ async def create_share(
 @ROUTER_SHARE.put(
     "/shares/{share_name}/dataobject/add",
     summary="Add tables, views, or schemas to share",
-    description="Body: AddDataObjectsRequest. Updates ShareInfo; X-DB-Sync-Status if domain sync fails.",
     responses={
         status.HTTP_200_OK: {"description": "Updated ShareInfo"},
         status.HTTP_404_NOT_FOUND: {
@@ -776,7 +771,6 @@ async def add_data_objects_to_share(
 @ROUTER_SHARE.put(
     "/shares/{share_name}/dataobject/revoke",
     summary="Revoke tables, views, or schemas from share",
-    description="Same body shape as add. X-DB-Sync-Status if domain sync fails.",
     responses={
         status.HTTP_200_OK: {"description": "Updated ShareInfo"},
         status.HTTP_404_NOT_FOUND: {
@@ -927,7 +921,6 @@ async def revoke_data_objects_from_share(
 @ROUTER_SHARE.put(
     "/shares/{share_name}/recipients/add",
     summary="Grant recipient access to share",
-    description="Query recipient_name. Returns UpdateSharePermissionsResponse; X-DB-Sync-Status on sync failure.",
     responses={
         status.HTTP_200_OK: {
             "description": "Permissions updated",
@@ -1062,7 +1055,6 @@ async def add_recipient_to_share(
 @ROUTER_SHARE.put(
     "/shares/{share_name}/recipients/remove",
     summary="Revoke recipient access to share",
-    description="Query recipient_name. X-DB-Sync-Status if workflow sync fails.",
     responses={
         status.HTTP_200_OK: {
             "description": "Permissions updated",

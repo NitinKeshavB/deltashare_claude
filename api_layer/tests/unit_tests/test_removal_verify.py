@@ -5,7 +5,6 @@ from __future__ import annotations
 from uuid import uuid4
 
 import pytest
-
 from dbrx_api.workflow.orchestrator.removal_verify import verify_share_removal_compute_cleanup
 
 

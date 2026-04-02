@@ -508,29 +508,33 @@ Object types: `TABLE`, `VIEW`, `SCHEMA` (from `SharedDataObjectDataObjectType`)
 - **Workspace URL Pattern**: API routes (share, recipient, etc.) use `X-Workspace-URL` header; workflow upload endpoint reads `workspace_url` from YAML metadata and validates against tenant onboarding (no header needed)
 - **Working Directory**: Run `make` commands from `api_layer/` directory (pyproject.toml is in root)
 - **Templates**: All in `api_layer/sharepack_templates/`:
-  - Share pack templates by strategy and composition:
-    - `sample_new_full.yaml` — NEW strategy (recipients + shares + pipelines)
-    - `sample_new_recipients_only.yaml` — NEW strategy (recipients only)
-    - `sample_new_shares_only.yaml` — NEW strategy (shares only)
-    - `sample_new_shares_with_pipelines.yaml` — NEW strategy (shares + pipelines)
-    - `sample_update_full.yaml` — UPDATE strategy (full)
-    - `sample_update_recipients_only.yaml` — UPDATE strategy (recipients only)
-    - `sample_update_shares_only.yaml` — UPDATE strategy (shares only)
-    - `sample_update_shares_with_pipelines.yaml` — UPDATE strategy (shares + pipelines)
-    - `sample_delete_full.yaml` — DELETE strategy (full)
-    - `sample_delete_recipients_only.yaml` — DELETE strategy (recipients only)
-    - `sample_delete_shares_only.yaml` — DELETE strategy (shares only)
-  - Job templates (Databricks merge jobs):
-    - `sample_new_shares_with_jobs.yaml` — NEW strategy (shares + jobs: incremental, full refresh, schema, overrides, cluster, reuse, mixed)
-    - `sample_update_shares_with_jobs.yaml` — UPDATE strategy (schedule, notifications, tags, compute switch, load strategy upgrade, asset add/remove)
-    - `sample_delete_shares_with_jobs.yaml` — DELETE strategy (3-tier, target-based, schema bulk with delete_all, cross-share)
+  - YAML templates (one comprehensive file per strategy):
+    - `sample_sharepack_new.yaml` — NEW strategy (all scenarios: D2D/D2O recipients, shares, pipelines SCD1/SCD2/continuous/reuse, jobs incremental/full_refresh/schema/reuse)
+    - `sample_sharepack_update.yaml` — UPDATE strategy (all scenarios: explicit add/remove, schedule changes, notification management, compute switch, continuous toggle, full_refresh, load strategy upgrade)
+    - `sample_sharepack_delete.yaml` — DELETE strategy (all scenarios: full deletion, selective removal, schema bulk with delete_all, cross-share protection)
+  - Excel templates (mirror YAML structure with sheets: Metadata, Recipients, Shares, Pipelines, Jobs):
+    - `sample_sharepack_new.xlsx` — NEW strategy
+    - `sample_sharepack_update.xlsx` — UPDATE strategy
+    - `sample_sharepack_delete.xlsx` — DELETE strategy
   - Guides:
     - `SHARE_PACK_AUTHORING_GUIDE.md` — Authoring guide
     - `SHARE_ASSETS_EXPLICIT_APPROACH.md` — Explicit share assets documentation
     - `README.md` — Templates overview
-  - Validators:
+  - Validators and tools:
     - `validate_yaml.py` — YAML share pack validator
     - `validate_excel.py` — Excel share pack validator
+    - `generate_excel_templates.py` — Excel template generator script
+- **Postman Collections**: All in `api_layer/postman_collection/` (10 collections, 75 requests total):
+  - `Health_API.postman_collection.json` (2 requests)
+  - `Catalog_API.postman_collection.json` (5 requests)
+  - `Recipients_API.postman_collection.json` (10 requests)
+  - `Shares_API.postman_collection.json` (8 requests)
+  - `Pipelines_API.postman_collection.json` (10 requests)
+  - `Jobs_API.postman_collection.json` (9 requests)
+  - `Schedule_API.postman_collection.json` (10 requests)
+  - `Metrics_API.postman_collection.json` (2 requests)
+  - `Tenant_API.postman_collection.json` (14 requests)
+  - `Workflow_API.postman_collection.json` (5 requests)
 
 ## Configuration Loading
 

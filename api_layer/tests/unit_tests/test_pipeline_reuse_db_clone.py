@@ -7,7 +7,6 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
-
 from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
 from dbrx_api.workflow.orchestrator.pipeline_flow import _parse_notification_list_from_db_row
 from dbrx_api.workflow.orchestrator.pipeline_flow import _reuse_db_entry_from_sibling_row

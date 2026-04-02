@@ -21,10 +21,6 @@ ROUTER_DBRX_METRICS = APIRouter(tags=["Metrics"])
 @ROUTER_DBRX_METRICS.get(
     "/pipelines/{pipeline_name}/metrics",
     summary="List DLT pipeline update runs",
-    description=(
-        "Returns pipeline update runs (all statuses) with timing and table metrics when available. "
-        "Optional start_timestamp filters to runs on or after that instant (ISO-8601)."
-    ),
     responses={
         status.HTTP_200_OK: {
             "description": "Runs returned",
@@ -199,10 +195,6 @@ async def get_pipeline_run_metrics(
 @ROUTER_DBRX_METRICS.get(
     "/pipelines/{pipeline_name}/job-runs/metrics",
     summary="List job runs that trigger a pipeline",
-    description=(
-        "Finds jobs whose tasks include this pipeline, then returns job runs with schedule and result_state. "
-        "Optional start_timestamp filters runs on or after that instant."
-    ),
     responses={
         status.HTTP_200_OK: {
             "description": "Job runs returned",

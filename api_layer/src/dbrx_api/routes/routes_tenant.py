@@ -34,7 +34,6 @@ _REGION_404 = {
 @ROUTER_TENANT.get(
     "/tenants",
     summary="List active tenants",
-    description="Current SCD2 rows for all non-deleted tenants.",
     responses={
         status.HTTP_200_OK: {
             "description": "Tenants returned",
@@ -61,6 +60,36 @@ async def list_tenants(request: Request):
     Retrieves the current SCD Type 2 rows for every non-deleted tenant
     in ``deltashare.tenants``.  Only the latest version of each tenant
     is returned (expired / soft-deleted rows are excluded).
+
+    **Example success response (200):**
+
+    .. code-block:: json
+
+        {
+            "Tenants": [
+                {
+                    "tenant_id": "550e8400-e29b-41d4-a716-446655440000",
+                    "tenant_name": "Azara",
+                    "short_name": "AZ",
+                    "requestor_email": "admin@jll.com",
+                    "executive_team": ["exec1@jll.com"],
+                    "configurator_team": ["config1@jll.com"],
+                    "source_workspace_urls": ["https://adb-1234567890123456.7.azuredatabricks.net"],
+                    "source_workspace_ids": ["1234567890123456"]
+                },
+                {
+                    "tenant_id": "660e8400-e29b-41d4-a716-446655440001",
+                    "tenant_name": "Capital Markets",
+                    "short_name": "CM",
+                    "requestor_email": "cm-admin@jll.com",
+                    "executive_team": ["vp-cm@jll.com"],
+                    "configurator_team": ["cm-config@jll.com"],
+                    "source_workspace_urls": [],
+                    "source_workspace_ids": []
+                }
+            ],
+            "Count": 2
+        }
 
     Parameters
     ----------
@@ -97,6 +126,29 @@ async def get_tenant(request: Request, tenant_name: str):
     ``deltashare.tenants`` whose ``tenant_name`` matches the path
     parameter.  Returns 404 if no active row exists.
 
+    **Example success response (200):**
+
+    .. code-block:: json
+
+        {
+            "tenant_id": "550e8400-e29b-41d4-a716-446655440000",
+            "tenant_name": "Azara",
+            "short_name": "AZ",
+            "requestor_email": "admin@jll.com",
+            "executive_team": ["exec1@jll.com"],
+            "configurator_team": ["config1@jll.com"],
+            "source_workspace_urls": ["https://adb-1234567890123456.7.azuredatabricks.net"],
+            "source_workspace_ids": ["1234567890123456"]
+        }
+
+    **Example error response (404):**
+
+    .. code-block:: json
+
+        {
+            "detail": "Tenant not found: nonexistent-tenant"
+        }
+
     Parameters
     ----------
     request : Request
@@ -129,7 +181,6 @@ async def get_tenant(request: Request, tenant_name: str):
     "/tenants",
     status_code=status.HTTP_201_CREATED,
     summary="Create tenant",
-    description="Request body: CreateTenantRequest. Add AM/EMEA workspace URLs via POST /tenants/{name}/regions.",
     responses={
         status.HTTP_201_CREATED: {
             "description": "Tenant created",
@@ -158,6 +209,37 @@ async def create_tenant(request: Request, body: CreateTenantRequest):
 
     Region-to-workspace mappings are managed separately via
     ``POST /tenants/{name}/regions``.
+
+    **Example request:**
+
+    .. code-block:: json
+
+        {
+            "tenant_name": "Azara",
+            "short_name": "AZ",
+            "requestor_email": "admin@jll.com",
+            "executive_team": ["exec1@jll.com", "exec2@jll.com"],
+            "configurator_team": ["config1@jll.com"],
+            "source_workspace_urls": ["https://adb-1234567890123456.7.azuredatabricks.net"],
+            "source_workspace_ids": ["1234567890123456"]
+        }
+
+    **Example success response (201):**
+
+    .. code-block:: json
+
+        {
+            "Message": "Tenant created: Azara",
+            "TenantId": "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+        }
+
+    **Example error response (409):**
+
+    .. code-block:: json
+
+        {
+            "detail": "Tenant already exists: Azara"
+        }
 
     Parameters
     ----------
@@ -230,6 +312,33 @@ async def update_tenant(request: Request, tenant_name: str, body: UpdateTenantRe
     the request body are changed; omitted fields carry forward from the
     previous version.
 
+    **Example request:**
+
+    .. code-block:: json
+
+        {
+            "short_name": "AZR",
+            "requestor_email": "new-admin@jll.com",
+            "executive_team": ["exec1@jll.com", "exec3@jll.com"],
+            "configurator_team": ["config1@jll.com", "config2@jll.com"]
+        }
+
+    **Example success response (200):**
+
+    .. code-block:: json
+
+        {
+            "Message": "Tenant updated: Azara"
+        }
+
+    **Example error response (404):**
+
+    .. code-block:: json
+
+        {
+            "detail": "Tenant not found: nonexistent-tenant"
+        }
+
     Parameters
     ----------
     request : Request
@@ -295,6 +404,22 @@ async def delete_tenant(request: Request, tenant_name: str):
     Marks the tenant as deleted by setting the ``valid_to`` timestamp on
     the current row in ``deltashare.tenants``.  Historical versions are
     preserved for audit purposes -- no physical deletion occurs.
+
+    **Example success response (200):**
+
+    .. code-block:: json
+
+        {
+            "Message": "Tenant deleted: Azara"
+        }
+
+    **Example error response (404):**
+
+    .. code-block:: json
+
+        {
+            "detail": "Tenant not found: nonexistent-tenant"
+        }
 
     Parameters
     ----------
@@ -366,6 +491,36 @@ async def list_tenant_regions(request: Request, tenant_name: str):
     Each region row maps a geographic region (AM or EMEA) to a
     Databricks workspace URL used during share pack provisioning.
 
+    **Example success response (200):**
+
+    .. code-block:: json
+
+        {
+            "Regions": [
+                {
+                    "tenant_region_id": "660e8400-e29b-41d4-a716-446655440001",
+                    "tenant_id": "550e8400-e29b-41d4-a716-446655440000",
+                    "region": "AM",
+                    "workspace_url": "https://adb-1234567890123456.7.azuredatabricks.net"
+                },
+                {
+                    "tenant_region_id": "770e8400-e29b-41d4-a716-446655440002",
+                    "tenant_id": "550e8400-e29b-41d4-a716-446655440000",
+                    "region": "EMEA",
+                    "workspace_url": "https://adb-9876543210987654.3.azuredatabricks.net"
+                }
+            ],
+            "Count": 2
+        }
+
+    **Example error response (404):**
+
+    .. code-block:: json
+
+        {
+            "detail": "Tenant not found: nonexistent-tenant"
+        }
+
     Parameters
     ----------
     request : Request
@@ -405,7 +560,6 @@ async def list_tenant_regions(request: Request, tenant_name: str):
     "/tenants/{tenant_name}/regions",
     status_code=status.HTTP_201_CREATED,
     summary="Add tenant region",
-    description="Field region must be AM or EMEA; workspace_url must be HTTPS.",
     responses={
         status.HTTP_201_CREATED: {
             "description": "Region added",
@@ -450,6 +604,39 @@ async def create_tenant_region(request: Request, tenant_name: str, body: CreateT
     Share pack uploads validate their ``workspace_url`` against the
     whitelisted URL registered here for the tenant's region.  Use
     ``PUT /tenants/{name}/regions/{region}`` to change an existing URL.
+
+    **Example request:**
+
+    .. code-block:: json
+
+        {
+            "region": "AM",
+            "workspace_url": "https://adb-1234567890123456.7.azuredatabricks.net"
+        }
+
+    **Example success response (201):**
+
+    .. code-block:: json
+
+        {
+            "Message": "Region 'AM' added to tenant 'Azara'"
+        }
+
+    **Example error response (409):**
+
+    .. code-block:: json
+
+        {
+            "detail": "Region 'AM' already exists for tenant 'Azara'. Use PUT to update."
+        }
+
+    **Example error response (400):**
+
+    .. code-block:: json
+
+        {
+            "detail": "region must be 'AM' or 'EMEA'"
+        }
 
     Parameters
     ----------
@@ -545,6 +732,38 @@ async def update_tenant_region(request: Request, tenant_name: str, region: str, 
     new URL must use HTTPS.  Future share pack uploads for this tenant
     and region will validate against the updated URL.
 
+    **Example request:**
+
+    .. code-block:: json
+
+        {
+            "workspace_url": "https://adb-9999999999999999.1.azuredatabricks.net"
+        }
+
+    **Example success response (200):**
+
+    .. code-block:: json
+
+        {
+            "Message": "Region 'AM' updated for tenant 'Azara'"
+        }
+
+    **Example error response (404):**
+
+    .. code-block:: json
+
+        {
+            "detail": "Region 'EMEA' not found for tenant 'Azara'"
+        }
+
+    **Example error response (400):**
+
+    .. code-block:: json
+
+        {
+            "detail": "workspace_url must be a valid HTTPS URL"
+        }
+
     Parameters
     ----------
     request : Request
@@ -634,6 +853,22 @@ async def delete_tenant_region(request: Request, tenant_name: str, region: str):
     pack uploads for this tenant and region will no longer find a
     whitelisted workspace URL.
 
+    **Example success response (200):**
+
+    .. code-block:: json
+
+        {
+            "Message": "Region 'AM' deleted for tenant 'Azara'"
+        }
+
+    **Example error response (404):**
+
+    .. code-block:: json
+
+        {
+            "detail": "Region 'EMEA' not found for tenant 'Azara'"
+        }
+
     Parameters
     ----------
     request : Request
@@ -721,6 +956,44 @@ async def list_projects(request: Request, tenant_name: str):
     Projects organize share packs and approval workflows under a
     business line.
 
+    **Example success response (200):**
+
+    .. code-block:: json
+
+        {
+            "Projects": [
+                {
+                    "project_id": "770e8400-e29b-41d4-a716-446655440002",
+                    "project_name": "analytics",
+                    "tenant_id": "550e8400-e29b-41d4-a716-446655440000",
+                    "client": "ACME Corp",
+                    "approver": ["approver1@jll.com"],
+                    "configurator": ["config1@jll.com"],
+                    "description": "Analytics data sharing project",
+                    "requestor_email": "admin@jll.com"
+                },
+                {
+                    "project_id": "880e8400-e29b-41d4-a716-446655440003",
+                    "project_name": "reporting",
+                    "tenant_id": "550e8400-e29b-41d4-a716-446655440000",
+                    "client": "Beta Inc",
+                    "approver": ["approver2@jll.com"],
+                    "configurator": ["config2@jll.com"],
+                    "description": "Reporting data feeds",
+                    "requestor_email": "admin@jll.com"
+                }
+            ],
+            "Count": 2
+        }
+
+    **Example error response (404):**
+
+    .. code-block:: json
+
+        {
+            "detail": "Tenant not found: nonexistent-tenant"
+        }
+
     Parameters
     ----------
     request : Request
@@ -769,6 +1042,29 @@ async def get_project(request: Request, tenant_name: str, project_name: str):
     Looks up the current (non-expired) SCD Type 2 row in
     ``deltashare.projects`` matching both the tenant and project name.
     Returns 404 if either the tenant or the project does not exist.
+
+    **Example success response (200):**
+
+    .. code-block:: json
+
+        {
+            "project_id": "770e8400-e29b-41d4-a716-446655440002",
+            "project_name": "analytics",
+            "tenant_id": "550e8400-e29b-41d4-a716-446655440000",
+            "client": "ACME Corp",
+            "approver": ["approver1@jll.com"],
+            "configurator": ["config1@jll.com"],
+            "description": "Analytics data sharing project",
+            "requestor_email": "admin@jll.com"
+        }
+
+    **Example error response (404):**
+
+    .. code-block:: json
+
+        {
+            "detail": "Project not found: nonexistent-project"
+        }
 
     Parameters
     ----------
@@ -839,6 +1135,36 @@ async def create_project(request: Request, tenant_name: str, body: CreateProject
     ``project_id``.  Projects group share packs and approval workflows;
     they can also be auto-created during share pack upload if not
     already present.
+
+    **Example request:**
+
+    .. code-block:: json
+
+        {
+            "project_name": "analytics",
+            "client": "ACME Corp",
+            "approver": ["approver1@jll.com"],
+            "configurator": ["config1@jll.com"],
+            "description": "Analytics data sharing project",
+            "requestor_email": "admin@jll.com"
+        }
+
+    **Example success response (201):**
+
+    .. code-block:: json
+
+        {
+            "Message": "Project created: analytics",
+            "ProjectId": "770e8400-e29b-41d4-a716-446655440002"
+        }
+
+    **Example error response (409):**
+
+    .. code-block:: json
+
+        {
+            "detail": "Project already exists: analytics"
+        }
 
     Parameters
     ----------
@@ -926,6 +1252,32 @@ async def update_project(request: Request, tenant_name: str, project_name: str, 
     through the tenant onboarding flow; ``approver`` and
     ``configurator`` follow append-only semantics in that context.
 
+    **Example request:**
+
+    .. code-block:: json
+
+        {
+            "approver": ["approver1@jll.com", "approver2@jll.com"],
+            "configurator": ["config1@jll.com", "config2@jll.com"],
+            "description": "Updated analytics project description"
+        }
+
+    **Example success response (200):**
+
+    .. code-block:: json
+
+        {
+            "Message": "Project updated: analytics"
+        }
+
+    **Example error response (404):**
+
+    .. code-block:: json
+
+        {
+            "detail": "Project not found: nonexistent-project"
+        }
+
     Parameters
     ----------
     request : Request
@@ -998,6 +1350,22 @@ async def delete_project(request: Request, tenant_name: str, project_name: str):
     Marks the project as deleted by setting the ``valid_to`` timestamp
     on the current row in ``deltashare.projects``.  Historical versions
     are preserved for audit purposes -- no physical deletion occurs.
+
+    **Example success response (200):**
+
+    .. code-block:: json
+
+        {
+            "Message": "Project deleted: analytics"
+        }
+
+    **Example error response (404):**
+
+    .. code-block:: json
+
+        {
+            "detail": "Project not found: nonexistent-project"
+        }
 
     Parameters
     ----------

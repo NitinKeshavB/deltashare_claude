@@ -334,7 +334,6 @@ class CreateScheduleRequest(BaseModel):
 @ROUTER_DBRX_SCHEDULE.get(
     "/schedules",
     summary="List all schedules",
-    description="Jobs API listing with optional pipeline name filter query; total + schedules array.",
     responses={
         status.HTTP_200_OK: {
             "description": "List of all schedules (auto-paginated)",
@@ -453,7 +452,6 @@ async def list_schedules_all(
 @ROUTER_DBRX_SCHEDULE.get(
     "/schedules/pipeline/{pipeline_name}",
     summary="List schedules for one pipeline",
-    description="Resolves pipeline by name; 404 if missing. Response includes pipeline_id and schedules.",
     responses={
         status.HTTP_200_OK: {
             "description": "List of schedules for the pipeline (auto-paginated)",
@@ -574,9 +572,6 @@ async def list_schedules_for_pipeline(
 @ROUTER_DBRX_SCHEDULE.post(
     "/pipelines/{pipeline_name}/schedules",
     summary="Create pipeline schedule job",
-    description=(
-        "One schedule per pipeline. Share-pack managed → 409. Merges DLT notifications onto job then clears pipeline alerts."
-    ),
     responses={
         status.HTTP_201_CREATED: {
             "description": "Schedule created successfully",
@@ -821,7 +816,6 @@ async def create_schedule_for_pipeline(
 @ROUTER_DBRX_SCHEDULE.patch(
     "/pipelines/{pipeline_name}/schedules/{job_name}/cron",
     summary="Update schedule cron expression",
-    description="Query param cron_expression (Quartz). 409 if unchanged.",
     responses={
         status.HTTP_200_OK: {
             "description": "Cron expression updated successfully",
@@ -1013,7 +1007,6 @@ async def update_cron_expression_for_schedule(
 @ROUTER_DBRX_SCHEDULE.patch(
     "/pipelines/{pipeline_name}/schedules/{job_name}/timezone",
     summary="Update schedule timezone",
-    description="Query time_zone (IANA). 409 if same as current.",
     responses={
         status.HTTP_200_OK: {
             "description": "Timezone updated successfully",
@@ -1197,7 +1190,6 @@ async def update_timezone_for_schedule(
 @ROUTER_DBRX_SCHEDULE.delete(
     "/pipelines/{pipeline_name}/schedules/{job_name}",
     summary="Delete one schedule job",
-    description="Deletes job by name for this pipeline; updates workflow DB schedule snapshot.",
     responses={
         status.HTTP_200_OK: {
             "description": "Schedule deleted successfully",
@@ -1350,7 +1342,6 @@ async def delete_schedule_by_job_name(
 @ROUTER_DBRX_SCHEDULE.delete(
     "/pipelines/{pipeline_name}/schedules",
     summary="Delete all schedules for pipeline",
-    description="Passes through SDK result message when string; else generic success.",
     responses={
         status.HTTP_200_OK: {
             "description": "All schedules deleted successfully",
@@ -1468,7 +1459,6 @@ async def delete_all_schedules_for_pipeline(
 @ROUTER_DBRX_SCHEDULE.put(
     "/pipelines/{pipeline_name}/schedules/{job_name}/notifications",
     summary="Add schedule notification recipients",
-    description="Append-only merge on job emails; validates AD groups when applicable. 409 if share-pack managed.",
     responses={
         status.HTTP_200_OK: {
             "description": "Notifications added successfully",
@@ -1649,7 +1639,6 @@ async def add_schedule_notifications_route(
 @ROUTER_DBRX_SCHEDULE.delete(
     "/pipelines/{pipeline_name}/schedules/{job_name}/notifications",
     summary="Remove schedule notification recipients",
-    description="Omit email_notification_type to strip from all channels. 409 if share-pack managed.",
     responses={
         status.HTTP_200_OK: {
             "description": "Notifications removed successfully",
@@ -1826,7 +1815,6 @@ async def remove_schedule_notifications_route(
 @ROUTER_DBRX_SCHEDULE.patch(
     "/pipelines/{pipeline_name}/schedules/{job_name}/pause",
     summary="Pause or unpause pipeline schedule",
-    description="Body paused true/false. 409 if already in target state. Persists PAUSED vs CRON to workflow DB.",
     responses={
         status.HTTP_200_OK: {
             "description": "Schedule paused/unpaused successfully",

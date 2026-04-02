@@ -1,0 +1,549 @@
+{
+  "info": {
+    "_postman_id": "a1b2c3d4-1001-4aaa-b001-000000000009",
+    "name": "Tenant API",
+    "description": "Tenant, region, and project CRUD endpoints for managing business lines, workspace mappings, and project configurations in the Delta Share platform.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "https://your-api-host.azurewebsites.net",
+      "description": "Base URL of the Delta Share API"
+    },
+    {
+      "key": "workspace_url",
+      "value": "https://adb-0000000000000000.0.azuredatabricks.net",
+      "description": "Databricks workspace URL"
+    },
+    {
+      "key": "subscription_key",
+      "value": "your-subscription-key",
+      "description": "Azure API Management subscription key"
+    }
+  ],
+  "item": [
+    {
+      "name": "Tenants",
+      "item": [
+        {
+          "name": "List Tenants",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Workspace-URL",
+                "value": "{{workspace_url}}",
+                "description": "Databricks workspace URL"
+              },
+              {
+                "key": "Ocp-Apim-Subscription-Key",
+                "value": "{{subscription_key}}",
+                "description": "Azure APIM subscription key"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/tenants",
+              "host": ["{{base_url}}"],
+              "path": ["api", "tenants"]
+            },
+            "description": "List all active tenants (business lines) in the Delta Share platform."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Tenant",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Workspace-URL",
+                "value": "{{workspace_url}}",
+                "description": "Databricks workspace URL"
+              },
+              {
+                "key": "Ocp-Apim-Subscription-Key",
+                "value": "{{subscription_key}}",
+                "description": "Azure APIM subscription key"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/tenants/:tenant_name",
+              "host": ["{{base_url}}"],
+              "path": ["api", "tenants", ":tenant_name"],
+              "variable": [
+                {
+                  "key": "tenant_name",
+                  "value": "Acme Corporation",
+                  "description": "Name of the tenant / business line"
+                }
+              ]
+            },
+            "description": "Retrieve a specific tenant by name, including executive team, configurator team, and source workspace details."
+          },
+          "response": []
+        },
+        {
+          "name": "Create Tenant",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Workspace-URL",
+                "value": "{{workspace_url}}",
+                "description": "Databricks workspace URL"
+              },
+              {
+                "key": "Ocp-Apim-Subscription-Key",
+                "value": "{{subscription_key}}",
+                "description": "Azure APIM subscription key"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"tenant_name\": \"Acme Corporation\",\n  \"short_name\": \"ACME\",\n  \"requestor_email\": \"john.doe@jll.com\",\n  \"executive_team\": [\"vp.data@acme.com\", \"cto@acme.com\"],\n  \"configurator_team\": [\"data-eng-team@jll.com\", \"jane.smith@jll.com\"],\n  \"source_workspace_urls\": [\"https://adb-1234567890123456.7.azuredatabricks.net\"],\n  \"source_workspace_ids\": [\"1234567890123456\"]\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/tenants",
+              "host": ["{{base_url}}"],
+              "path": ["api", "tenants"]
+            },
+            "description": "Create a new tenant (business line) in the Delta Share platform. Source workspace IDs are auto-extracted from URLs if not provided."
+          },
+          "response": []
+        },
+        {
+          "name": "Update Tenant",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "X-Workspace-URL",
+                "value": "{{workspace_url}}",
+                "description": "Databricks workspace URL"
+              },
+              {
+                "key": "Ocp-Apim-Subscription-Key",
+                "value": "{{subscription_key}}",
+                "description": "Azure APIM subscription key"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"short_name\": \"ACME-US\",\n  \"requestor_email\": \"new.owner@jll.com\",\n  \"executive_team\": [\"new.vp@acme.com\"],\n  \"configurator_team\": [\"updated-team@jll.com\"],\n  \"source_workspace_urls\": [\"https://adb-9876543210987654.3.azuredatabricks.net\"],\n  \"source_workspace_ids\": [\"9876543210987654\"]\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/tenants/:tenant_name",
+              "host": ["{{base_url}}"],
+              "path": ["api", "tenants", ":tenant_name"],
+              "variable": [
+                {
+                  "key": "tenant_name",
+                  "value": "Acme Corporation",
+                  "description": "Name of the tenant to update"
+                }
+              ]
+            },
+            "description": "Update tenant fields. short_name and requestor_email overwrite; executive_team, configurator_team, and source_workspace_urls are append-only (use _to_remove for removals)."
+          },
+          "response": []
+        },
+        {
+          "name": "Delete Tenant",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "X-Workspace-URL",
+                "value": "{{workspace_url}}",
+                "description": "Databricks workspace URL"
+              },
+              {
+                "key": "Ocp-Apim-Subscription-Key",
+                "value": "{{subscription_key}}",
+                "description": "Azure APIM subscription key"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/tenants/:tenant_name",
+              "host": ["{{base_url}}"],
+              "path": ["api", "tenants", ":tenant_name"],
+              "variable": [
+                {
+                  "key": "tenant_name",
+                  "value": "Acme Corporation",
+                  "description": "Name of the tenant to soft-delete"
+                }
+              ]
+            },
+            "description": "Soft-delete a tenant (business line). The tenant record is marked inactive via SCD Type 2 versioning."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Regions",
+      "item": [
+        {
+          "name": "List Tenant Regions",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Workspace-URL",
+                "value": "{{workspace_url}}",
+                "description": "Databricks workspace URL"
+              },
+              {
+                "key": "Ocp-Apim-Subscription-Key",
+                "value": "{{subscription_key}}",
+                "description": "Azure APIM subscription key"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/tenants/:tenant_name/regions",
+              "host": ["{{base_url}}"],
+              "path": ["api", "tenants", ":tenant_name", "regions"],
+              "variable": [
+                {
+                  "key": "tenant_name",
+                  "value": "Acme Corporation",
+                  "description": "Name of the tenant"
+                }
+              ]
+            },
+            "description": "List all region mappings (AM/EMEA -> workspace URL) for a tenant."
+          },
+          "response": []
+        },
+        {
+          "name": "Create Tenant Region",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Workspace-URL",
+                "value": "{{workspace_url}}",
+                "description": "Databricks workspace URL"
+              },
+              {
+                "key": "Ocp-Apim-Subscription-Key",
+                "value": "{{subscription_key}}",
+                "description": "Azure APIM subscription key"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"region\": \"AM\",\n  \"workspace_url\": \"https://adb-1234567890123456.7.azuredatabricks.net\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/tenants/:tenant_name/regions",
+              "host": ["{{base_url}}"],
+              "path": ["api", "tenants", ":tenant_name", "regions"],
+              "variable": [
+                {
+                  "key": "tenant_name",
+                  "value": "Acme Corporation",
+                  "description": "Name of the tenant"
+                }
+              ]
+            },
+            "description": "Add a region mapping for a tenant. Maps a region code (AM or EMEA) to a Databricks workspace URL."
+          },
+          "response": []
+        },
+        {
+          "name": "Update Tenant Region",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "X-Workspace-URL",
+                "value": "{{workspace_url}}",
+                "description": "Databricks workspace URL"
+              },
+              {
+                "key": "Ocp-Apim-Subscription-Key",
+                "value": "{{subscription_key}}",
+                "description": "Azure APIM subscription key"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"workspace_url\": \"https://adb-9876543210987654.3.azuredatabricks.net\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/tenants/:tenant_name/regions/:region",
+              "host": ["{{base_url}}"],
+              "path": ["api", "tenants", ":tenant_name", "regions", ":region"],
+              "variable": [
+                {
+                  "key": "tenant_name",
+                  "value": "Acme Corporation",
+                  "description": "Name of the tenant"
+                },
+                {
+                  "key": "region",
+                  "value": "AM",
+                  "description": "Region code (AM or EMEA)"
+                }
+              ]
+            },
+            "description": "Update the workspace URL for a tenant's region mapping."
+          },
+          "response": []
+        },
+        {
+          "name": "Delete Tenant Region",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "X-Workspace-URL",
+                "value": "{{workspace_url}}",
+                "description": "Databricks workspace URL"
+              },
+              {
+                "key": "Ocp-Apim-Subscription-Key",
+                "value": "{{subscription_key}}",
+                "description": "Azure APIM subscription key"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/tenants/:tenant_name/regions/:region",
+              "host": ["{{base_url}}"],
+              "path": ["api", "tenants", ":tenant_name", "regions", ":region"],
+              "variable": [
+                {
+                  "key": "tenant_name",
+                  "value": "Acme Corporation",
+                  "description": "Name of the tenant"
+                },
+                {
+                  "key": "region",
+                  "value": "AM",
+                  "description": "Region code to soft-delete"
+                }
+              ]
+            },
+            "description": "Soft-delete a tenant region mapping."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Projects",
+      "item": [
+        {
+          "name": "List Projects",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Workspace-URL",
+                "value": "{{workspace_url}}",
+                "description": "Databricks workspace URL"
+              },
+              {
+                "key": "Ocp-Apim-Subscription-Key",
+                "value": "{{subscription_key}}",
+                "description": "Azure APIM subscription key"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/tenants/:tenant_name/projects",
+              "host": ["{{base_url}}"],
+              "path": ["api", "tenants", ":tenant_name", "projects"],
+              "variable": [
+                {
+                  "key": "tenant_name",
+                  "value": "Acme Corporation",
+                  "description": "Name of the tenant"
+                }
+              ]
+            },
+            "description": "List all projects under a tenant."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Project",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Workspace-URL",
+                "value": "{{workspace_url}}",
+                "description": "Databricks workspace URL"
+              },
+              {
+                "key": "Ocp-Apim-Subscription-Key",
+                "value": "{{subscription_key}}",
+                "description": "Azure APIM subscription key"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/tenants/:tenant_name/projects/:project_name",
+              "host": ["{{base_url}}"],
+              "path": ["api", "tenants", ":tenant_name", "projects", ":project_name"],
+              "variable": [
+                {
+                  "key": "tenant_name",
+                  "value": "Acme Corporation",
+                  "description": "Name of the tenant"
+                },
+                {
+                  "key": "project_name",
+                  "value": "Q1 Financial Reporting",
+                  "description": "Name of the project"
+                }
+              ]
+            },
+            "description": "Retrieve a specific project by name under a tenant."
+          },
+          "response": []
+        },
+        {
+          "name": "Create Project",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Workspace-URL",
+                "value": "{{workspace_url}}",
+                "description": "Databricks workspace URL"
+              },
+              {
+                "key": "Ocp-Apim-Subscription-Key",
+                "value": "{{subscription_key}}",
+                "description": "Azure APIM subscription key"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"project_name\": \"Q1 Financial Reporting\",\n  \"description\": \"Quarterly financial data share for Acme Corp analytics team\",\n  \"client\": \"Acme Corporation\",\n  \"requestor_email\": \"john.doe@jll.com\",\n  \"approver\": [\"manager@jll.com\", \"director@jll.com\"],\n  \"configurator\": [\"data.engineer@jll.com\"]\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/tenants/:tenant_name/projects",
+              "host": ["{{base_url}}"],
+              "path": ["api", "tenants", ":tenant_name", "projects"],
+              "variable": [
+                {
+                  "key": "tenant_name",
+                  "value": "Acme Corporation",
+                  "description": "Name of the tenant"
+                }
+              ]
+            },
+            "description": "Create a project under a tenant. The client field is immutable after creation. Approver and configurator lists are append-only."
+          },
+          "response": []
+        },
+        {
+          "name": "Update Project",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "X-Workspace-URL",
+                "value": "{{workspace_url}}",
+                "description": "Databricks workspace URL"
+              },
+              {
+                "key": "Ocp-Apim-Subscription-Key",
+                "value": "{{subscription_key}}",
+                "description": "Azure APIM subscription key"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"description\": \"Updated project scope to include EMEA regions\",\n  \"requestor_email\": \"new.lead@jll.com\",\n  \"approver\": [\"senior.manager@jll.com\"],\n  \"configurator\": [\"data.engineer@jll.com\", \"devops@jll.com\"]\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/tenants/:tenant_name/projects/:project_name",
+              "host": ["{{base_url}}"],
+              "path": ["api", "tenants", ":tenant_name", "projects", ":project_name"],
+              "variable": [
+                {
+                  "key": "tenant_name",
+                  "value": "Acme Corporation",
+                  "description": "Name of the tenant"
+                },
+                {
+                  "key": "project_name",
+                  "value": "Q1 Financial Reporting",
+                  "description": "Name of the project to update"
+                }
+              ]
+            },
+            "description": "Update project fields. Description and requestor_email overwrite; approver and configurator lists are append-only."
+          },
+          "response": []
+        },
+        {
+          "name": "Delete Project",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "X-Workspace-URL",
+                "value": "{{workspace_url}}",
+                "description": "Databricks workspace URL"
+              },
+              {
+                "key": "Ocp-Apim-Subscription-Key",
+                "value": "{{subscription_key}}",
+                "description": "Azure APIM subscription key"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/tenants/:tenant_name/projects/:project_name",
+              "host": ["{{base_url}}"],
+              "path": ["api", "tenants", ":tenant_name", "projects", ":project_name"],
+              "variable": [
+                {
+                  "key": "tenant_name",
+                  "value": "Acme Corporation",
+                  "description": "Name of the tenant"
+                },
+                {
+                  "key": "project_name",
+                  "value": "Q1 Financial Reporting",
+                  "description": "Name of the project to soft-delete"
+                }
+              ]
+            },
+            "description": "Soft-delete a project under a tenant."
+          },
+          "response": []
+        }
+      ]
+    }
+  ]
+}
