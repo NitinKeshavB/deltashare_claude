@@ -5,13 +5,14 @@ from typing import Any
 from typing import Callable
 from typing import Optional
 
+from dbrx_api.monitoring.request_id_context import get_request_id
+from dbrx_api.monitoring.request_id_context import set_request_id
 from fastapi import Request
 from fastapi import Response
 from loguru import logger
 from starlette.middleware.base import BaseHTTPMiddleware
 
-# Context variables to store request-specific data
-request_id_ctx: ContextVar[str] = ContextVar("request_id", default="")
+# Context variables to store request-specific data (request ID: request_id_context)
 client_ip_ctx: ContextVar[str] = ContextVar("client_ip", default="")
 user_identity_ctx: ContextVar[str] = ContextVar("user_identity", default="")
 user_agent_ctx: ContextVar[str] = ContextVar("user_agent", default="")
@@ -39,7 +40,7 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
         """
         # Generate or get request ID
         request_id = request.headers.get("X-Request-ID", self._generate_request_id())
-        request_id_ctx.set(request_id)
+        set_request_id(request_id)
 
         # Get real client IP (Azure Web App headers)
         client_ip = self._get_client_ip(request)
@@ -67,7 +68,7 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
             request_body = await self._get_request_body(request)
             request.state.request_body = request_body
 
-        # Configure logger with context
+        # Loguru context: enriches application traces with ``details`` (see StructuredFormatter)
         with logger.contextualize(
             request_id=request_id,
             client_ip=client_ip,
@@ -77,47 +78,41 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
             referer=request.headers.get("Referer", "direct"),
             origin=request.headers.get("Origin", "unknown"),
         ):
-            # Process request and capture timing
             import time
 
             start_time = time.time()
             response = await call_next(request)
             duration_ms = (time.time() - start_time) * 1000
 
-            # Capture response body
             response_body, response = await self._capture_response_body(response)
 
-            # Check if response contains sensitive information (for status 200)
             if response.status_code == 200 and response_body is not None:
                 if self._contains_sensitive_information(response_body):
-                    # Don't log response body for 200 status if it contains sensitive info
                     response_body = None
 
-            # Log request and response together in a single entry
-            # Use INFO level for normal requests (won't go to PostgreSQL with min_level=WARNING)
-            # Errors/warnings are logged separately at WARNING/ERROR level and will include request/response bodies
+            settings = getattr(request.app.state, "settings", None)
+            app_id = getattr(settings, "dd_service", None) or "deltashare-api"
+            app_name = getattr(request.app, "title", None) or "Delta Share API"
+            host = (request.headers.get("host") or request.url.netloc or "").strip()
+            client_info = (
+                f"user_agent={user_agent}; client_ip={client_ip}; user_identity={user_identity}"
+            )
+
+            # Canonical request log (documentation/logging-structure.md); hyphen key via mapping unpack
             logger.info(
                 f"{request.method} {request.url.path} - {response.status_code}",
-                # Request details
-                method=request.method,
-                path=request.url.path,
-                query_params=str(request.query_params),
-                # Additional structured fields for external tables
-                event_type="http_request",
-                http_method=request.method,
-                url_path=str(request.url.path),
-                url_query=str(request.query_params) if request.query_params else None,
-                http_version=request.scope.get("http_version", "1.1"),
-                content_type=request.headers.get("Content-Type"),
-                content_length=request.headers.get("Content-Length"),
-                request_body=getattr(request.state, "request_body", None),
-                # Response details
-                status_code=response.status_code,
-                http_status=response.status_code,
-                response_time_ms=round(duration_ms, 2),
-                response_content_type=response.headers.get("content-type"),
-                response_content_length=response.headers.get("content-length"),
-                response_body=response_body,
+                **{
+                    "request_log_schema_only": True,
+                    "host": host,
+                    "url": str(request.url),
+                    "request": request_path,
+                    "http_status": response.status_code,
+                    "jll-request-id": request_id,
+                    "elapsed_time": round(duration_ms, 2),
+                    "app_id": app_id,
+                    "app_name": app_name,
+                    "client_info": client_info,
+                },
             )
 
             return response
@@ -427,7 +422,7 @@ def get_request_context() -> dict:
         Dictionary with request context variables
     """
     return {
-        "request_id": request_id_ctx.get(),
+        "request_id": get_request_id(),
         "client_ip": client_ip_ctx.get(),
         "user_identity": user_identity_ctx.get(),
         "user_agent": user_agent_ctx.get(),

@@ -316,7 +316,7 @@ class AzureBlobLogHandler:
                     status_code = int(status_code)
                 except (ValueError, TypeError):
                     status_code = None
-            response_time_ms = extra.get("response_time_ms")
+            response_time_ms = extra.get("response_time_ms") or extra.get("elapsed_time")
             client_ip = extra.get("client_ip")
             user_identity = self._sanitize_sensitive_data(extra.get("user_identity"))
             user_agent = extra.get("user_agent")
@@ -377,6 +377,15 @@ class AzureBlobLogHandler:
                         "request_path",
                         "method",  # Also remove 'method' if present (from middleware)
                         "path",  # Also remove 'path' if present (from middleware)
+                        "request_log_schema_only",
+                        "host",
+                        "url",
+                        "request",
+                        "jll-request-id",
+                        "elapsed_time",
+                        "app_id",
+                        "app_name",
+                        "client_info",
                     )
                 },
             }

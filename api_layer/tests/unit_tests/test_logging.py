@@ -335,6 +335,148 @@ class TestLoggerConfiguration:
         assert mock_logger.add.call_count >= 2
 
 
+class TestStdlibSinkMethod:
+    """Loguru → stdlib bridge must preserve call-site function as ``method``."""
+
+    def test_stdlib_sink_sets_method_from_loguru_function(self):
+        from unittest.mock import MagicMock
+        from unittest.mock import patch
+
+        from dbrx_api.monitoring.logger import _stdlib_sink
+
+        level = MagicMock()
+        level.no = 30
+        msg = MagicMock()
+        msg.record = {
+            "name": "dbrx_api.dependencies",
+            "level": level,
+            "extra": {"error": "cert failed"},
+            "exception": None,
+            "message": "Workspace reachability check failed",
+            "function": "get_workspace_url",
+        }
+        with patch("dbrx_api.monitoring.logger.logging.getLogger") as mock_get_logger:
+            mock_log = MagicMock()
+            mock_get_logger.return_value = mock_log
+            with patch("dbrx_api.monitoring.logger.get_request_id", return_value="-"):
+                _stdlib_sink(msg)
+        mock_log.log.assert_called_once()
+        kwargs = mock_log.log.call_args.kwargs
+        assert kwargs["extra"]["method"] == "get_workspace_url"
+
+    def test_stdlib_sink_keeps_explicit_method_extra(self):
+        from unittest.mock import MagicMock
+        from unittest.mock import patch
+
+        from dbrx_api.monitoring.logger import _stdlib_sink
+
+        level = MagicMock()
+        level.no = 20
+        msg = MagicMock()
+        msg.record = {
+            "name": "x",
+            "level": level,
+            "extra": {"method": "custom_fn"},
+            "exception": None,
+            "message": "m",
+            "function": "ignored",
+        }
+        with patch("dbrx_api.monitoring.logger.logging.getLogger") as mock_get_logger:
+            mock_log = MagicMock()
+            mock_get_logger.return_value = mock_log
+            with patch("dbrx_api.monitoring.logger.get_request_id", return_value="-"):
+                _stdlib_sink(msg)
+        assert mock_log.log.call_args.kwargs["extra"]["method"] == "custom_fn"
+
+
+class TestStructuredFormatter:
+    """Canonical JSON shape per documentation/logging-structure.md."""
+
+    def test_request_log_schema_only_order_and_keys(self):
+        import logging
+
+        from dbrx_api.monitoring.structured_log import StructuredFormatter
+
+        fmt = StructuredFormatter()
+        record = logging.LogRecord(
+            name="dbrx_api.monitoring.request_context",
+            level=logging.INFO,
+            pathname="x.py",
+            lineno=1,
+            msg="GET /api/health - 200",
+            args=(),
+            exc_info=None,
+        )
+        record.created = 1_700_000_000.0
+        record.request_log_schema_only = True
+        record.host = "testserver"
+        record.url = "http://testserver/api/health"
+        record.request = "GET /api/health"
+        record.http_status = 200
+        setattr(record, "jll-request-id", "abc-123")
+        record.elapsed_time = 2.5
+        record.app_id = "deltashare-api"
+        record.app_name = "Delta Share API"
+        record.client_info = "user_agent=curl; client_ip=127.0.0.1; user_identity=anonymous"
+
+        line = fmt.format(record)
+        data = json.loads(line)
+        assert list(data.keys()) == [
+            "timestamp",
+            "host",
+            "url",
+            "request",
+            "http_status",
+            "jll-request-id",
+            "elapsed_time",
+            "app_id",
+            "app_name",
+            "client_info",
+        ]
+        assert data["http_status"] == 200
+        assert data["jll-request-id"] == "abc-123"
+
+    def test_application_trace_canonical_plus_flat_extras(self):
+        import logging
+
+        from dbrx_api.monitoring.structured_log import StructuredFormatter
+
+        fmt = StructuredFormatter()
+        record = logging.LogRecord(
+            name="dbrx_api.main",
+            level=logging.INFO,
+            pathname="main.py",
+            lineno=10,
+            msg="Configuration loaded successfully",
+            args=(),
+            exc_info=None,
+        )
+        record.created = 1_700_000_000.0
+        record.threadName = "MainThread"
+        record.funcName = "create_app"
+        setattr(record, "jll-request-id", "req-xyz")
+        record.client_id_set = True
+        record.account_id_set = True
+
+        line = fmt.format(record)
+        data = json.loads(line)
+        assert list(data.keys())[:7] == [
+            "timestamp",
+            "thread",
+            "severity",
+            "logger",
+            "method",
+            "jll-request-id",
+            "message",
+        ]
+        assert data["severity"] == "INFO"
+        assert data["logger"] == "dbrx_api.main"
+        assert data["message"] == "Configuration loaded successfully"
+        assert "details" not in data
+        assert data["account_id_set"] is True
+        assert data["client_id_set"] is True
+
+
 class TestIntegrationLogging:
     """Integration tests for logging with API."""
 

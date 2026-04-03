@@ -2,14 +2,16 @@ import json
 import logging
 import sys
 import traceback
+from typing import Any
 from typing import Optional
 
 import loguru
+from dbrx_api.monitoring.request_id_context import get_request_id
+from dbrx_api.monitoring.structured_log import StructuredFormatter
 from fastapi import Request
 from fastapi import Response
 from loguru import logger
 
-# Import handlers at module level for testing
 try:
     from dbrx_api.monitoring.azure_blob_handler import AzureBlobLogHandler
 except ImportError:
@@ -20,21 +22,107 @@ try:
 except ImportError:
     PostgreSQLLogHandler = None
 
-try:
-    from dbrx_api.monitoring.datadog_handler import DatadogLogHandler
+_azure_blob_handler: Optional[Any] = None
+_postgresql_handler: Optional[Any] = None
 
-    DATADOG_AVAILABLE = True
-except ImportError:
-    DatadogLogHandler = None
-    DATADOG_AVAILABLE = False
+# LogRecord reserved names — cannot be passed in logging.Logger.log(..., extra=).
+_LOGRECORD_RESERVED = frozenset(
+    logging.LogRecord(
+        name="",
+        level=0,
+        pathname="",
+        lineno=0,
+        msg="",
+        args=(),
+        exc_info=None,
+    ).__dict__.keys()
+) | frozenset({"message"})
 
-# Global handlers for cleanup
-_azure_blob_handler: Optional[any] = None
-_postgresql_handler: Optional[any] = None
-_datadog_handler: Optional[any] = None
+
+class _FlushingStreamHandler(logging.StreamHandler):
+    def emit(self, record: logging.LogRecord) -> None:
+        super().emit(record)
+        self.flush()
 
 
-# Loggers configuration runs at the start of the application -- src/files_api/__init__.py
+def _sanitize_stdlib_extra(extra: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in (extra or {}).items():
+        if k in _LOGRECORD_RESERVED:
+            out[f"extra_{k}"] = v
+        else:
+            out[k] = v
+    return out
+
+
+def _loguru_level_to_logging(levelno: int) -> int:
+    if levelno >= 50:
+        return logging.CRITICAL
+    if levelno >= 40:
+        return logging.ERROR
+    if levelno >= 30:
+        return logging.WARNING
+    if levelno >= 20:
+        return logging.INFO
+    return logging.DEBUG
+
+
+def _stdlib_sink(message: Any) -> None:
+    """Forward Loguru records to stdlib so StructuredFormatter emits EDP JSON on stdout."""
+    record = message.record
+    log = logging.getLogger(record["name"])
+    lvl = _loguru_level_to_logging(record["level"].no)
+    extra = _sanitize_stdlib_extra(dict(record["extra"]))
+    # Stdlib LogRecord.funcName would be ``_stdlib_sink``; preserve the real call site from Loguru.
+    if "method" not in extra:
+        caller_fn = record.get("function")
+        if caller_fn:
+            extra["method"] = caller_fn
+    rid = get_request_id()
+    if rid and rid != "-":
+        extra.setdefault("jll-request-id", rid)
+    exc = record["exception"]
+    msg = str(record["message"])
+    try:
+        if exc:
+            log.log(lvl, msg, extra=extra, exc_info=exc)
+        else:
+            log.log(lvl, msg, extra=extra)
+    except (TypeError, ValueError, KeyError):
+        log.log(lvl, msg)
+
+
+def _parse_log_level(name: str) -> int:
+    level = logging.getLevelNamesMapping().get(name.upper())
+    if level is not None:
+        return level
+    return logging.INFO
+
+
+def _ensure_structured_stdout(log_level: int) -> None:
+    root = logging.getLogger()
+    has_structured = any(isinstance(getattr(h, "formatter", None), StructuredFormatter) for h in root.handlers)
+    if not has_structured:
+        handler = _FlushingStreamHandler(sys.stdout)
+        handler.setFormatter(StructuredFormatter())
+        root.addHandler(handler)
+    root.setLevel(log_level)
+
+
+def _format_loguru_blob_line(record: "loguru.Record") -> str:
+    extra = record["extra"]
+    extra_s = json.dumps(extra, default=str) if extra else "{}"
+    base = (
+        f"{record['time'].strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]} | "
+        f"{record['level'].name:<8} | {record['name']}:{record['function']}:{record['line']} | "
+        f"{record['message']} | {extra_s}"
+    )
+    if record["exception"]:
+        st = get_formatted_stacktrace(record["exception"], replace_newline_character_with_carriage_return=False)
+        return base + "\n" + st
+    return base + "\n"
+
+
 def configure_logger(
     dd_service: str,
     enable_blob_logging: bool = False,
@@ -46,53 +134,61 @@ def configure_logger(
     postgresql_connection_string: Optional[str] = None,
     postgresql_table: str = "application_logs",
     postgresql_min_level: str = "WARNING",
-    enable_datadog_logging: bool = False,
-    dd_api_key: Optional[str] = None,
     dd_env: Optional[str] = None,
-):
-    """
-    Configure loguru logger with multiple sinks.
+    log_level: str = "INFO",
+    splunk_hec_token: Optional[str] = None,
+    splunk_host: str = "https://http-inputs-jll.splunkcloud.com",
+    splunk_source: Optional[str] = None,
+    splunk_sourcetype: str = "edp-api-sdk",
+    splunk_ssl_verify: bool = False,
+) -> None:
+    """Wire Loguru to stdlib JSON stdout, optional Splunk HEC, Azure/PostgreSQL sinks."""
+    global _azure_blob_handler, _postgresql_handler
 
-    Args:
-        dd_service: Datadog service name (required, should be passed from settings)
-        enable_blob_logging: Enable Azure Blob Storage logging
-        azure_storage_url: Azure Storage Account URL
-        azure_storage_sas_url: Azure Storage SAS URL for authentication
-        azure_storage_connection_string: Azure Storage connection string (fallback between SAS URL and managed identity)
-        blob_container: Blob container name for logs
-        enable_postgresql_logging: Enable PostgreSQL logging
-        postgresql_connection_string: PostgreSQL connection string
-        postgresql_table: PostgreSQL table name for logs
-        postgresql_min_level: Minimum log level for PostgreSQL
-        enable_datadog_logging: Enable Datadog logging
-        dd_api_key: Datadog API key (required if enable_datadog_logging is True)
-        dd_env: Environment name for Datadog (optional, auto-detected if not provided)
-    """
-    global _azure_blob_handler, _postgresql_handler, _datadog_handler
-
-    # Suppress verbose Azure SDK logging
     logging.getLogger("azure").setLevel(logging.WARNING)
     logging.getLogger("azure.identity").setLevel(logging.ERROR)
     logging.getLogger("azure.core").setLevel(logging.ERROR)
     logging.getLogger("azure.core.pipeline.policies").setLevel(logging.ERROR)
 
-    logger.remove()  # remove the default logger
+    level_int = _parse_log_level(log_level)
+    _ensure_structured_stdout(level_int)
 
-    # Add stdout handler (always enabled for console output)
-    # Flush after every write so background asyncio tasks (queue consumer) appear in Azure's log stream.
-    def _flushing_stdout(message):
-        sys.stdout.write(message)
-        sys.stdout.flush()
+    splunk_log = logging.getLogger(__name__)
+    token_ok = bool(splunk_hec_token and splunk_hec_token.strip())
+    if token_ok:
+        try:
+            from dbrx_api.monitoring.forwarding import install_splunk_forwarder
+            from dbrx_api.monitoring.splunk import initialize_splunk_logger
+
+            initialize_splunk_logger(
+                hec_token=splunk_hec_token.strip(),
+                host=splunk_host,
+                source=splunk_source or "",
+                sourcetype=splunk_sourcetype,
+                ssl_verify=splunk_ssl_verify,
+            )
+            install_splunk_forwarder()
+            splunk_log.info(
+                "Splunk HEC forwarding initialized (host=%s, source=%s, sourcetype=%s)",
+                splunk_host,
+                (splunk_source or "").strip(),
+                splunk_sourcetype,
+            )
+        except ValueError as e:
+            splunk_log.warning("Splunk HEC not started (app continues): %s", e)
+        except Exception as e:
+            splunk_log.warning("Splunk HEC not started (app continues): %s", e, exc_info=True)
+    else:
+        splunk_log.info("Splunk HEC forwarding disabled (no splunk_hec_token)")
+
+    logger.remove()
 
     logger.add(
-        sink=_flushing_stdout,
+        sink=_stdlib_sink,
         diagnose=False,
-        format="<green>{time:YYYY-MM-DD HH:mm:ss.SSS}</green> | <level>{level: <8}</level> | <cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> | <bold><white>{message}</white></bold> | <dim>{extra}</dim> {stacktrace}",
-        filter=process_log_record,
+        level=log_level,
     )
 
-    # Add Azure Blob Storage handler if enabled
-    # Auth priority: SAS URL > connection string > managed identity (handled inside AzureBlobLogHandler)
     has_blob_auth = azure_storage_sas_url or azure_storage_connection_string or azure_storage_url
     if enable_blob_logging and has_blob_auth:
         try:
@@ -107,7 +203,7 @@ def configure_logger(
                 )
                 logger.add(
                     sink=_azure_blob_handler.sink,
-                    format="{message}",
+                    format=_format_loguru_blob_line,
                     level="INFO",
                 )
                 logger.info(
@@ -125,7 +221,6 @@ def configure_logger(
             connection_string_provided=bool(azure_storage_connection_string),
         )
 
-    # Add PostgreSQL handler if enabled
     if enable_postgresql_logging and postgresql_connection_string:
         try:
             if PostgreSQLLogHandler is None:
@@ -137,13 +232,10 @@ def configure_logger(
                     min_level=postgresql_min_level,
                 )
 
-                # NOTE: Pool is initialized lazily on first log write to ensure
-                # it's created in FastAPI's event loop, not during app startup.
-
                 logger.add(
                     sink=_postgresql_handler.sink,
-                    format="{message}",  # Let the handler format the message
-                    level=postgresql_min_level,  # Only log critical messages to database
+                    format=_format_loguru_blob_line,
+                    level=postgresql_min_level,
                 )
                 logger.info(
                     "PostgreSQL logging enabled (pool will initialize on first log)",
@@ -153,59 +245,8 @@ def configure_logger(
         except Exception as e:
             logger.warning(f"Failed to initialize PostgreSQL logging: {e}")
 
-    # Add Datadog handler if enabled
-    if enable_datadog_logging and dd_api_key:
-        try:
-            if DatadogLogHandler is None:
-                logger.warning("DatadogLogHandler not available - Datadog logging disabled")
-            else:
-                _datadog_handler = DatadogLogHandler(
-                    api_key=dd_api_key,
-                    service_name=dd_service,
-                    env=dd_env,
-                )
-                logger.add(
-                    sink=_datadog_handler.sink,
-                    format="{message}",
-                    level="INFO",
-                )
-                logger.info(
-                    "Datadog logging enabled",
-                    env=dd_env or "unknown",
-                )
-        except Exception as e:
-            # Log error but don't crash application - continue without Datadog logging
-            logger.error(f"Failed to initialize Datadog logging: {e}", exc_info=True)
-
-
-def process_log_record(record: "loguru.Record") -> "loguru.Record":
-    r"""
-    Inject transformed metadata into each log record before they are passed to the formatter.
-
-    For instance,
-
-    1. Serialize the "extra" field to JSON so that renders nicely in CloudWatch logs.
-    2. For error logs, add a traceback with \r instead of \n so that CloudWatch does not
-       split the traceback into multiple log events.
-    """
-    extra = record["extra"]
-
-    # serialize "extra" field to JSON
-    if extra:
-        record["extra"] = json.dumps(extra, default=str)
-
-    # add stacktrace to log record
-    record["stacktrace"] = ""
-    if record["exception"]:
-        err = record["exception"]
-        stacktrace = get_formatted_stacktrace(err, replace_newline_character_with_carriage_return=True)
-        record["stacktrace"] = stacktrace
-
-    return record
-
 
 def get_formatted_stacktrace(loguru_record_exception, replace_newline_character_with_carriage_return: bool) -> str:
-    """Get the formatted stacktrace for the current exception."""
     exc_type, exc_value, exc_traceback = loguru_record_exception
     stacktrace_: list[str] = traceback.format_exception(exc_type, exc_value, exc_traceback)
     stacktrace: str = "".join(stacktrace_)
@@ -215,24 +256,22 @@ def get_formatted_stacktrace(loguru_record_exception, replace_newline_character_
 
 
 def log_request_info(request: Request):
-    """Log the request info."""
     request_info = {
         "method": request.method,
         "path": request.url.path,
         "query_params": dict(request.query_params.items()),
         "path_params": dict(request.path_params.items()),
-        "headers": dict(request.headers.items()),  # note: logging headers can leak secrets
+        "headers": dict(request.headers.items()),
         "base_url": str(request.base_url),
         "url": str(request.url),
         "client": str(request.client),
         "server": str(request.scope.get("server", "unknown")),
-        "cookies": dict(request.cookies.items()),  # note: logging cookies can leak secrets
+        "cookies": dict(request.cookies.items()),
     }
     logger.debug("Request received", http_request=request_info)
 
 
 def log_response_info(response: Response):
-    """Log the response info."""
     response_info = {
         "status_code": response.status_code,
         "headers": dict(response.headers.items()),

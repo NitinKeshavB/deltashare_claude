@@ -456,6 +456,16 @@ class PostgreSQLLogHandler:
                     "request_path",
                     "method",  # Also remove 'method' if present (from middleware)
                     "path",  # Also remove 'path' if present (from middleware)
+                    # Canonical request log fields (StructuredFormatter / middleware)
+                    "request_log_schema_only",
+                    "host",
+                    "url",
+                    "request",
+                    "jll-request-id",
+                    "elapsed_time",
+                    "app_id",
+                    "app_name",
+                    "client_info",
                 )
             }
 
