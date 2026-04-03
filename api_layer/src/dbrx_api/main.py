@@ -54,12 +54,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Initialize settings from environment variables
     settings = settings or Settings()
 
-    _dd_env = os.getenv("ENVIRONMENT")
+    _deployment_env = os.getenv("ENVIRONMENT", "").strip() or None
 
     if settings.enable_datadog_apm:
         enable_datadog_apm(
             dd_service=settings.dd_service,
-            dd_env=_dd_env or "",
             dd_api_key=settings.dd_api_key or "",
         )
 
@@ -74,7 +73,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         postgresql_connection_string=settings.postgresql_connection_string,
         postgresql_table=settings.postgresql_log_table,
         postgresql_min_level=settings.postgresql_min_log_level,
-        dd_env=_dd_env,
+        dd_env=_deployment_env,
         log_level=os.getenv("LOG_LEVEL", "INFO"),
         splunk_hec_token=settings.splunk_hec_token,
         splunk_host=settings.splunk_host,

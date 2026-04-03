@@ -110,7 +110,10 @@ class Settings(BaseSettings):
     """Service name for Datadog APM (ddtrace) and Splunk source default; not used for log HTTP intake."""
 
     enable_datadog_apm: bool = False
-    """When True and dd_service is set, call ddtrace.patch_all() at startup (requires [datadog] extra: ddtrace)."""
+    """When True and dd_service is set, call ddtrace.patch_all() at startup (requires [datadog] extra: ddtrace).
+
+    Trace ``env`` is taken from the ``ENVIRONMENT`` process variable only (see ``monitoring/apm.py``), not ``DD_ENV``.
+    """
 
     # Splunk HEC (structured JSON events; same shape as dbrx_api.monitoring.structured_log.StructuredFormatter)
     splunk_hec_token: Optional[str] = None

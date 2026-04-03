@@ -41,7 +41,7 @@ async def main():
         postgresql_min_level=settings.postgresql_min_log_level,
         enable_datadog_logging=settings.enable_datadog_logging,
         dd_api_key=settings.dd_api_key,
-        dd_env=os.getenv("ENVIRONMENT"),
+        dd_env=os.getenv("ENVIRONMENT", "").strip() or None,
     )
 
     logger.info("Queue worker starting", pid=os.getpid())

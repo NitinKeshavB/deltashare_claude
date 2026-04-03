@@ -1,4 +1,9 @@
-"""Datadog APM (tracing) via ddtrace. Call enable_datadog_apm() once at application startup."""
+"""Datadog APM (tracing) via ddtrace. Call enable_datadog_apm() once at application startup.
+
+Deployment environment for trace tagging is ``ENVIRONMENT`` only (e.g. ``dev`` / ``prod``).
+When non-empty, it is copied into ``DD_ENV`` so ddtrace and the agent see the standard variable.
+Do not use ``DD_ENV`` as a separate source of truth for this application.
+"""
 
 from __future__ import annotations
 
@@ -11,7 +16,6 @@ logger = logging.getLogger(__name__)
 def enable_datadog_apm(
     *,
     dd_service: str | None = None,
-    dd_env: str | None = None,
     dd_trace_enabled: bool | None = None,
     dd_api_key: str | None = None,
 ) -> bool:
@@ -20,7 +24,7 @@ def enable_datadog_apm(
     Returns True if ddtrace was patched, False if ddtrace is not installed or service name is unset.
     """
     service = dd_service if dd_service is not None else os.getenv("DD_SERVICE", "")
-    env = dd_env if dd_env is not None else os.getenv("DD_ENV", "")
+    env = os.getenv("ENVIRONMENT", "").strip()
     trace_enabled = (
         dd_trace_enabled
         if dd_trace_enabled is not None
