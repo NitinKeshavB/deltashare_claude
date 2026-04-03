@@ -444,13 +444,15 @@ CREATE TABLE IF NOT EXISTS deltashare.pipelines (
     target_table            VARCHAR(500) NOT NULL,            -- Fully qualified target (catalog.schema.table)
     scd_type                VARCHAR(20) DEFAULT '2',          -- 1, 2, or full_refresh
     key_columns             VARCHAR(500),                     -- Comma-separated, required for SCD2
-    schedule_type           VARCHAR(20) NOT NULL,             -- CRON or CONTINUOUS
+    schedule_type           VARCHAR(20) NOT NULL,             -- CRON | CONTINUOUS | PAUSED | DELETED
     cron_expression         VARCHAR(100),
     cron_timezone           VARCHAR(100) DEFAULT 'UTC',
     notification_list       JSONB DEFAULT '{}'::jsonb,        -- {"on_start": [...], "on_success": [...], "on_failure": [...]}
     tags                    JSONB DEFAULT '{}'::jsonb,
     serverless              BOOLEAN DEFAULT false,
     cluster_config          JSONB DEFAULT NULL,               -- Cluster configuration (NULL for serverless)
+    pre_continuous_serverless BOOLEAN DEFAULT NULL,           -- Snapshot before API continuous=true; NULL = none
+    pre_continuous_cluster_config JSONB DEFAULT NULL,       -- Cluster snapshot when pre_continuous_serverless=false
     request_source          VARCHAR(50) DEFAULT NULL,        -- Origin: share_pack, api, sync
 
     is_deleted              BOOLEAN NOT NULL DEFAULT false,

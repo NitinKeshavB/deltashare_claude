@@ -11,6 +11,9 @@ from typing import List
 from typing import Optional
 from typing import Union
 
+from dbrx_api.jobs.email_notification_types import normalize_email_notification_types
+from dbrx_api.jobs.email_notification_types import normalize_notification_dict_keys
+from dbrx_api.workflow.pipeline_continuous import pipeline_effective_continuous_from_parts
 from pydantic import BaseModel
 from pydantic import Field
 from pydantic import field_validator
@@ -387,44 +390,35 @@ class PipelineConfig(BaseModel):
         populate_by_name = True  # Allow both 'description' and 'comment'
 
     @model_validator(mode="after")
-    def validate_continuous_requires_serverless(self) -> "PipelineConfig":
-        """Continuous mode is only supported on serverless pipelines."""
-        if self.continuous and not self.serverless:
-            raise ValueError(
-                "continuous=True requires serverless=True. " "Cluster pipelines do not support continuous mode."
-            )
-        return self
-
-    @model_validator(mode="after")
     def validate_reuse_relaxes_schedule(self) -> "PipelineConfig":
         """When reuse=True, schedule/notification/compute fields are ignored (pipeline already exists)."""
         if self.reuse:
             return self
         return self
 
-    @field_validator("notification_type")
-    @classmethod
-    def validate_notification_type(cls, v: List[str]) -> List[str]:
-        """Validate notification types are valid event types."""
-        allowed = {"start", "failure", "success"}
-        invalid = [t for t in v if t not in allowed]
-        if invalid:
-            raise ValueError(f"Invalid notification_type(s): {invalid}. Allowed: {sorted(allowed)}")
-        return v
+    @model_validator(mode="after")
+    def normalize_notification_type_values(self) -> "PipelineConfig":
+        """Normalize ``notification_type`` to ``on_*`` (runs for defaults and user input)."""
+        try:
+            normalized = normalize_email_notification_types(self.notification_type)
+        except ValueError as exc:
+            raise ValueError(str(exc)) from exc
+        self.notification_type = normalized
+        return self
 
     @field_validator("notification_to_add")
     @classmethod
     def validate_notification_to_add(
         cls, v: Optional[Union[List[str], Dict[str, List[str]]]]
     ) -> Optional[Union[List[str], Dict[str, List[str]]]]:
-        """Validate notification_to_add. Accepts list or dict keyed by event type."""
+        """Validate notification_to_add. Accepts list or dict keyed by event type (short or on_* keys)."""
         if v is None:
             return v
         if isinstance(v, dict):
-            allowed_keys = {"on_failure", "on_start", "on_success"}
-            invalid = [k for k in v if k not in allowed_keys]
-            if invalid:
-                raise ValueError(f"Invalid notification_to_add key(s): {invalid}. Allowed: {sorted(allowed_keys)}")
+            try:
+                return normalize_notification_dict_keys(v)
+            except ValueError as exc:
+                raise ValueError(str(exc)) from exc
         return v
 
     @field_validator("notification_to_remove")
@@ -432,14 +426,14 @@ class PipelineConfig(BaseModel):
     def validate_notification_to_remove(
         cls, v: Optional[Union[List[str], Dict[str, List[str]]]]
     ) -> Optional[Union[List[str], Dict[str, List[str]]]]:
-        """Validate notification_to_remove. Accepts list or dict keyed by event type."""
+        """Validate notification_to_remove. Accepts list or dict keyed by event type (short or on_* keys)."""
         if v is None:
             return v
         if isinstance(v, dict):
-            allowed_keys = {"on_failure", "on_start", "on_success"}
-            invalid = [k for k in v if k not in allowed_keys]
-            if invalid:
-                raise ValueError(f"Invalid notification_to_remove key(s): {invalid}. Allowed: {sorted(allowed_keys)}")
+            try:
+                return normalize_notification_dict_keys(v)
+            except ValueError as exc:
+                raise ValueError(str(exc)) from exc
         return v
 
     @field_validator("name_prefix")
@@ -556,6 +550,23 @@ class PipelineConfig(BaseModel):
 
         return self
 
+    @model_validator(mode="after")
+    def coerce_serverless_for_continuous_share_pack(self) -> "PipelineConfig":
+        """Continuous intent (flag or schedule) requires serverless; coerce instead of failing."""
+        if self.reuse:
+            return self
+        eff = pipeline_effective_continuous_from_parts(
+            continuous=self.continuous,
+            schedule=self.schedule,
+            reuse=False,
+        )
+        if eff and not self.serverless:
+            self.serverless = True
+            self.cluster_config = None
+        if eff and not self.continuous:
+            self.continuous = True
+        return self
+
 
 class ShareConfig(BaseModel):
     """Share configuration with assets, recipients, and pipelines."""
@@ -652,7 +663,7 @@ class ShareConfig(BaseModel):
 
         Checks:
         1. recipients_to_add vs recipients_to_remove (explicit approach conflict)
-        2. recipients vs recipients_to_remove (declarative vs explicit conflict)
+        2. recipients vs recipients_to_remove (forbidden combination — use recipients_to_add)
         """
         # Check 1: Explicit approach conflict (recipients_to_add vs recipients_to_remove)
         if self.recipients_to_add and self.recipients_to_remove:
@@ -675,28 +686,23 @@ class ShareConfig(BaseModel):
                     f"You cannot add and remove the same recipient in a single operation."
                 )
 
-        # Check 2: Declarative vs explicit conflict (recipients vs recipients_to_remove)
-        if self.recipients and self.recipients_to_remove:
-            # Normalize recipient names
-            recipients_declarative = {name.strip().lower() for name in self.recipients if name.strip()}
-            recipients_to_remove = {name.strip().lower() for name in self.recipients_to_remove if name.strip()}
-
-            # Find conflicting recipients
-            conflicting_recipients = recipients_declarative & recipients_to_remove
-
-            if conflicting_recipients:
-                conflicting_list = sorted(conflicting_recipients)
-                raise ValueError(
-                    f"Share '{self.name}': Same recipient(s) cannot be in both "
-                    f"'recipients' (declarative) and 'recipients_to_remove' (explicit).\n"
-                    f"  Conflicting recipients: {', '.join(conflicting_list)}\n\n"
-                    f"This is a logical conflict:\n"
-                    f"  - 'recipients' declares: \"The share SHOULD HAVE these recipients\"\n"
-                    f"  - 'recipients_to_remove' says: \"REMOVE these recipients from the share\"\n\n"
-                    f"Please choose one approach:\n"
-                    f"  - DECLARATIVE: Use 'recipients' to specify the complete desired state (remove conflicting recipient from this list to delete it)\n"
-                    f"  - EXPLICIT: Use 'recipients_to_add' and 'recipients_to_remove' for incremental changes (don't use 'recipients' field)"
-                )
+        # Check 2: recipients + recipients_to_remove is never valid (runtime ignores remove on declarative path)
+        has_declarative_recipients = any(str(n).strip() for n in self.recipients)
+        has_recipients_to_remove = any(str(n).strip() for n in self.recipients_to_remove)
+        if has_declarative_recipients and has_recipients_to_remove:
+            raise ValueError(
+                f"Share '{self.name}': Cannot use 'recipients' together with 'recipients_to_remove'. "
+                f"These fields are not supported in combination — detach operations only run when you use "
+                f"the explicit recipient lists.\n\n"
+                f"Fix: replace 'recipients' with 'recipients_to_add' and list every recipient that should "
+                f"remain on or be added to the share; keep 'recipients_to_remove' for names to detach.\n\n"
+                f"Example:\n"
+                f"  recipients_to_add:\n"
+                f"    - recipient_a\n"
+                f"    - recipient_b\n"
+                f"  recipients_to_remove:\n"
+                f"    - recipient_to_detach"
+            )
 
         return self
 

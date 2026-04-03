@@ -18,6 +18,7 @@ from dbrx_api.jobs.dbrx_jobs import update_job_timezone as update_job_timezone_s
 from dbrx_api.schemas.schemas import AddJobNotificationsRequest
 from dbrx_api.schemas.schemas import CreateMergeFullRefreshRequest
 from dbrx_api.schemas.schemas import CreateMergeIncrementalRequest
+from dbrx_api.schemas.schemas import MergeJobEmailNotificationModel
 from dbrx_api.schemas.schemas import PauseJobScheduleRequest
 from dbrx_api.schemas.schemas import RemoveJobNotificationsRequest
 from dbrx_api.schemas.schemas import UpdateJobCronRequest
@@ -35,6 +36,126 @@ from fastapi.responses import JSONResponse
 from loguru import logger
 
 ROUTER_DBRX_JOBS = APIRouter(tags=["Jobs"])
+
+
+def _notification_list_struct_for_job_create(
+    notifications: MergeJobEmailNotificationModel | None,
+) -> dict[str, list[str]]:
+    """Build ``notification_list`` for ``deltashare.jobs`` from create-body notifications.
+
+    Uses the same event-type tokens as ``MergeJobEmailNotificationModel`` and
+    ``dbrx_jobs._build_email_notifications`` (``on_success``, ``on_failure``, ``on_start``).
+    """
+    if not notifications or not notifications.email_notifications:
+        return {}
+    emails = list(notifications.email_notifications)
+    types = notifications.email_notification_type or ["on_failure", "on_start"]
+    return {
+        "on_success": list(emails) if "on_success" in types else [],
+        "on_failure": list(emails) if "on_failure" in types else [],
+        "on_start": list(emails) if "on_start" in types else [],
+    }
+
+
+# =============================================================================
+# DB Sync Helpers
+# =============================================================================
+
+
+async def _sync_job_create_to_db(
+    request: Request,
+    response: Response,
+    job_name: str,
+    databricks_job_id: str,
+    source_asset: str,
+    target_asset: str,
+    job_type: str,
+    load_strategy: str,
+    *,
+    key_columns: str = "",
+    watermark_column: str = "",
+    schedule_type: str | None = None,
+    cron_expression: str | None = None,
+    cron_timezone: str | None = None,
+    serverless: bool = True,
+    cluster_config: dict | None = None,
+    tags: dict | None = None,
+    notification_list: dict | None = None,
+    source_schema: str | None = None,
+) -> None:
+    """Persist a newly created job to the workflow DB (best-effort)."""
+    if not (hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None):
+        return
+    try:
+        from dbrx_api.workflow.db.repository_job import JobRepository
+
+        repo = JobRepository(request.app.state.domain_db_pool.pool)
+        await repo.create_or_upsert_from_api(
+            job_name=job_name,
+            databricks_job_id=databricks_job_id,
+            source_asset=source_asset,
+            target_asset=target_asset,
+            job_type=job_type,
+            load_strategy=load_strategy,
+            key_columns=key_columns,
+            watermark_column=watermark_column,
+            schedule_type=schedule_type,
+            cron_expression=cron_expression,
+            cron_timezone=cron_timezone,
+            serverless=serverless,
+            cluster_config=cluster_config,
+            tags=tags,
+            notification_list=notification_list,
+            source_schema=source_schema,
+            created_by="api",
+        )
+        logger.info("Synced job create to workflow DB", job_name=job_name, databricks_job_id=databricks_job_id)
+    except Exception as db_err:
+        logger.warning(
+            "Failed to sync job create to workflow DB (Databricks create succeeded)",
+            job_name=job_name,
+            error=str(db_err),
+        )
+        response.headers["X-DB-Sync-Status"] = "failed"
+
+
+async def _sync_job_update_to_db(
+    request: Request,
+    response: Response,
+    job_name: str,
+    databricks_job_id: str,
+    *,
+    cron_expression: str | None = None,
+    cron_timezone: str | None = None,
+    schedule_type: str | None = None,
+    notification_list: dict | None = None,
+    tags: dict | None = None,
+) -> None:
+    """Sync a job schedule/notification update to the workflow DB (best-effort)."""
+    if not (hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None):
+        return
+    try:
+        from dbrx_api.workflow.db.repository_job import JobRepository
+
+        repo = JobRepository(request.app.state.domain_db_pool.pool)
+        await repo.update_schedule_from_api(
+            job_name=job_name,
+            databricks_job_id=databricks_job_id,
+            cron_expression=cron_expression,
+            cron_timezone=cron_timezone,
+            schedule_type=schedule_type,
+            notification_list=notification_list,
+            tags=tags,
+            created_by="api",
+        )
+        logger.info("Synced job update to workflow DB", job_name=job_name)
+    except Exception as db_err:
+        logger.warning(
+            "Failed to sync job update to workflow DB (Databricks update succeeded)",
+            job_name=job_name,
+            error=str(db_err),
+        )
+        response.headers["X-DB-Sync-Status"] = "failed"
 
 
 # =============================================================================
@@ -263,6 +384,38 @@ async def create_merge_incremental_pipeline(
         workspace_url=workspace_url,
     )
 
+    # Target collision check: ensure no other job or pipeline writes to same target
+    _target_fqn = configuration_dict.get("sync.target_table", "")
+    if _target_fqn and hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None:
+        try:
+            from dbrx_api.workflow.db.repository_job import JobRepository as _JobRepo
+            from dbrx_api.workflow.db.repository_pipeline import PipelineRepository as _PipeRepo
+
+            _pool = request.app.state.domain_db_pool.pool
+            _jr = _JobRepo(_pool)
+            _pr = _PipeRepo(_pool)
+            _existing_jobs = await _jr.list_by_target_asset(_target_fqn, include_deleted=False)
+            if _existing_jobs:
+                _jnames = ", ".join(sorted({str(r.get("job_name", "?")) for r in _existing_jobs}))
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Target '{_target_fqn}' is already managed by job(s): {_jnames}",
+                )
+            _existing_pipes = await _pr.list_by_target_table(_target_fqn, include_deleted=False)
+            if _existing_pipes:
+                _pnames = ", ".join(sorted({str(r.get("pipeline_name", "?")) for r in _existing_pipes}))
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        f"Target '{_target_fqn}' is already managed by pipeline(s): {_pnames}. "
+                        "A job and pipeline cannot write to the same target."
+                    ),
+                )
+        except HTTPException:
+            raise
+        except Exception as _check_err:
+            logger.debug("Target collision check skipped: {}", _check_err)
+
     schedule_dict = create_request.schedule.model_dump() if create_request.schedule else None
     notifications_dict = create_request.notifications.model_dump() if create_request.notifications else None
 
@@ -319,6 +472,39 @@ async def create_merge_incremental_pipeline(
         job_name=job_name,
         job_id=result.get("job_id"),
     )
+
+    # DB sync: persist job to workflow database
+    _scd_type = configuration_dict.get("sync.scd_type", "2")
+    _load_strat = "scd1" if _scd_type == "1" else "scd2"
+    _sched = create_request.schedule
+    _sched_type = None
+    _cron_expr, _cron_tz = None, None
+    if _sched:
+        _sched_type = "PAUSED" if _sched.paused else "CRON"
+        _cron_expr = _sched.cron_expression
+        _cron_tz = _sched.time_zone
+    _notif_struct = _notification_list_struct_for_job_create(create_request.notifications)
+    _cluster_cfg = create_request.cluster_config.model_dump() if create_request.cluster_config else None
+    await _sync_job_create_to_db(
+        request,
+        response,
+        job_name=job_name,
+        databricks_job_id=str(result.get("job_id", "")),
+        source_asset=configuration_dict.get("sync.source_table", ""),
+        target_asset=configuration_dict.get("sync.target_table", ""),
+        job_type="MERGE_INCREMENTAL",
+        load_strategy=_load_strat,
+        key_columns=configuration_dict.get("sync.keys", ""),
+        watermark_column=configuration_dict.get("sync.sequence_by", ""),
+        schedule_type=_sched_type,
+        cron_expression=_cron_expr,
+        cron_timezone=_cron_tz,
+        serverless=create_request.serverless,
+        cluster_config=_cluster_cfg,
+        tags=create_request.tags or {},
+        notification_list=_notif_struct,
+    )
+
     return JSONResponse(
         status_code=status.HTTP_201_CREATED,
         content={
@@ -458,6 +644,38 @@ async def create_merge_full_refresh_pipeline(
         workspace_url=workspace_url,
     )
 
+    # Target collision check: ensure no other job or pipeline writes to same target
+    _target_fqn = configuration_dict.get("sync.target_table", "")
+    if _target_fqn and hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None:
+        try:
+            from dbrx_api.workflow.db.repository_job import JobRepository as _JobRepo
+            from dbrx_api.workflow.db.repository_pipeline import PipelineRepository as _PipeRepo
+
+            _pool = request.app.state.domain_db_pool.pool
+            _jr = _JobRepo(_pool)
+            _pr = _PipeRepo(_pool)
+            _existing_jobs = await _jr.list_by_target_asset(_target_fqn, include_deleted=False)
+            if _existing_jobs:
+                _jnames = ", ".join(sorted({str(r.get("job_name", "?")) for r in _existing_jobs}))
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Target '{_target_fqn}' is already managed by job(s): {_jnames}",
+                )
+            _existing_pipes = await _pr.list_by_target_table(_target_fqn, include_deleted=False)
+            if _existing_pipes:
+                _pnames = ", ".join(sorted({str(r.get("pipeline_name", "?")) for r in _existing_pipes}))
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        f"Target '{_target_fqn}' is already managed by pipeline(s): {_pnames}. "
+                        "A job and pipeline cannot write to the same target."
+                    ),
+                )
+        except HTTPException:
+            raise
+        except Exception as _check_err:
+            logger.debug("Target collision check skipped: {}", _check_err)
+
     schedule_dict = create_request.schedule.model_dump() if create_request.schedule else None
     notifications_dict = create_request.notifications.model_dump() if create_request.notifications else None
 
@@ -514,6 +732,35 @@ async def create_merge_full_refresh_pipeline(
         job_name=job_name,
         job_id=result.get("job_id"),
     )
+
+    # DB sync: persist job to workflow database
+    _sched = create_request.schedule
+    _sched_type = None
+    _cron_expr, _cron_tz = None, None
+    if _sched:
+        _sched_type = "PAUSED" if _sched.paused else "CRON"
+        _cron_expr = _sched.cron_expression
+        _cron_tz = _sched.time_zone
+    _notif_struct = _notification_list_struct_for_job_create(create_request.notifications)
+    _cluster_cfg = create_request.cluster_config.model_dump() if create_request.cluster_config else None
+    await _sync_job_create_to_db(
+        request,
+        response,
+        job_name=job_name,
+        databricks_job_id=str(result.get("job_id", "")),
+        source_asset=configuration_dict.get("sync.source_table", ""),
+        target_asset=configuration_dict.get("sync.target_table", ""),
+        job_type="FULL_REFRESH",
+        load_strategy="full_refresh",
+        schedule_type=_sched_type,
+        cron_expression=_cron_expr,
+        cron_timezone=_cron_tz,
+        serverless=create_request.serverless,
+        cluster_config=_cluster_cfg,
+        tags=create_request.tags or {},
+        notification_list=_notif_struct,
+    )
+
     return JSONResponse(
         status_code=status.HTTP_201_CREATED,
         content={
@@ -577,7 +824,7 @@ async def add_notifications_to_job(
     event-type subscriptions are **never** removed. Use the DELETE endpoint
     to remove recipients explicitly.
 
-    **Default event types:** ``failure``, ``start``
+    **Default event types:** ``on_success``, ``on_failure``, ``on_start``
 
     **Validations performed:**
     1. Job exists in the workspace
@@ -585,8 +832,8 @@ async def add_notifications_to_job(
 
     **Request body:**
     - `email_notifications` — list of email addresses and/or AD group names to add
-    - `email_notification_type` — list of event types: `success`, `start`,
-      `failure` (default: `["failure", "start"]`)
+    - `email_notification_type` — list of event types: ``on_success``, ``on_start``,
+      ``on_failure`` (default: all three)
     """
     logger.info(
         "Adding notifications to job",
@@ -611,6 +858,20 @@ async def add_notifications_to_job(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=result)
 
     logger.info("Notifications added successfully", job_name=job_name, job_id=result.get("job_id"))
+
+    # DB sync: persist structured notification_list
+    await _sync_job_update_to_db(
+        request,
+        response,
+        job_name=job_name,
+        databricks_job_id=str(result.get("job_id", "")),
+        notification_list={
+            "on_success": result.get("on_success", []),
+            "on_failure": result.get("on_failure", []),
+            "on_start": result.get("on_start", []),
+        },
+    )
+
     return JSONResponse(
         status_code=status.HTTP_200_OK,
         content={
@@ -659,19 +920,18 @@ async def remove_notifications_from_job(
     """
     Remove email or AD group notifications from an existing job.
 
-    When ``email_notification_type`` is provided, the recipients are removed
-    only from the specified event-type lists. When omitted, the recipients
-    are removed from **all** event-type lists (on_start, on_success,
-    on_failure). Matching is case-insensitive; recipients not currently
-    configured are silently skipped.
+    Recipients are removed from the lists named by ``email_notification_type``.
+    When the field is omitted from the body, the default is **all** lists
+    (``on_success``, ``on_failure``, ``on_start``). Matching is case-insensitive;
+    recipients not currently configured are silently skipped.
 
     **Validations performed:**
     1. Job exists in the workspace
 
     **Request body:**
     - `email_notifications` — list of email addresses and/or AD group names to remove
-    - `email_notification_type` *(optional)* — list of event types to remove from:
-      `success`, `start`, `failure`. Omit to remove from all types.
+    - `email_notification_type` *(optional)* — list: ``on_success``, ``on_start``,
+      ``on_failure``. Omit to use the default (all three).
     """
     logger.info(
         "Removing notifications from job",
@@ -696,6 +956,20 @@ async def remove_notifications_from_job(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=result)
 
     logger.info("Notifications removed successfully", job_name=job_name, job_id=result.get("job_id"))
+
+    # DB sync: persist structured notification_list
+    await _sync_job_update_to_db(
+        request,
+        response,
+        job_name=job_name,
+        databricks_job_id=str(result.get("job_id", "")),
+        notification_list={
+            "on_success": result.get("on_success", []),
+            "on_failure": result.get("on_failure", []),
+            "on_start": result.get("on_start", []),
+        },
+    )
+
     return JSONResponse(
         status_code=status.HTTP_200_OK,
         content={
@@ -916,6 +1190,17 @@ async def update_job_cron(
         )
 
     logger.info("Job cron expression updated", job_name=job_name, job_id=result.get("job_id"))
+    # DB sync: cron update
+    await _sync_job_update_to_db(
+        request,
+        response,
+        job_name=job_name,
+        databricks_job_id=str(result.get("job_id", "")),
+        cron_expression=result.get("cron_expression"),
+        cron_timezone=result.get("timezone"),
+        schedule_type="CRON",
+    )
+
     return JSONResponse(
         status_code=status.HTTP_200_OK,
         content={
@@ -1019,6 +1304,17 @@ async def update_job_schedule_timezone(
         )
 
     logger.info("Job timezone updated", job_name=job_name, job_id=result.get("job_id"))
+    # DB sync: timezone update
+    await _sync_job_update_to_db(
+        request,
+        response,
+        job_name=job_name,
+        databricks_job_id=str(result.get("job_id", "")),
+        cron_expression=result.get("cron_expression"),
+        cron_timezone=result.get("timezone"),
+        schedule_type="CRON",
+    )
+
     return JSONResponse(
         status_code=status.HTTP_200_OK,
         content={
@@ -1123,6 +1419,21 @@ async def pause_or_unpause_job_schedule(
 
     status_word = "paused" if paused else "unpaused"
     logger.info(f"Job schedule {status_word}", job_name=job_name, job_id=result.get("job_id"))
+
+    # DB sync: pause/unpause state
+    _sched_st = "PAUSED" if result.get("paused") else "CRON"
+    if not result.get("cron_expression"):
+        _sched_st = None  # unscheduled job
+    await _sync_job_update_to_db(
+        request,
+        response,
+        job_name=job_name,
+        databricks_job_id=str(result.get("job_id", "")),
+        cron_expression=result.get("cron_expression"),
+        cron_timezone=result.get("timezone"),
+        schedule_type=_sched_st,
+    )
+
     return JSONResponse(
         status_code=status.HTTP_200_OK,
         content={

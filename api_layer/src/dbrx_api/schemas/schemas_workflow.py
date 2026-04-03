@@ -9,6 +9,7 @@ from typing import List
 from typing import Optional
 
 from pydantic import BaseModel
+from pydantic import ConfigDict
 from pydantic import Field
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -18,6 +19,19 @@ from pydantic import Field
 
 class SharePackUploadResponse(BaseModel):
     """Response after share pack upload."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "Message": "Share pack uploaded and queued for provisioning",
+                "SharePackId": "sp-a1b2c3d4-5678-9012-ef34-567890abcdef",
+                "SharePackName": "acme_corp_q1_data_share",
+                "Status": "IN_PROGRESS",
+                "ValidationErrors": [],
+                "ValidationWarnings": ["Recipient 'acme_external' IP list is empty; access will be unrestricted"],
+            }
+        }
+    )
 
     Message: str
     SharePackId: str
@@ -29,6 +43,22 @@ class SharePackUploadResponse(BaseModel):
 
 class SharePackStatusResponse(BaseModel):
     """Share pack status details."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "SharePackId": "sp-a1b2c3d4-5678-9012-ef34-567890abcdef",
+                "SharePackName": "acme_corp_q1_data_share",
+                "Status": "COMPLETED",
+                "Strategy": "NEW",
+                "ProvisioningStatus": "All recipients, shares, and pipelines provisioned successfully",
+                "ErrorMessage": "",
+                "RequestedBy": "john.doe@jll.com",
+                "CreatedAt": "2026-03-15T10:30:00Z",
+                "LastUpdated": "2026-03-15T10:35:42Z",
+            }
+        }
+    )
 
     SharePackId: str
     SharePackName: str
@@ -44,6 +74,19 @@ class SharePackStatusResponse(BaseModel):
 class SharePackHistoryItem(BaseModel):
     """Single version from share pack history."""
 
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "Version": 1,
+                "Status": "COMPLETED",
+                "EffectiveFrom": "2026-03-15T10:30:00Z",
+                "EffectiveTo": "9999-12-31T23:59:59Z",
+                "ChangedBy": "john.doe@jll.com",
+                "ChangeReason": "Initial provisioning",
+            }
+        }
+    )
+
     Version: int
     Status: str
     EffectiveFrom: datetime
@@ -55,6 +98,34 @@ class SharePackHistoryItem(BaseModel):
 class SharePackHistoryResponse(BaseModel):
     """Share pack version history."""
 
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "Message": "Found 2 versions for share pack",
+                "SharePackId": "sp-a1b2c3d4-5678-9012-ef34-567890abcdef",
+                "SharePackName": "acme_corp_q1_data_share",
+                "History": [
+                    {
+                        "Version": 1,
+                        "Status": "COMPLETED",
+                        "EffectiveFrom": "2026-03-15T10:30:00Z",
+                        "EffectiveTo": "2026-03-20T14:00:00Z",
+                        "ChangedBy": "john.doe@jll.com",
+                        "ChangeReason": "Initial provisioning",
+                    },
+                    {
+                        "Version": 2,
+                        "Status": "COMPLETED",
+                        "EffectiveFrom": "2026-03-20T14:00:00Z",
+                        "EffectiveTo": "9999-12-31T23:59:59Z",
+                        "ChangedBy": "jane.smith@jll.com",
+                        "ChangeReason": "Added new recipient and pipeline",
+                    },
+                ],
+            }
+        }
+    )
+
     Message: str
     SharePackId: str
     SharePackName: str
@@ -63,6 +134,39 @@ class SharePackHistoryResponse(BaseModel):
 
 class SharePackListResponse(BaseModel):
     """List of share packs."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "Message": "Found 2 share packs",
+                "Count": 2,
+                "SharePacks": [
+                    {
+                        "SharePackId": "sp-a1b2c3d4-5678-9012-ef34-567890abcdef",
+                        "SharePackName": "acme_corp_q1_data_share",
+                        "Status": "COMPLETED",
+                        "Strategy": "NEW",
+                        "ProvisioningStatus": "All resources provisioned successfully",
+                        "ErrorMessage": "",
+                        "RequestedBy": "john.doe@jll.com",
+                        "CreatedAt": "2026-03-15T10:30:00Z",
+                        "LastUpdated": "2026-03-15T10:35:42Z",
+                    },
+                    {
+                        "SharePackId": "sp-e5f6a7b8-1234-5678-cd90-abcdef012345",
+                        "SharePackName": "globex_emea_share",
+                        "Status": "IN_PROGRESS",
+                        "Strategy": "UPDATE",
+                        "ProvisioningStatus": "Step 3/5: Provisioning pipelines",
+                        "ErrorMessage": "",
+                        "RequestedBy": "jane.smith@jll.com",
+                        "CreatedAt": "2026-03-20T14:00:00Z",
+                        "LastUpdated": "2026-03-20T14:02:15Z",
+                    },
+                ],
+            }
+        }
+    )
 
     Message: str
     Count: int
@@ -76,6 +180,20 @@ class SharePackListResponse(BaseModel):
 
 class CreateTenantRequest(BaseModel):
     """Request body for creating a new tenant."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "tenant_name": "Acme Corporation",
+                "short_name": "ACME",
+                "requestor_email": "john.doe@jll.com",
+                "executive_team": ["vp.data@acme.com", "cto@acme.com"],
+                "configurator_team": ["data-eng-team@jll.com", "jane.smith@jll.com"],
+                "source_workspace_urls": ["https://adb-1234567890123456.7.azuredatabricks.net"],
+                "source_workspace_ids": ["1234567890123456"],
+            }
+        }
+    )
 
     tenant_name: str = Field(..., min_length=1, description="Name of the tenant / business line")
     short_name: Optional[str] = Field(None, description="Short abbreviation for the tenant")
@@ -96,6 +214,19 @@ class CreateTenantRequest(BaseModel):
 class UpdateTenantRequest(BaseModel):
     """Request body for updating a tenant."""
 
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "short_name": "ACME-US",
+                "requestor_email": "new.owner@jll.com",
+                "executive_team": ["new.vp@acme.com"],
+                "configurator_team": ["updated-team@jll.com"],
+                "source_workspace_urls": ["https://adb-9876543210987654.3.azuredatabricks.net"],
+                "source_workspace_ids": ["9876543210987654"],
+            }
+        }
+    )
+
     short_name: Optional[str] = Field(None, description="Short abbreviation for the tenant")
     requestor_email: Optional[str] = Field(None, description="Email of the requestor")
     executive_team: Optional[List[str]] = Field(None, description="List of executive team emails")
@@ -107,6 +238,15 @@ class UpdateTenantRequest(BaseModel):
 class CreateTenantRegionRequest(BaseModel):
     """Request body for creating a tenant region mapping."""
 
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "region": "AM",
+                "workspace_url": "https://adb-1234567890123456.7.azuredatabricks.net",
+            }
+        }
+    )
+
     region: str = Field(..., description="Region code: 'AM' or 'EMEA'")
     workspace_url: str = Field(..., description="Databricks workspace URL (must be HTTPS)")
 
@@ -114,11 +254,32 @@ class CreateTenantRegionRequest(BaseModel):
 class UpdateTenantRegionRequest(BaseModel):
     """Request body for updating a tenant region's workspace URL."""
 
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "workspace_url": "https://adb-9876543210987654.3.azuredatabricks.net",
+            }
+        }
+    )
+
     workspace_url: str = Field(..., description="New Databricks workspace URL (must be HTTPS)")
 
 
 class CreateProjectRequest(BaseModel):
     """Request body for creating a project under a tenant."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "project_name": "Q1 Financial Reporting",
+                "description": "Quarterly financial data share for Acme Corp analytics team",
+                "client": "Acme Corporation",
+                "requestor_email": "john.doe@jll.com",
+                "approver": ["manager@jll.com", "director@jll.com"],
+                "configurator": ["data.engineer@jll.com"],
+            }
+        }
+    )
 
     project_name: str = Field(..., min_length=1, description="Name of the project")
     description: Optional[str] = Field(None, description="Project description")
@@ -131,6 +292,17 @@ class CreateProjectRequest(BaseModel):
 class UpdateProjectRequest(BaseModel):
     """Request body for updating a project."""
 
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "description": "Updated project scope to include EMEA regions",
+                "requestor_email": "new.lead@jll.com",
+                "approver": ["senior.manager@jll.com"],
+                "configurator": ["data.engineer@jll.com", "devops@jll.com"],
+            }
+        }
+    )
+
     description: Optional[str] = Field(None, description="Project description")
     requestor_email: Optional[str] = Field(None, description="Email of the requestor")
     approver: Optional[List[str]] = Field(None, description="List of approver emails")
@@ -139,6 +311,20 @@ class UpdateProjectRequest(BaseModel):
 
 class TenantResponse(BaseModel):
     """Tenant details."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "TenantId": "tn-f47ac10b-58cc-4372-a567-0e02b2c3d479",
+                "BusinessLineName": "Acme Corporation",
+                "ShortName": "ACME",
+                "ExecutiveTeam": ["vp.data@acme.com", "cto@acme.com"],
+                "ConfiguratorAdGroup": ["data-eng-team@jll.com"],
+                "Owner": "john.doe@jll.com",
+                "ContactEmail": "deltashare-support@jll.com",
+            }
+        }
+    )
 
     TenantId: str
     BusinessLineName: str
@@ -151,6 +337,35 @@ class TenantResponse(BaseModel):
 
 class TenantListResponse(BaseModel):
     """List of tenants."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "Message": "Found 2 tenants",
+                "Count": 2,
+                "Tenants": [
+                    {
+                        "TenantId": "tn-f47ac10b-58cc-4372-a567-0e02b2c3d479",
+                        "BusinessLineName": "Acme Corporation",
+                        "ShortName": "ACME",
+                        "ExecutiveTeam": ["vp.data@acme.com"],
+                        "ConfiguratorAdGroup": ["data-eng-team@jll.com"],
+                        "Owner": "john.doe@jll.com",
+                        "ContactEmail": "deltashare-support@jll.com",
+                    },
+                    {
+                        "TenantId": "tn-b2c3d479-1234-5678-abcd-ef0123456789",
+                        "BusinessLineName": "Globex Industries",
+                        "ShortName": "GLX",
+                        "ExecutiveTeam": ["ceo@globex.com"],
+                        "ConfiguratorAdGroup": ["globex-admins@jll.com"],
+                        "Owner": "jane.smith@jll.com",
+                        "ContactEmail": None,
+                    },
+                ],
+            }
+        }
+    )
 
     Message: str
     Count: int
@@ -165,7 +380,23 @@ class TenantListResponse(BaseModel):
 class WorkflowHealthResponse(BaseModel):
     """Workflow system health check."""
 
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "Message": "Workflow system is healthy",
+                "DatabaseConnected": True,
+                "QueueConnected": True,
+                "TablesCount": 18,
+                "QueueMessageCount": 3,
+            }
+        }
+    )
+
     Message: str
     DatabaseConnected: bool
     QueueConnected: bool
     TablesCount: int
+    QueueMessageCount: int = Field(
+        0,
+        description="Approximate queue depth when QueueConnected is true; 0 if unavailable.",
+    )

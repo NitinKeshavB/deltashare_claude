@@ -1,127 +1,202 @@
 {
-	"info": {
-		"_postman_id": "catalog-api-collection",
-		"name": "Delta Share - Catalog API",
-		"description": "Unity Catalog management endpoints for creating, listing, and retrieving catalogs",
-		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
-	},
-	"variable": [
-		{
-			"key": "base_url",
-			"value": "https://api-dev.jll.com/udp/dltshr",
-			"type": "string"
-		},
-		{
-			"key": "workspace_url",
-			"value": "https://adb-1234567890123456.12.azuredatabricks.net",
-			"type": "string"
-		},
-		{
-			"key": "subscription_key",
-			"value": "your-subscription-key-here",
-			"type": "string"
-		},
-		{
-			"key": "catalog_name",
-			"value": "my_catalog",
-			"type": "string"
-		}
-	],
-	"item": [
-		{
-			"name": "List All Catalogs",
-			"request": {
-				"method": "GET",
-				"header": [
-					{
-						"key": "X-Workspace-URL",
-						"value": "{{workspace_url}}",
-						"type": "text",
-						"description": "Databricks workspace URL"
-					},
-					{
-						"key": "Subscription-Key",
-						"value": "{{subscription_key}}",
-						"type": "text",
-						"description": "API subscription key"
-					}
-				],
-				"url": {
-					"raw": "{{base_url}}/catalogs",
-					"host": ["{{base_url}}"],
-					"path": ["catalogs"]
-				},
-				"description": "List all Unity Catalogs accessible to the service principal.\n\nResponse 200: Array of catalogs with name, owner, and count"
-			},
-			"response": []
-		},
-		{
-			"name": "Get Catalog",
-			"request": {
-				"method": "GET",
-				"header": [
-					{
-						"key": "X-Workspace-URL",
-						"value": "{{workspace_url}}",
-						"type": "text",
-						"description": "Databricks workspace URL"
-					},
-					{
-						"key": "Subscription-Key",
-						"value": "{{subscription_key}}",
-						"type": "text",
-						"description": "API subscription key"
-					}
-				],
-				"url": {
-					"raw": "{{base_url}}/catalogs/{{catalog_name}}",
-					"host": ["{{base_url}}"],
-					"path": ["catalogs", "{{catalog_name}}"]
-				},
-				"description": "Get details about a specific catalog including name, exists flag, and owner.\n\nResponse 200: catalog_name, exists, owner\nResponse 404: Catalog not found"
-			},
-			"response": []
-		},
-		{
-			"name": "Create Catalog",
-			"request": {
-				"method": "POST",
-				"header": [
-					{
-						"key": "X-Workspace-URL",
-						"value": "{{workspace_url}}",
-						"type": "text",
-						"description": "Databricks workspace URL"
-					},
-					{
-						"key": "Subscription-Key",
-						"value": "{{subscription_key}}",
-						"type": "text",
-						"description": "API subscription key"
-					},
-					{
-						"key": "Content-Type",
-						"value": "application/json",
-						"type": "text"
-					}
-				],
-				"body": {
-					"mode": "raw",
-					"raw": "{\n\t\"comment\": \"Catalog for team analytics\",\n\t\"external_location\": null\n}",
-					"options": {
-						"raw": {
-							"language": "json"
-						}
-					}
-				},
-				"url": {
-					"raw": "{{base_url}}/catalogs/{{catalog_name}}",
-					"host": ["{{base_url}}"],
-					"path": ["catalogs", "{{catalog_name}}"]
-				},
-				"description": "Create a new Unity Catalog. Service principal must have CREATE CATALOG privilege.\n\nRequest Body (optional):\n- comment: Catalog description\n- external_location: External storage location name\n\nResponse 201: message, catalog_name, created\nResponse 400: Invalid catalog name\nResponse 409: Catalog already exists"
-			},
-			"response": []
-		}
-	]
+  "info": {
+    "_postman_id": "a1b2c3d4-1001-4aaa-b001-000000000002",
+    "name": "Catalog API",
+    "description": "Unity Catalog management endpoints for creating, listing, and checking catalog bindings in Databricks workspaces.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "https://your-api-host.azurewebsites.net",
+      "description": "Base URL of the Delta Share API"
+    },
+    {
+      "key": "workspace_url",
+      "value": "https://adb-0000000000000000.0.azuredatabricks.net",
+      "description": "Databricks workspace URL"
+    },
+    {
+      "key": "subscription_key",
+      "value": "your-subscription-key",
+      "description": "Azure API Management subscription key"
+    }
+  ],
+  "item": [
+    {
+      "name": "Create Catalog",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "X-Workspace-URL",
+            "value": "{{workspace_url}}",
+            "description": "Databricks workspace URL"
+          },
+          {
+            "key": "Ocp-Apim-Subscription-Key",
+            "value": "{{subscription_key}}",
+            "description": "Azure APIM subscription key"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"comment\": \"Delta Share catalog for team analytics\",\n  \"external_location\": \"my_external_location\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/catalogs/:catalog_name",
+          "host": ["{{base_url}}"],
+          "path": ["api", "catalogs", ":catalog_name"],
+          "variable": [
+            {
+              "key": "catalog_name",
+              "value": "dltshr_prod",
+              "description": "Name of the catalog to create"
+            }
+          ]
+        },
+        "description": "Create a Unity Catalog and grant ALL PRIVILEGES to the authenticated service principal. The catalog uses default UC managed storage unless an external storage location is provided."
+      },
+      "response": []
+    },
+    {
+      "name": "Get Catalog",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "X-Workspace-URL",
+            "value": "{{workspace_url}}",
+            "description": "Databricks workspace URL"
+          },
+          {
+            "key": "Ocp-Apim-Subscription-Key",
+            "value": "{{subscription_key}}",
+            "description": "Azure APIM subscription key"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/catalogs/:catalog_name",
+          "host": ["{{base_url}}"],
+          "path": ["api", "catalogs", ":catalog_name"],
+          "variable": [
+            {
+              "key": "catalog_name",
+              "value": "dltshr_prod",
+              "description": "Name of the catalog to look up"
+            }
+          ]
+        },
+        "description": "Check whether a Unity Catalog exists and retrieve its owner. Useful as a pre-flight check before provisioning shares or pipelines."
+      },
+      "response": []
+    },
+    {
+      "name": "List Catalogs",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "X-Workspace-URL",
+            "value": "{{workspace_url}}",
+            "description": "Databricks workspace URL"
+          },
+          {
+            "key": "Ocp-Apim-Subscription-Key",
+            "value": "{{subscription_key}}",
+            "description": "Azure APIM subscription key"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/catalogs",
+          "host": ["{{base_url}}"],
+          "path": ["api", "catalogs"]
+        },
+        "description": "List all Unity Catalogs visible to the service principal in the target Databricks workspace."
+      },
+      "response": []
+    },
+    {
+      "name": "Check Catalog Binding",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "X-Workspace-URL",
+            "value": "{{workspace_url}}",
+            "description": "Databricks workspace URL"
+          },
+          {
+            "key": "Ocp-Apim-Subscription-Key",
+            "value": "{{subscription_key}}",
+            "description": "Azure APIM subscription key"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/catalogs/:catalog_name/binding?schema_name=02_silver",
+          "host": ["{{base_url}}"],
+          "path": ["api", "catalogs", ":catalog_name", "binding"],
+          "query": [
+            {
+              "key": "schema_name",
+              "value": "02_silver",
+              "description": "Optional schema name to check within the catalog (e.g., '02_silver')"
+            }
+          ],
+          "variable": [
+            {
+              "key": "catalog_name",
+              "value": "dltshr_prod",
+              "description": "Name of the catalog to check"
+            }
+          ]
+        },
+        "description": "Diagnose catalog accessibility and optional schema access from the current workspace. Distinguishes between a catalog that does not exist and one not accessible due to workspace binding or ACL restrictions."
+      },
+      "response": []
+    },
+    {
+      "name": "Check Workspace Bindings",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "X-Workspace-URL",
+            "value": "{{workspace_url}}",
+            "description": "Databricks workspace URL"
+          },
+          {
+            "key": "Ocp-Apim-Subscription-Key",
+            "value": "{{subscription_key}}",
+            "description": "Azure APIM subscription key"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/catalogs/:catalog_name/workspace-bindings?workspace=https://adb-1234567890123456.19.azuredatabricks.net",
+          "host": ["{{base_url}}"],
+          "path": ["api", "catalogs", ":catalog_name", "workspace-bindings"],
+          "query": [
+            {
+              "key": "workspace",
+              "value": "https://adb-1234567890123456.19.azuredatabricks.net",
+              "description": "Target workspace URL or numeric workspace ID to check binding against"
+            }
+          ],
+          "variable": [
+            {
+              "key": "catalog_name",
+              "value": "finance",
+              "description": "Name of the catalog to check"
+            }
+          ]
+        },
+        "description": "Check catalog isolation mode and workspace binding for a target workspace. Catalogs with OPEN isolation are always accessible; ISOLATED catalogs require explicit binding entries."
+      },
+      "response": []
+    }
+  ]
 }

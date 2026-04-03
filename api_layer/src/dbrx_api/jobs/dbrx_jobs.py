@@ -266,11 +266,11 @@ def _build_email_notifications(notifications_dict: dict | None) -> "JobEmailNoti
         )
 
     emails = notifications_dict.get("email_notifications", [])
-    types = notifications_dict.get("email_notification_type", ["failure"])
+    types = notifications_dict.get("email_notification_type", ["on_failure"])
 
-    on_start = emails if "start" in types else None
-    on_success = emails if "success" in types else None
-    on_failure = emails if "failure" in types else None
+    on_start = emails if "on_start" in types else None
+    on_success = emails if "on_success" in types else None
+    on_failure = emails if "on_failure" in types else None
 
     return JobEmailNotifications(
         on_start=on_start,
@@ -1117,7 +1117,8 @@ def add_job_notifications(
     Existing notifications and recipients are **never** removed — use the
     DELETE endpoint for that.
 
-    Default event types when none provided: ``["failure", "start"]``
+    Event types come from the request (API default: all of ``on_success``,
+    ``on_failure``, ``on_start``).
 
     Validations:
     1. Job exists in the workspace
@@ -1127,7 +1128,7 @@ def add_job_notifications(
         dltshr_workspace_url: Databricks workspace URL
         job_name: Name of the job to update
         email_notifications: List of email addresses or AD group names to add
-        email_notification_type: Event types: 'success', 'start', 'failure'
+        email_notification_type: Event types: 'on_success', 'on_start', 'on_failure'
 
     Returns:
         dict with updated notification details on success, error string on failure
@@ -1156,13 +1157,13 @@ def add_job_notifications(
         new_on_failure = list(existing.on_failure) if existing and existing.on_failure else []
 
         for recipient in email_notifications:
-            if "start" in email_notification_type:
+            if "on_start" in email_notification_type:
                 if recipient.lower() not in {r.lower() for r in new_on_start}:
                     new_on_start.append(recipient)
-            if "success" in email_notification_type:
+            if "on_success" in email_notification_type:
                 if recipient.lower() not in {r.lower() for r in new_on_success}:
                     new_on_success.append(recipient)
-            if "failure" in email_notification_type:
+            if "on_failure" in email_notification_type:
                 if recipient.lower() not in {r.lower() for r in new_on_failure}:
                     new_on_failure.append(recipient)
 
@@ -1252,17 +1253,17 @@ def remove_job_notifications(
 
         new_on_start = (
             [e for e in current_on_start if e.lower() not in remove_set]
-            if remove_all or "start" in types_to_remove
+            if remove_all or "on_start" in types_to_remove
             else current_on_start
         )
         new_on_success = (
             [e for e in current_on_success if e.lower() not in remove_set]
-            if remove_all or "success" in types_to_remove
+            if remove_all or "on_success" in types_to_remove
             else current_on_success
         )
         new_on_failure = (
             [e for e in current_on_failure if e.lower() not in remove_set]
-            if remove_all or "failure" in types_to_remove
+            if remove_all or "on_failure" in types_to_remove
             else current_on_failure
         )
 

@@ -16,37 +16,23 @@ For UPDATE strategy, use the **explicit approach** (`share_assets_to_add`, `shar
 
 ## YAML Templates
 
-| File | Strategy | Description |
-|------|----------|-------------|
-| `sample_sharepack_new.yaml` | NEW | All recipient, share, and pipeline combinations including `reuse: true`, continuous, cluster/serverless |
-| `sample_sharepack_update.yaml` | UPDATE | Explicit add/remove, `target_assets_to_remove`, schedule transitions, notification management, `reuse: true` |
-| `sample_sharepack_delete.yaml` | DELETE | Name-only teardown with cross-share protection documentation |
-
-### Mixed Pipeline + Job Templates (recommended for new shares)
+Each YAML template is a comprehensive, single-file reference covering ALL scenarios for its strategy.
 
 | File | Strategy | Description |
 |------|----------|-------------|
-| `sample_new_mixed_pipelines_and_jobs.yaml` | NEW | D2O/D2D recipients, pipelines (SCD1/SCD2, custom catalog), jobs (full_refresh, SCD1, schema discovery), governance rules |
-| `sample_update_mixed_pipelines_and_jobs.yaml` | UPDATE | Schedule changes, notification add/remove, asset removal (source + target), load strategy upgrade, schema job updates |
-| `sample_delete_mixed_pipelines_and_jobs.yaml` | DELETE | Source-based removal, target-based removal, schema bulk delete, cross-share protection |
-
-### Job-Only Templates (Databricks Merge Jobs)
-
-| File | Strategy | Description |
-|------|----------|-------------|
-| `sample_new_shares_with_jobs.yaml` | NEW | Incremental (SCD1/SCD2), full refresh, schema discovery, object_overrides, cluster, reuse |
-| `sample_update_shares_with_jobs.yaml` | UPDATE | Schedule, notifications, tags, compute switch, load strategy upgrade (_v2), asset add/remove |
-| `sample_delete_shares_with_jobs.yaml` | DELETE | 3-tier removal, target-based, schema bulk with `delete_all: true`, cross-share protection |
+| `sample_sharepack_new.yaml` | NEW | All scenarios: D2D/D2O recipients, shares, pipelines (SCD1/SCD2, continuous, reuse, cluster/serverless), jobs (incremental, full_refresh, schema discovery, object_overrides, reuse) |
+| `sample_sharepack_update.yaml` | UPDATE | All scenarios: explicit add/remove, `target_assets_to_remove`, schedule changes, notification management, compute switch, continuous toggle, full_refresh, load strategy upgrade |
+| `sample_sharepack_delete.yaml` | DELETE | All scenarios: full deletion, selective removal, schema bulk delete with `delete_all: true`, cross-share protection |
 
 ## Excel Templates
 
-### Mixed Pipeline + Job Excel Templates
+Each Excel template mirrors its YAML counterpart in a tabular format.
 
 | File | Strategy | Sheets | Description |
 |------|----------|--------|-------------|
-| `sample_new_mixed_pipelines_and_jobs.xlsx` | NEW | Metadata, Recipients, Shares, Pipelines, Jobs | D2O/D2D recipients, SCD1/SCD2 pipelines, full_refresh/SCD1/schema jobs |
-| `sample_update_mixed_pipelines_and_jobs.xlsx` | UPDATE | Metadata, Recipients, Shares, Pipelines, Jobs | Schedule changes, notification add/remove, asset removal, job updates |
-| `sample_delete_mixed_pipelines_and_jobs.xlsx` | DELETE | Metadata, Recipients, Shares | Source-based removal, target-based removal, recipient deletion |
+| `sample_sharepack_new.xlsx` | NEW | Metadata, Recipients, Shares, Pipelines, Jobs | D2D/D2O recipients, SCD1/SCD2 pipelines, full_refresh/SCD1/schema jobs |
+| `sample_sharepack_update.xlsx` | UPDATE | Metadata, Recipients, Shares, Pipelines, Jobs | Schedule changes, notification add/remove, asset removal, job updates |
+| `sample_sharepack_delete.xlsx` | DELETE | Metadata, Recipients, Shares | Name-based teardown, source/target removal, recipient deletion |
 
 ### Excel Sheet Structure
 
@@ -96,10 +82,10 @@ For UPDATE strategy, use the **explicit approach** (`share_assets_to_add`, `shar
 
 ## Regenerating Excel Templates
 
-From the `api_layer` directory (requires `openpyxl`):
+From the `sharepack_templates` directory (requires `openpyxl`):
 
 ```bash
-python scripts/create_sample_excel.py
+python generate_excel_templates.py
 ```
 
 This creates all 3 `.xlsx` files with sheets: **Metadata**, **Recipients**, **Shares**, **Pipelines**, **Jobs** (DELETE only has Metadata, Recipients, Shares).

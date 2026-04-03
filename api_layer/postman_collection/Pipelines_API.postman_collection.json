@@ -1,378 +1,400 @@
 {
-	"info": {
-		"_postman_id": "f1e2d3c4-b5a6-4c7d-8e9f-0a1b2c3d4e5f",
-		"name": "Delta Share - Pipelines API",
-		"description": "Complete API collection for managing Delta Live Tables (DLT) pipelines with comprehensive pre-creation validations",
-		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
-	},
-	"variable": [
-		{
-			"key": "base_url",
-			"value": "https://api-dev.jll.com/udp/dltshr",
-			"type": "string"
-		},
-		{
-			"key": "workspace_url",
-			"value": "https://adb-1234567890123456.12.azuredatabricks.net",
-			"type": "string"
-		},
-		{
-			"key": "subscription_key",
-			"value": "your-subscription-key-here",
-			"type": "string"
-		},
-		{
-			"key": "pipeline_name",
-			"value": "test_pipeline",
-			"type": "string"
-		}
-	],
-	"item": [
-		{
-			"name": "List All Pipelines",
-			"request": {
-				"method": "GET",
-				"header": [
-					{
-						"key": "X-Workspace-URL",
-						"value": "{{workspace_url}}",
-						"type": "text"
-					},
-					{
-						"key": "Subscription-Key",
-						"value": "{{subscription_key}}",
-						"type": "text"
-					}
-				],
-				"url": {
-					"raw": "{{base_url}}/pipelines?page_size=100&search_string=",
-					"host": ["{{base_url}}"],
-					"path": ["pipelines"],
-					"query": [
-						{
-							"key": "page_size",
-							"value": "100",
-							"description": "Maximum number of pipelines to return (default: 100)"
-						},
-						{
-							"key": "search_string",
-							"value": "",
-							"description": "Optional search string to filter pipelines by name"
-						}
-					]
-				},
-				"description": "List all DLT pipelines with optional name filtering. Returns pipeline details including ID, name, state, and configuration."
-			},
-			"response": []
-		},
-		{
-			"name": "Get Pipeline by Name",
-			"request": {
-				"method": "GET",
-				"header": [
-					{
-						"key": "X-Workspace-URL",
-						"value": "{{workspace_url}}",
-						"type": "text"
-					},
-					{
-						"key": "Subscription-Key",
-						"value": "{{subscription_key}}",
-						"type": "text"
-					}
-				],
-				"url": {
-					"raw": "{{base_url}}/pipelines/{{pipeline_name}}",
-					"host": ["{{base_url}}"],
-					"path": ["pipelines", "{{pipeline_name}}"]
-				},
-				"description": "Get details of a specific DLT pipeline by name. Returns full pipeline configuration.\n\nValidation: Pipeline name is required and cannot be empty or have leading/trailing spaces.\n\nResponse 200: GetPipelineResponse\nResponse 400: Invalid pipeline name\nResponse 404: Pipeline not found"
-			},
-			"response": []
-		},
-		{
-			"name": "Create Pipeline",
-			"request": {
-				"method": "POST",
-				"header": [
-					{
-						"key": "X-Workspace-URL",
-						"value": "{{workspace_url}}",
-						"type": "text"
-					},
-					{
-						"key": "Subscription-Key",
-						"value": "{{subscription_key}}",
-						"type": "text"
-					},
-					{
-						"key": "Content-Type",
-						"value": "application/json",
-						"type": "text"
-					}
-				],
-				"body": {
-					"mode": "raw",
-					"raw": "{\n  \"target_catalog_name\": \"my_catalog\",\n  \"target_schema_name\": \"my_schema\",\n  \"configuration\": {\n    \"pipelines.source_table\": \"catalog.schema.source_table\",\n    \"pipelines.keys\": \"id\",\n    \"pipelines.target_table\": \"target_table_name\",\n    \"pipelines.scd_type\": \"2\"\n  },\n  \"notifications_list\": [\n    \"user@example.com\",\n    \"data-engineering-team\"\n  ],\n  \"tags\": {\n    \"environment\": \"production\",\n    \"owner\": \"data-team\"\n  },\n  \"serverless\": true\n}",
-					"options": {
-						"raw": {
-							"language": "json"
-						}
-					}
-				},
-				"url": {
-					"raw": "{{base_url}}/pipelines/{{pipeline_name}}",
-					"host": ["{{base_url}}"],
-					"path": ["pipelines", "{{pipeline_name}}"]
-				},
-				"description": "Create a new DLT pipeline with comprehensive automated validations.\n\nRequired fields:\n- target_catalog_name: Unity Catalog name\n- target_schema_name: Target schema name\n- configuration.pipelines.source_table: Source table (catalog.schema.table)\n- configuration.pipelines.keys: Primary key column(s)\n- configuration.pipelines.target_table: Target table name\n- configuration.pipelines.scd_type: SCD type (1 or 2)\n\nOptional fields:\n- notifications_list: Email addresses and/or AD group names\n- tags: Key-value pairs for pipeline metadata\n- serverless: Enable serverless compute (default: true)\n\nPre-creation validations:\n1. Target Catalog: Creates if not exists\n2. Target Schema: Creates if not exists\n3. Source Table: Validates existence and CDF enabled\n4. Pipeline Keys: Verifies columns exist in source table\n\nResponse 201: CreatePipelineResponse or GetPipelineResponse\nResponse 400: Invalid request\nResponse 409: Pipeline already exists\nResponse 422: Validation error"
-			},
-			"response": []
-		},
-		{
-			"name": "Delete Pipeline",
-			"request": {
-				"method": "DELETE",
-				"header": [
-					{
-						"key": "X-Workspace-URL",
-						"value": "{{workspace_url}}",
-						"type": "text"
-					},
-					{
-						"key": "Subscription-Key",
-						"value": "{{subscription_key}}",
-						"type": "text"
-					}
-				],
-				"url": {
-					"raw": "{{base_url}}/pipelines/{{pipeline_name}}",
-					"host": ["{{base_url}}"],
-					"path": ["pipelines", "{{pipeline_name}}"]
-				},
-				"description": "Delete a DLT pipeline by name. User must be the owner.\n\nResponse 200: Pipeline deleted successfully\nResponse 400: Invalid pipeline name\nResponse 403: Permission denied\nResponse 404: Pipeline not found"
-			},
-			"response": []
-		},
-		{
-			"name": "Update Pipeline Configuration",
-			"request": {
-				"method": "PUT",
-				"header": [
-					{
-						"key": "X-Workspace-URL",
-						"value": "{{workspace_url}}",
-						"type": "text"
-					},
-					{
-						"key": "Subscription-Key",
-						"value": "{{subscription_key}}",
-						"type": "text"
-					},
-					{
-						"key": "Content-Type",
-						"value": "application/json",
-						"type": "text"
-					}
-				],
-				"body": {
-					"mode": "raw",
-					"raw": "{\n  \"pipelines.keys\": \"id,timestamp\",\n  \"pipelines.target_table\": \"updated_target_table\"\n}",
-					"options": {
-						"raw": {
-							"language": "json"
-						}
-					}
-				},
-				"url": {
-					"raw": "{{base_url}}/pipelines/{{pipeline_name}}/configuration",
-					"host": ["{{base_url}}"],
-					"path": ["pipelines", "{{pipeline_name}}", "configuration"]
-				},
-				"description": "Update DLT pipeline configuration (partial update for keys and target_table only).\n\nUpdateable fields:\n- pipelines.keys: Primary key column(s)\n- pipelines.target_table: Target table name\n\nImmutable fields (cannot be changed):\n- pipelines.source_table\n- pipelines.scd_type\n\nAt least one field must be provided.\n\nResponse 200: message, fields_updated\nResponse 400: Invalid request\nResponse 403: Permission denied\nResponse 404: Pipeline not found\nResponse 422: Validation error"
-			},
-			"response": []
-		},
-		{
-			"name": "Update Pipeline Libraries",
-			"request": {
-				"method": "PUT",
-				"header": [
-					{
-						"key": "X-Workspace-URL",
-						"value": "{{workspace_url}}",
-						"type": "text"
-					},
-					{
-						"key": "Subscription-Key",
-						"value": "{{subscription_key}}",
-						"type": "text"
-					},
-					{
-						"key": "Content-Type",
-						"value": "application/json",
-						"type": "text"
-					}
-				],
-				"body": {
-					"mode": "raw",
-					"raw": "{\n  \"library_path\": \"/Workspace/Shared/.bundle/dab_project/prod/files/citibike_etl/dlt/pattern/pattern-load.py\",\n  \"root_path\": \"/Workspace/Shared/.bundle/dab_project/prod/files\"\n}",
-					"options": {
-						"raw": {
-							"language": "json"
-						}
-					}
-				},
-				"url": {
-					"raw": "{{base_url}}/pipelines/{{pipeline_name}}/libraries",
-					"host": ["{{base_url}}"],
-					"path": ["pipelines", "{{pipeline_name}}", "libraries"]
-				},
-				"description": "Update DLT pipeline library path and/or root folder path.\n\nUpdateable fields:\n- library_path: Path to notebook/Python file (must start with /Workspace/ or /Repos/ and end with .py)\n- root_path: Root folder path (must start with /Workspace/ or /Repos/)\n\nAt least one field must be provided.\n\nResponse 200: message, library_path, root_path\nResponse 400: Invalid request\nResponse 403: Permission denied\nResponse 404: Pipeline not found\nResponse 422: Validation error"
-			},
-			"response": []
-		},
-		{
-			"name": "Add Notification Recipients",
-			"request": {
-				"method": "PUT",
-				"header": [
-					{
-						"key": "X-Workspace-URL",
-						"value": "{{workspace_url}}",
-						"type": "text"
-					},
-					{
-						"key": "Subscription-Key",
-						"value": "{{subscription_key}}",
-						"type": "text"
-					},
-					{
-						"key": "Content-Type",
-						"value": "application/json",
-						"type": "text"
-					}
-				],
-				"body": {
-					"mode": "raw",
-					"raw": "{\n  \"notifications_list\": [\n    \"new-user@example.com\",\n    \"data-team\",\n    \"monitoring-alerts\"\n  ]\n}",
-					"options": {
-						"raw": {
-							"language": "json"
-						}
-					}
-				},
-				"url": {
-					"raw": "{{base_url}}/pipelines/{{pipeline_name}}/notifications/add",
-					"host": ["{{base_url}}"],
-					"path": ["pipelines", "{{pipeline_name}}", "notifications", "add"]
-				},
-				"description": "Add notification recipients to a DLT pipeline. ADDS to existing (does not replace).\n\nAccepts email addresses and AD group names. Duplicates are ignored.\n\nNotifications sent for: on-update-failure, on-update-fatal-failure, on-update-success, on-flow-failure\n\nResponse 200: message, newly_added, already_existing, all_notifications\nResponse 400: Invalid request\nResponse 403: Permission denied\nResponse 404: Pipeline not found"
-			},
-			"response": []
-		},
-		{
-			"name": "Remove Notification Recipients",
-			"request": {
-				"method": "PUT",
-				"header": [
-					{
-						"key": "X-Workspace-URL",
-						"value": "{{workspace_url}}",
-						"type": "text"
-					},
-					{
-						"key": "Subscription-Key",
-						"value": "{{subscription_key}}",
-						"type": "text"
-					},
-					{
-						"key": "Content-Type",
-						"value": "application/json",
-						"type": "text"
-					}
-				],
-				"body": {
-					"mode": "raw",
-					"raw": "{\n  \"notifications_list\": [\n    \"old-user@example.com\",\n    \"deprecated-team\"\n  ]\n}",
-					"options": {
-						"raw": {
-							"language": "json"
-						}
-					}
-				},
-				"url": {
-					"raw": "{{base_url}}/pipelines/{{pipeline_name}}/notifications/remove",
-					"host": ["{{base_url}}"],
-					"path": ["pipelines", "{{pipeline_name}}", "notifications", "remove"]
-				},
-				"description": "Remove notification recipients from a DLT pipeline.\n\nAt least one recipient must remain after removal.\n\nResponse 200: message, removed_notifications, not_found, remaining_notifications\nResponse 400: Invalid request\nResponse 403: Permission denied\nResponse 404: Pipeline not found"
-			},
-			"response": []
-		},
-		{
-			"name": "Update Continuous Mode",
-			"request": {
-				"method": "PUT",
-				"header": [
-					{
-						"key": "X-Workspace-URL",
-						"value": "{{workspace_url}}",
-						"type": "text"
-					},
-					{
-						"key": "Subscription-Key",
-						"value": "{{subscription_key}}",
-						"type": "text"
-					},
-					{
-						"key": "Content-Type",
-						"value": "application/json",
-						"type": "text"
-					}
-				],
-				"body": {
-					"mode": "raw",
-					"raw": "{\n  \"continuous\": true\n}",
-					"options": {
-						"raw": {
-							"language": "json"
-						}
-					}
-				},
-				"url": {
-					"raw": "{{base_url}}/pipelines/{{pipeline_name}}/continuous",
-					"host": ["{{base_url}}"],
-					"path": ["pipelines", "{{pipeline_name}}", "continuous"]
-				},
-				"description": "Update continuous mode of a DLT pipeline.\n\ncontinuous=true: Pipeline runs continuously (streaming/real-time)\ncontinuous=false: Pipeline runs in triggered mode (batch/scheduled)\n\nResponse 200: message, pipeline_name, continuous, mode\nResponse 400: Invalid request\nResponse 403: Permission denied\nResponse 404: Pipeline not found"
-			},
-			"response": []
-		},
-		{
-			"name": "Full Refresh Pipeline",
-			"request": {
-				"method": "POST",
-				"header": [
-					{
-						"key": "X-Workspace-URL",
-						"value": "{{workspace_url}}",
-						"type": "text"
-					},
-					{
-						"key": "Subscription-Key",
-						"value": "{{subscription_key}}",
-						"type": "text"
-					}
-				],
-				"url": {
-					"raw": "{{base_url}}/pipelines/{{pipeline_name}}/full-refresh",
-					"host": ["{{base_url}}"],
-					"path": ["pipelines", "{{pipeline_name}}", "full-refresh"]
-				},
-				"description": "Perform a full refresh of a DLT pipeline. Recomputes all tables from scratch.\n\nBehavior:\n- IDLE/STOPPED: Full refresh starts immediately\n- RUNNING/STARTING/STOPPING: Pipeline stopped first, then refresh starts\n- Max wait: 10 minutes (600s) for pipeline to stop\n\nWarning: This will DELETE all existing data in target tables.\n\nResponse 200: message, pipeline_name, action, status\nResponse 400: Invalid pipeline name\nResponse 403: Permission denied\nResponse 404: Pipeline not found\nResponse 408: Timeout waiting for pipeline to stop"
-			},
-			"response": []
-		}
-	]
+  "info": {
+    "_postman_id": "a1b2c3d4-1001-4aaa-b001-000000000005",
+    "name": "Pipelines API",
+    "description": "DLT (Delta Live Tables) pipeline management endpoints for creating, updating, deleting pipelines, managing notifications, toggling continuous mode, and triggering full refreshes.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "https://your-api-host.azurewebsites.net",
+      "description": "Base URL of the Delta Share API"
+    },
+    {
+      "key": "workspace_url",
+      "value": "https://adb-0000000000000000.0.azuredatabricks.net",
+      "description": "Databricks workspace URL"
+    },
+    {
+      "key": "subscription_key",
+      "value": "your-subscription-key",
+      "description": "Azure API Management subscription key"
+    }
+  ],
+  "item": [
+    {
+      "name": "Get Pipeline",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "X-Workspace-URL",
+            "value": "{{workspace_url}}",
+            "description": "Databricks workspace URL"
+          },
+          {
+            "key": "Ocp-Apim-Subscription-Key",
+            "value": "{{subscription_key}}",
+            "description": "Azure APIM subscription key"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/pipelines/:pipeline_name",
+          "host": ["{{base_url}}"],
+          "path": ["api", "pipelines", ":pipeline_name"],
+          "variable": [
+            {
+              "key": "pipeline_name",
+              "value": "citibike-scd2-pipeline",
+              "description": "Name of the DLT pipeline"
+            }
+          ]
+        },
+        "description": "Retrieve a DLT pipeline by name from the Databricks workspace. Returns pipeline ID, state, configuration, and cluster details."
+      },
+      "response": []
+    },
+    {
+      "name": "List Pipelines",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "X-Workspace-URL",
+            "value": "{{workspace_url}}",
+            "description": "Databricks workspace URL"
+          },
+          {
+            "key": "Ocp-Apim-Subscription-Key",
+            "value": "{{subscription_key}}",
+            "description": "Azure APIM subscription key"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/pipelines?search_string=citibike&page_size=25",
+          "host": ["{{base_url}}"],
+          "path": ["api", "pipelines"],
+          "query": [
+            {
+              "key": "search_string",
+              "value": "citibike",
+              "description": "Optional search string to filter pipelines by name"
+            },
+            {
+              "key": "page_size",
+              "value": "25",
+              "description": "Maximum number of pipelines to return (default: 100)"
+            }
+          ]
+        },
+        "description": "List DLT pipelines in the Databricks workspace with optional search filter and pagination."
+      },
+      "response": []
+    },
+    {
+      "name": "Create Pipeline",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "X-Workspace-URL",
+            "value": "{{workspace_url}}",
+            "description": "Databricks workspace URL"
+          },
+          {
+            "key": "Ocp-Apim-Subscription-Key",
+            "value": "{{subscription_key}}",
+            "description": "Azure APIM subscription key"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"target_catalog_name\": \"dltshr_prod\",\n  \"target_schema_name\": \"02_silver\",\n  \"configuration\": {\n    \"pipelines.source_table\": \"dltshr_prod.01_bronze.jc_citibike_01\",\n    \"pipelines.keys\": \"ride_id\",\n    \"pipelines.target_table\": \"jc_citibike_01_type2\",\n    \"pipelines.scd_type\": \"2\"\n  },\n  \"notifications_list\": [\"admin@company.com\", \"data-engineering-team\"],\n  \"notification_type\": [\"on_success\", \"on_failure\", \"on_start\"],\n  \"tags\": {\n    \"env\": \"prod\",\n    \"team\": \"data-engineering\"\n  },\n  \"serverless\": true,\n  \"continuous\": false\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/pipelines/:pipeline_name",
+          "host": ["{{base_url}}"],
+          "path": ["api", "pipelines", ":pipeline_name"],
+          "variable": [
+            {
+              "key": "pipeline_name",
+              "value": "citibike-scd2-pipeline",
+              "description": "Name of the DLT pipeline to create"
+            }
+          ]
+        },
+        "description": "Create a DLT pipeline with SCD Type 1 or Type 2 change data capture. Supports serverless or cluster-based compute, notifications, tags, and optional continuous mode."
+      },
+      "response": []
+    },
+    {
+      "name": "Delete Pipeline",
+      "request": {
+        "method": "DELETE",
+        "header": [
+          {
+            "key": "X-Workspace-URL",
+            "value": "{{workspace_url}}",
+            "description": "Databricks workspace URL"
+          },
+          {
+            "key": "Ocp-Apim-Subscription-Key",
+            "value": "{{subscription_key}}",
+            "description": "Azure APIM subscription key"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/pipelines/:pipeline_name",
+          "host": ["{{base_url}}"],
+          "path": ["api", "pipelines", ":pipeline_name"],
+          "variable": [
+            {
+              "key": "pipeline_name",
+              "value": "citibike-scd2-pipeline",
+              "description": "Name of the DLT pipeline to delete"
+            }
+          ]
+        },
+        "description": "Delete a DLT pipeline from the Databricks workspace. Also deletes associated schedule jobs and soft-deletes the DB record."
+      },
+      "response": []
+    },
+    {
+      "name": "Update Pipeline Configuration",
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "X-Workspace-URL",
+            "value": "{{workspace_url}}",
+            "description": "Databricks workspace URL"
+          },
+          {
+            "key": "Ocp-Apim-Subscription-Key",
+            "value": "{{subscription_key}}",
+            "description": "Azure APIM subscription key"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"configuration\": {\n    \"pipelines.source_table\": \"dltshr_prod.01_bronze.jc_citibike_01\",\n    \"pipelines.keys\": \"ride_id,start_station_id\",\n    \"pipelines.target_table\": \"jc_citibike_01_type2\",\n    \"pipelines.scd_type\": \"2\"\n  }\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/pipelines/:pipeline_name/configuration",
+          "host": ["{{base_url}}"],
+          "path": ["api", "pipelines", ":pipeline_name", "configuration"],
+          "variable": [
+            {
+              "key": "pipeline_name",
+              "value": "citibike-scd2-pipeline",
+              "description": "Name of the DLT pipeline to update"
+            }
+          ]
+        },
+        "description": "Update pipeline keys, SCD type, or target table configuration. Triggers a full refresh after configuration changes."
+      },
+      "response": []
+    },
+    {
+      "name": "Update Pipeline Libraries",
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "X-Workspace-URL",
+            "value": "{{workspace_url}}",
+            "description": "Databricks workspace URL"
+          },
+          {
+            "key": "Ocp-Apim-Subscription-Key",
+            "value": "{{subscription_key}}",
+            "description": "Azure APIM subscription key"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"notebook_path\": \"/Repos/data-engineering/dlt-notebooks/scd2_pipeline\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/pipelines/:pipeline_name/libraries",
+          "host": ["{{base_url}}"],
+          "path": ["api", "pipelines", ":pipeline_name", "libraries"],
+          "variable": [
+            {
+              "key": "pipeline_name",
+              "value": "citibike-scd2-pipeline",
+              "description": "Name of the DLT pipeline to update"
+            }
+          ]
+        },
+        "description": "Update the notebook library path for a DLT pipeline."
+      },
+      "response": []
+    },
+    {
+      "name": "Add Pipeline Notifications",
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "X-Workspace-URL",
+            "value": "{{workspace_url}}",
+            "description": "Databricks workspace URL"
+          },
+          {
+            "key": "Ocp-Apim-Subscription-Key",
+            "value": "{{subscription_key}}",
+            "description": "Azure APIM subscription key"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"notifications_list\": [\"admin@company.com\", \"data-team-alerts@company.com\"],\n  \"notification_type\": [\"on_failure\", \"on_success\"]\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/pipelines/:pipeline_name/notifications/add",
+          "host": ["{{base_url}}"],
+          "path": ["api", "pipelines", ":pipeline_name", "notifications", "add"],
+          "variable": [
+            {
+              "key": "pipeline_name",
+              "value": "citibike-scd2-pipeline",
+              "description": "Name of the DLT pipeline"
+            }
+          ]
+        },
+        "description": "Add notification recipients to a DLT pipeline. Notifications are append-only and merge with existing recipients."
+      },
+      "response": []
+    },
+    {
+      "name": "Remove Pipeline Notifications",
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "X-Workspace-URL",
+            "value": "{{workspace_url}}",
+            "description": "Databricks workspace URL"
+          },
+          {
+            "key": "Ocp-Apim-Subscription-Key",
+            "value": "{{subscription_key}}",
+            "description": "Azure APIM subscription key"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"notifications_list\": [\"old-admin@company.com\"],\n  \"notification_type\": [\"on_failure\"]\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/pipelines/:pipeline_name/notifications/remove",
+          "host": ["{{base_url}}"],
+          "path": ["api", "pipelines", ":pipeline_name", "notifications", "remove"],
+          "variable": [
+            {
+              "key": "pipeline_name",
+              "value": "citibike-scd2-pipeline",
+              "description": "Name of the DLT pipeline"
+            }
+          ]
+        },
+        "description": "Remove notification recipients from a DLT pipeline for specified notification types."
+      },
+      "response": []
+    },
+    {
+      "name": "Toggle Continuous Mode",
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "X-Workspace-URL",
+            "value": "{{workspace_url}}",
+            "description": "Databricks workspace URL"
+          },
+          {
+            "key": "Ocp-Apim-Subscription-Key",
+            "value": "{{subscription_key}}",
+            "description": "Azure APIM subscription key"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"continuous\": true\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/pipelines/:pipeline_name/continuous",
+          "host": ["{{base_url}}"],
+          "path": ["api", "pipelines", ":pipeline_name", "continuous"],
+          "variable": [
+            {
+              "key": "pipeline_name",
+              "value": "citibike-scd2-pipeline",
+              "description": "Name of the DLT pipeline"
+            }
+          ]
+        },
+        "description": "Toggle DLT continuous mode on or off. Continuous mode requires serverless compute. When switching from scheduled to continuous, the schedule is deleted; when switching back, the schedule is recovered."
+      },
+      "response": []
+    },
+    {
+      "name": "Full Refresh",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "X-Workspace-URL",
+            "value": "{{workspace_url}}",
+            "description": "Databricks workspace URL"
+          },
+          {
+            "key": "Ocp-Apim-Subscription-Key",
+            "value": "{{subscription_key}}",
+            "description": "Azure APIM subscription key"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/pipelines/:pipeline_name/full-refresh",
+          "host": ["{{base_url}}"],
+          "path": ["api", "pipelines", ":pipeline_name", "full-refresh"],
+          "variable": [
+            {
+              "key": "pipeline_name",
+              "value": "citibike-scd2-pipeline",
+              "description": "Name of the DLT pipeline to full refresh"
+            }
+          ]
+        },
+        "description": "Trigger a full refresh of a DLT pipeline. This reprocesses all data from the source, replacing the target tables. Uses 60-second polling interval with 60-minute timeout."
+      },
+      "response": []
+    }
+  ]
 }

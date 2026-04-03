@@ -8,12 +8,14 @@ Unified pipeline provisioning for workflow (strategy-agnostic).
 
 import asyncio
 import copy
+import json
 from typing import Any
 from typing import Dict
 from typing import List
 from typing import Optional
 from typing import Set
 from typing import Tuple
+from uuid import UUID
 from uuid import uuid4
 
 from dbrx_api.dltshr.share import add_data_object_to_share
@@ -25,9 +27,11 @@ from dbrx_api.jobs.dbrx_pipelines import delete_pipeline
 from dbrx_api.jobs.dbrx_pipelines import find_pipelines_by_source_and_target
 from dbrx_api.jobs.dbrx_pipelines import get_pipeline_by_name
 from dbrx_api.jobs.dbrx_pipelines import list_pipelines_with_search_criteria
+from dbrx_api.jobs.dbrx_pipelines import merge_pipeline_tags_from_get_response
 from dbrx_api.jobs.dbrx_pipelines import poll_pipeline_state
 from dbrx_api.jobs.dbrx_pipelines import trigger_pipeline_refresh_no_wait
 from dbrx_api.jobs.dbrx_pipelines import update_pipeline_continuous
+from dbrx_api.jobs.dbrx_pipelines import update_pipeline_notifications
 from dbrx_api.jobs.dbrx_pipelines import update_pipeline_target_configuration
 from dbrx_api.jobs.dbrx_schedule import add_schedule_notifications
 from dbrx_api.jobs.dbrx_schedule import create_schedule_for_pipeline
@@ -37,9 +41,21 @@ from dbrx_api.jobs.dbrx_schedule import remove_schedule_notifications
 from dbrx_api.jobs.dbrx_schedule import update_schedule_for_pipeline
 from dbrx_api.jobs.dbrx_schedule import update_schedule_tags
 from dbrx_api.jobs.dbrx_schedule import update_timezone_for_schedule
+from dbrx_api.jobs.email_notification_types import normalize_email_notification_types
+from dbrx_api.workflow.db.pipeline_notification_structured import NOTIFICATION_STRUCTURED_KEYS
+from dbrx_api.workflow.db.pipeline_notification_structured import collect_schedule_notification_structured
+from dbrx_api.workflow.db.pipeline_notification_structured import merge_notification_add
+from dbrx_api.workflow.db.pipeline_notification_structured import merge_notification_remove
+from dbrx_api.workflow.db.pipeline_notification_structured import notification_list_for_pipeline_db
+from dbrx_api.workflow.db.pipeline_notification_structured import pipeline_notifications_from_get_spec
+from dbrx_api.workflow.db.pipeline_notification_structured import structured_dict_to_pipeline_notifications
+from dbrx_api.workflow.db.pipeline_notification_structured import union_notification_structured
 from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
 from dbrx_api.workflow.orchestrator.share_flow import _assets_to_objects_dict
 from dbrx_api.workflow.orchestrator.share_flow import classify_single_asset_for_share_add
+from dbrx_api.workflow.pipeline_continuous import CONTINUOUS_CLUSTER_TO_SERVERLESS_CHANGE_REASON
+from dbrx_api.workflow.pipeline_continuous import completion_warning_cluster_to_serverless_continuous
+from dbrx_api.workflow.pipeline_continuous import pipeline_effective_continuous
 from loguru import logger
 
 
@@ -54,6 +70,21 @@ def _sanitize_cluster_config(cfg: Optional[dict]) -> Optional[dict]:
         return cfg
     sanitized = {k: v for k, v in cfg.items() if k != "label"}
     return sanitized or None
+
+
+def _append_pipeline_db_entry(
+    db_entries: List[Dict[str, Any]],
+    db_entry: Optional[Dict[str, Any]],
+    pipeline_compute_migration_warnings: Optional[List[str]],
+) -> None:
+    """Append a pipeline DB entry and collect user-visible compute migration warnings."""
+    if not db_entry:
+        return
+    db_entries.append(db_entry)
+    if pipeline_compute_migration_warnings is not None:
+        w = db_entry.get("compute_migration_user_warning")
+        if w:
+            pipeline_compute_migration_warnings.append(w)
 
 
 def _extract_tags_from_spec(spec: Any) -> Optional[Dict[str, str]]:
@@ -78,6 +109,185 @@ def _extract_tags_from_spec(spec: Any) -> Optional[Dict[str, str]]:
             return dict(ct)
 
     return None
+
+
+def _reuse_snapshot_tags_from_get_and_schedule(
+    existing: Any,
+    schedules: List[Dict[str, Any]],
+) -> Dict[str, str]:
+    """Merge pipeline GET tags with the first schedule's job tags; schedule wins on duplicates."""
+    pipe_tags = merge_pipeline_tags_from_get_response(existing)
+    out: Dict[str, str] = dict(pipe_tags) if pipe_tags else {}
+    if schedules:
+        sched_tags = schedules[0].get("tags") or {}
+        if isinstance(sched_tags, dict) and sched_tags:
+            sched_norm = {str(k): str(v) for k, v in sched_tags.items() if k is not None}
+            out = {**out, **sched_norm}
+    return out
+
+
+def _parse_notification_list_from_db_row(raw: Any) -> Dict[str, Any]:
+    """Parse ``pipelines.notification_list`` into structured ``notification_emails`` dict."""
+    if raw is None:
+        return {}
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) else (raw or {})
+        if not parsed:
+            return {}
+        if isinstance(parsed, list):
+            lst = list(parsed)
+            return {
+                "on_success": list(lst),
+                "on_failure": list(lst),
+                "on_start": list(lst),
+            }
+        if isinstance(parsed, dict):
+            return dict(parsed)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        pass
+    return {}
+
+
+def _reuse_tags_hybrid_merge(
+    existing: Any,
+    schedules: List[Dict[str, Any]],
+    template_tags: Dict[str, str],
+) -> Dict[str, str]:
+    """Merge GET tags, sibling DB tags, then schedule job tags (schedule wins last)."""
+    pipe_from_get = merge_pipeline_tags_from_get_response(existing)
+    out: Dict[str, str] = {**dict(pipe_from_get), **dict(template_tags)}
+    if schedules:
+        st = schedules[0].get("tags") or {}
+        if isinstance(st, dict) and st:
+            sched_norm = {str(k): str(v) for k, v in st.items() if k is not None}
+            out = {**out, **sched_norm}
+    return out
+
+
+def _reuse_db_entry_from_sibling_row(
+    *,
+    template_row: Dict[str, Any],
+    reuse_pipeline_id: UUID,
+    share_name: str,
+    pipeline_name: str,
+    databricks_pipeline_id: str,
+    existing: Any,
+    schedules: List[Dict[str, Any]],
+    ext_catalog: str,
+    ext_schema: str,
+    fallback_source_table: str,
+    fallback_target_table: str,
+) -> Dict[str, Any]:
+    """Build reuse ``db_entry`` from a sibling pipeline row plus hybrid live schedule/spec overlay.
+
+    ``request_source`` is not copied; persist uses share_pack for new rows.
+    Template selection: first row from ``list_by_databricks_pipeline_id`` (ordered by name).
+    """
+    notification_emails = _parse_notification_list_from_db_row(template_row.get("notification_list"))
+
+    _raw_tags = template_row.get("tags") or "{}"
+    try:
+        template_tags = json.loads(_raw_tags) if isinstance(_raw_tags, str) else (_raw_tags or {})
+    except (json.JSONDecodeError, TypeError, ValueError):
+        template_tags = {}
+    if not isinstance(template_tags, dict):
+        template_tags = {}
+
+    cluster_config: Optional[Dict[str, Any]] = None
+    _raw_cc = template_row.get("cluster_config")
+    if _raw_cc:
+        try:
+            cc = json.loads(_raw_cc) if isinstance(_raw_cc, str) else _raw_cc
+            if isinstance(cc, dict):
+                cluster_config = _sanitize_cluster_config(cc)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            pass
+
+    source_table = str(template_row.get("source_table") or "").strip() or fallback_source_table
+    target_table = str(template_row.get("target_table") or "").strip() or fallback_target_table
+    scd_type = str(template_row.get("scd_type") or "2")
+    key_columns = str(template_row.get("key_columns") or "")
+    schedule_type_db = str(template_row.get("schedule_type") or "CRON")
+
+    spec = getattr(existing, "spec", None)
+    existing_serverless = getattr(spec, "serverless", True) if spec else True
+    existing_continuous = getattr(spec, "continuous", False) if spec else False
+
+    sched_job_id = schedules[0]["job_id"] if schedules else ""
+    cron_expr = ""
+    tz = "UTC"
+    if schedules and schedules[0].get("cron_schedule"):
+        cs = schedules[0]["cron_schedule"]
+        cron_expr = cs.get("cron_expression", "")
+        tz = cs.get("timezone", "UTC")
+
+    schedule_type_str = "CONTINUOUS" if existing_continuous else ("CRON" if cron_expr else "NONE")
+    tags = _reuse_tags_hybrid_merge(existing, schedules, template_tags)
+
+    _notif_empty = not notification_emails or (
+        isinstance(notification_emails, dict) and not any(notification_emails.values())
+    )
+    if _notif_empty:
+        if schedules:
+            notification_emails = _collect_schedule_notification_structured(schedules)
+        else:
+            _pipeline_emails: List[str] = []
+            if spec and getattr(spec, "notifications", None):
+                for _n in spec.notifications:
+                    _pipeline_emails.extend(getattr(_n, "email_recipients", None) or [])
+            _pipeline_emails = list(dict.fromkeys(_pipeline_emails))
+            notification_emails = _build_pipeline_notification_structured(_pipeline_emails)
+
+    pre_continuous_serverless: Optional[bool] = template_row.get("pre_continuous_serverless")
+    pre_continuous_cluster_config: Optional[Dict[str, Any]] = None
+    pre_cc_raw = template_row.get("pre_continuous_cluster_config")
+    if pre_cc_raw:
+        try:
+            pcc = json.loads(pre_cc_raw) if isinstance(pre_cc_raw, str) else pre_cc_raw
+            if isinstance(pcc, dict):
+                pre_continuous_cluster_config = _sanitize_cluster_config(pcc)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            pass
+
+    entry: Dict[str, Any] = {
+        "action": "created",
+        "pipeline_id": reuse_pipeline_id,
+        "share_name": share_name,
+        "pipeline_name": pipeline_name,
+        "databricks_pipeline_id": databricks_pipeline_id,
+        "databricks_job_id": str(sched_job_id) if sched_job_id else "",
+        "source_table": source_table,
+        "target_table": target_table,
+        "ext_catalog_name": ext_catalog,
+        "ext_schema_name": ext_schema,
+        "scd_type": scd_type,
+        "key_columns": key_columns,
+        "schedule_type": schedule_type_str,
+        "cron_expression": cron_expr,
+        "timezone": tz,
+        "serverless": existing_serverless,
+        "continuous": existing_continuous,
+        "deferred_continuous": False,
+        "cluster_config": cluster_config,
+        "tags": tags,
+        "notification_emails": notification_emails,
+    }
+    if pre_continuous_serverless is not None:
+        entry["pre_continuous_serverless"] = pre_continuous_serverless
+    if pre_continuous_cluster_config is not None:
+        entry["pre_continuous_cluster_config"] = pre_continuous_cluster_config
+    # Preserve PAUSED / other non-runtime types from DB when pipeline is not continuous and no cron
+    if (
+        schedule_type_str == "NONE"
+        and schedule_type_db
+        and schedule_type_db
+        not in (
+            "CRON",
+            "CONTINUOUS",
+        )
+    ):
+        entry["schedule_type"] = schedule_type_db
+    return entry
 
 
 def _extract_cluster_config_from_spec(spec: Any) -> Optional[Dict[str, Any]]:
@@ -131,44 +341,119 @@ def _collect_schedule_notification_structured(schedules: List[Dict[str, Any]]) -
     Returns a dict with ``on_start``, ``on_success``, ``on_failure`` keys,
     each holding a deduplicated list of email recipients.
     """
-    on_start: list[str] = []
-    on_success: list[str] = []
-    on_failure: list[str] = []
-    for sched in schedules:
-        notif = sched.get("notifications") or {}
-        email_notif = notif.get("email_notifications") or {}
-        on_start.extend(email_notif.get("on_start") or [])
-        on_success.extend(email_notif.get("on_success") or [])
-        on_failure.extend(email_notif.get("on_failure") or [])
-    return {
-        "on_start": list(dict.fromkeys(on_start)),
-        "on_success": list(dict.fromkeys(on_success)),
-        "on_failure": list(dict.fromkeys(on_failure)),
-    }
+    return collect_schedule_notification_structured(schedules)
+
+
+def _reuse_notification_type_is_non_default(config_val: Any, default_val: Any) -> bool:
+    """True if ``notification_type`` in reuse YAML differs from the Pydantic default (any alias form)."""
+    if not isinstance(config_val, list) or not isinstance(default_val, list):
+        return config_val != default_val
+    try:
+        return normalize_email_notification_types(config_val) != normalize_email_notification_types(default_val)
+    except ValueError:
+        return True
 
 
 def _build_pipeline_notification_structured(
     email_recipients: List[str],
     notification_types: List[str] | None = None,
 ) -> Dict[str, List[str]]:
-    """Build a structured notification dict for pipeline-level (continuous/no-schedule) notifications.
+    """Build structured notification dict for pipeline-level (continuous/no-schedule) snapshots.
 
-    Only populates the event-type keys that match the user's ``notification_types``.
+    Includes ``on_start`` when requested in ``notification_types`` (schedule jobs
+    use start notifications; DLT spec still omits them via
+    ``structured_dict_to_pipeline_notifications``). Sparse dict: only non-empty
+    channel keys are included.
     """
-    types = notification_types or ["start", "failure", "success"]
+    if not email_recipients:
+        return {}
+    raw = notification_types if notification_types else ["failure", "success"]
+    types = set(normalize_email_notification_types(raw))
     deduped = list(dict.fromkeys(email_recipients))
-    return {
-        "on_start": list(deduped) if "start" in types else [],
-        "on_success": list(deduped) if "success" in types else [],
-        "on_failure": list(deduped) if "failure" in types else [],
+    out: Dict[str, List[str]] = {}
+    if "on_start" in types:
+        out["on_start"] = list(deduped)
+    if "on_success" in types:
+        out["on_success"] = list(deduped)
+    if "on_failure" in types:
+        out["on_failure"] = list(deduped)
+    return out
+
+
+def _canonical_notification_channel_key(key: str) -> Optional[str]:
+    """Map YAML / API keys to ``on_success`` / ``on_failure`` / ``on_start``."""
+    tl = str(key).strip().lower().replace("-", "_")
+    if tl in NOTIFICATION_STRUCTURED_KEYS:
+        return tl
+    return None
+
+
+def _apply_yaml_notification_deltas_to_structured(
+    merged: Dict[str, List[str]],
+    *,
+    notifications_list: Any,
+    notification_to_add: Any,
+    notification_to_remove: Any,
+    notification_types: List[str],
+) -> Dict[str, List[str]]:
+    """Apply ``notification`` / ``notification_to_add`` / ``notification_to_remove`` to a structured dict."""
+    out: Dict[str, List[str]] = {
+        "on_success": list(merged.get("on_success") or []),
+        "on_failure": list(merged.get("on_failure") or []),
+        "on_start": list(merged.get("on_start") or []),
     }
+    if notifications_list:
+        nl = list(notifications_list) if isinstance(notifications_list, list) else []
+        if nl:
+            out = merge_notification_add(out, nl, list(notification_types))
+    if notification_to_add:
+        if isinstance(notification_to_add, dict):
+            for raw_key, emails in notification_to_add.items():
+                ck = _canonical_notification_channel_key(str(raw_key))
+                if ck and emails:
+                    out = merge_notification_add(out, list(emails), [ck])
+        else:
+            to_add_list = list(notification_to_add)
+            if to_add_list:
+                out = merge_notification_add(out, to_add_list, list(notification_types))
+    if notification_to_remove:
+        if isinstance(notification_to_remove, dict):
+            for raw_key, emails in notification_to_remove.items():
+                if not emails:
+                    continue
+                ck = _canonical_notification_channel_key(str(raw_key))
+                if ck:
+                    out = merge_notification_remove(out, list(emails), [ck])
+                else:
+                    try:
+                        canon = normalize_email_notification_types([str(raw_key)])
+                        out = merge_notification_remove(out, list(emails), [t for t in canon if t in out])
+                    except ValueError:
+                        pass
+        else:
+            out = merge_notification_remove(out, list(notification_to_remove), list(NOTIFICATION_STRUCTURED_KEYS))
+    return out
+
+
+def _flatten_structured_notification_emails(structured: Dict[str, List[str]]) -> List[str]:
+    """Stable dedupe of all emails across ``on_*`` channels."""
+    out: list[str] = []
+    for ch in NOTIFICATION_STRUCTURED_KEYS:
+        for e in structured.get(ch) or []:
+            if e and str(e).strip():
+                out.append(str(e).strip())
+    return list(dict.fromkeys(out))
 
 
 async def _recover_schedule_from_db(
     pipeline_name: str,
     pipeline_repo: Optional["PipelineRepository"],
 ) -> Tuple[str, str]:
-    """Look up the most recent CRON schedule from DB history for this pipeline.
+    """Look up the most recent saved cron/timezone from DB history for this pipeline.
+
+    Matches rows where ``schedule_type`` is ``CRON`` or ``CONTINUOUS`` with a
+    non-empty ``cron_expression`` (deferred-continuous YAML keeps cron for
+    continuous→scheduled fallback).
 
     Searches current records first, then falls back to SCD2 version history.
     Returns (cron_expression, timezone) or ("", "") if nothing found.
@@ -181,7 +466,8 @@ async def _recover_schedule_from_db(
         for rec in current_records:
             cron = rec.get("cron_expression", "").strip()
             tz = rec.get("cron_timezone") or rec.get("timezone") or "UTC"
-            if cron and rec.get("schedule_type") == "CRON":
+            stype = rec.get("schedule_type")
+            if cron and stype in ("CRON", "CONTINUOUS"):
                 logger.info(f"Pipeline '{pipeline_name}': found active schedule in DB " f"(cron='{cron}', tz='{tz}')")
                 return cron, tz
 
@@ -192,7 +478,8 @@ async def _recover_schedule_from_db(
                 for version in reversed(history):
                     cron = (version.get("cron_expression") or "").strip()
                     tz = version.get("cron_timezone") or version.get("timezone") or "UTC"
-                    if cron and version.get("schedule_type") == "CRON":
+                    vstype = version.get("schedule_type")
+                    if cron and vstype in ("CRON", "CONTINUOUS"):
                         logger.info(
                             f"Pipeline '{pipeline_name}': found historical schedule in DB "
                             f"(version={version.get('version')}, cron='{cron}', tz='{tz}')"
@@ -208,50 +495,13 @@ async def _recover_notifications_from_db(
     pipeline_name: str,
     pipeline_repo: Optional["PipelineRepository"],
 ) -> List[str]:
-    """Recover notification emails from DB (current or history) when Databricks has none.
-
-    Returns a flat deduplicated list of email addresses, or [] if nothing found.
-    """
-    import json as _json
-
+    """Recover notification emails from DB (current or history) when Databricks has none."""
     if pipeline_repo is None:
         return []
 
-    try:
-        current_records = await pipeline_repo.list_by_pipeline_name(pipeline_name)
-        for rec in current_records:
-            raw = rec.get("notification_list") or rec.get("notification_emails") or "{}"
-            parsed = _json.loads(raw) if isinstance(raw, str) else (raw or {})
-            emails: list[str] = []
-            if isinstance(parsed, dict):
-                for v in parsed.values():
-                    if isinstance(v, list):
-                        emails.extend(v)
-            if emails:
-                return list(dict.fromkeys(emails))
+    from dbrx_api.workflow.db.pipeline_notification_recovery import recover_notification_emails_from_db
 
-        if current_records:
-            pipeline_id = current_records[0].get("pipeline_id")
-            if pipeline_id:
-                history = await pipeline_repo.get_history(pipeline_id)
-                for version in reversed(history):
-                    raw = version.get("notification_list") or version.get("notification_emails") or "{}"
-                    parsed = _json.loads(raw) if isinstance(raw, str) else (raw or {})
-                    emails = []
-                    if isinstance(parsed, dict):
-                        for v in parsed.values():
-                            if isinstance(v, list):
-                                emails.extend(v)
-                    if emails:
-                        logger.info(
-                            f"Pipeline '{pipeline_name}': recovered {len(emails)} notification "
-                            f"email(s) from DB history (version={version.get('version')})"
-                        )
-                        return list(dict.fromkeys(emails))
-    except Exception as e:
-        logger.warning(f"Pipeline '{pipeline_name}': failed to recover notifications from DB: {e}")
-
-    return []
+    return await recover_notification_emails_from_db(pipeline_name, pipeline_repo)
 
 
 async def _recover_tags_from_db(
@@ -359,13 +609,14 @@ def _extract_cron_timezone(
     pipeline_config: Dict[str, Any],
     pipeline_name: str,
 ) -> Tuple[str, str]:
-    """Extract (cron_expression, timezone) from schedule; empty cron if continuous.
+    """Extract (cron_expression, timezone) from the schedule block.
 
-    When ``continuous=True`` the schedule block is ignored entirely — a
-    continuous pipeline cannot have a cron schedule.
+    For ``continuous: true`` (deferred flip), YAML may still define ``schedule:``
+    with cron/timezone so we can (1) create a temporary Jobs schedule before the
+    first refresh, (2) persist cron/tz in the workflow DB for fallback when later
+    setting ``continuous: false``. Pure continuous without a schedule dict yields
+    empty cron.
     """
-    if pipeline_config.get("continuous", False):
-        return "", "UTC"
     schedule = pipeline_config.get("schedule")
     if isinstance(schedule, str) and str(schedule).strip().lower() == "continuous":
         return "", "UTC"
@@ -565,10 +816,10 @@ def _create_pipeline_and_schedule(
     cron_expr_preview, _ = _extract_cron_timezone(pipeline_config, pipeline_name)
     pipeline_notifications = [] if cron_expr_preview else merged_notifications
 
-    desired_continuous = pipeline_config.get("continuous", False)
-    notification_types = [
-        t.lower() for t in (pipeline_config.get("notification_type") or ["start", "failure", "success"])
-    ]
+    desired_continuous = pipeline_effective_continuous(pipeline_config)
+    notification_types = normalize_email_notification_types(
+        pipeline_config.get("notification_type") or ["start", "failure", "success"]
+    )
 
     if pipeline_config.get("serverless", True):
         result = create_dlt_pipeline_serverless(
@@ -656,7 +907,7 @@ def _create_pipeline_and_schedule(
             email_notifications=merged_notifications,
             tags=pipeline_config.get("tags", {}),
             description=pipeline_config.get("description"),
-            notification_types=notification_types,
+            notification_type=notification_types,
         )
         if isinstance(schedule_result, str):
             if "already exists" in schedule_result.lower():
@@ -716,8 +967,10 @@ def _create_pipeline_and_schedule(
         create_notif_struct = _build_pipeline_notification_structured(merged_notifications, notification_types)
 
     pipeline_id_db = uuid4()
+    # DB schedule_type is CRON | CONTINUOUS | PAUSED | DELETED — not a compute label.
+    # Serverless vs cluster is the ``serverless`` column.
     if desired_continuous:
-        actual_schedule_type = "SERVERLESS"
+        actual_schedule_type = "CONTINUOUS"
     else:
         actual_schedule_type = "CRON" if cron_expr else "CONTINUOUS"
 
@@ -747,6 +1000,41 @@ def _create_pipeline_and_schedule(
     return pipeline_id, db_entry
 
 
+def _workflow_pipeline_db_entry_ids(
+    workflow_pipeline_id: Optional[UUID],
+    databricks_pipeline_id: str,
+) -> Dict[str, Any]:
+    """Keys for share-pack ``db_entry`` persistence: domain UUID vs Databricks id."""
+    out: Dict[str, Any] = {"databricks_pipeline_id": str(databricks_pipeline_id)}
+    if workflow_pipeline_id is not None:
+        out["pipeline_id"] = workflow_pipeline_id
+    return out
+
+
+async def _resolve_workflow_pipeline_id_for_share_pack(
+    pipeline_repo: PipelineRepository,
+    share_name: str,
+    pipeline_name: str,
+    databricks_pipeline_id: str,
+) -> Optional[UUID]:
+    """Resolve the domain ``pipeline_id`` UUID for a share-pack UPDATE (SCD2 business key)."""
+    by_dbrx = await pipeline_repo.list_by_databricks_pipeline_id(str(databricks_pipeline_id))
+    if not by_dbrx:
+        return None
+    share_pipelines = await pipeline_repo.list_by_share_name(share_name)
+    share_pids = {p["pipeline_id"] for p in share_pipelines}
+    pname_l = (pipeline_name or "").lower()
+    for row in by_dbrx:
+        if row["pipeline_id"] not in share_pids:
+            continue
+        if (row.get("pipeline_name") or "").lower() == pname_l:
+            return row["pipeline_id"]
+    for row in by_dbrx:
+        if row["pipeline_id"] in share_pids:
+            return row["pipeline_id"]
+    return None
+
+
 async def _update_pipeline_and_schedule(
     workspace_url: str,
     pipeline_name: str,
@@ -756,14 +1044,22 @@ async def _update_pipeline_and_schedule(
     share_name: str,
     created_resources: Dict[str, List],
     pipeline_repo: Optional[PipelineRepository] = None,
+    workflow_pipeline_id: Optional[UUID] = None,
 ) -> Dict[str, Any]:
-    """Update existing pipeline configuration and schedule; return db_entry for deferred DB write."""
+    """Update existing pipeline configuration and schedule; return db_entry for deferred DB write.
+
+    Args:
+        pipeline_id: Databricks pipeline id (SDK ``existing.pipeline_id``), not the workflow UUID.
+        workflow_pipeline_id: Domain SCD2 key for ``persist_pipelines_to_db`` when known.
+    """
     existing = get_pipeline_by_name(
         dltshr_workspace_url=workspace_url,
         pipeline_name=pipeline_name,
     )
     if not existing or not existing.spec:
         raise RuntimeError(f"Pipeline {pipeline_name} has no spec")
+
+    did_sharepack_cluster_to_serverless_continuous = False
 
     existing_config = dict(existing.spec.configuration) if existing.spec.configuration else {}
     existing_source = existing_config.get("pipelines.source_table")
@@ -856,20 +1152,21 @@ async def _update_pipeline_and_schedule(
         notification_to_add = list(dict.fromkeys(notification_to_add))
     else:
         notification_to_add = list(_raw_notif_to_add)
-    notification_types = [
-        t.lower() for t in (pipeline_config.get("notification_type") or ["start", "failure", "success"])
-    ]
+    notification_types = normalize_email_notification_types(
+        pipeline_config.get("notification_type") or ["start", "failure", "success"]
+    )
     notification_to_remove = pipeline_config.get("notification_to_remove")
 
     cron_expr, timezone = _extract_cron_timezone(pipeline_config, pipeline_name)
     has_schedule = bool(cron_expr)
 
-    desired_continuous = pipeline_config.get("continuous", False)
+    desired_continuous = pipeline_effective_continuous(pipeline_config)
     raw_schedule = pipeline_config.get("schedule")
     schedule_being_removed = desired_continuous or (
         isinstance(raw_schedule, dict) and raw_schedule.get("action") == "remove"
     )
     effective_notification_emails: list[str] = []
+    structured_notifications_for_db: Optional[Dict[str, List[str]]] = None
 
     existing_continuous = getattr(existing.spec, "continuous", False) or False
     switching_from_continuous = existing_continuous and not desired_continuous
@@ -898,29 +1195,33 @@ async def _update_pipeline_and_schedule(
     pipeline_emails_for_schedule: list[str] = []
 
     if switching_from_continuous_to_scheduled:
-        # Migrating continuous → scheduled: collect pipeline-level emails to
-        # forward them to the new schedule, then CLEAR pipeline notifications.
-        if existing.spec and getattr(existing.spec, "notifications", None):
-            for n in existing.spec.notifications:
-                pipeline_emails_for_schedule.extend(getattr(n, "email_recipients", None) or [])
-            pipeline_emails_for_schedule = list(dict.fromkeys(pipeline_emails_for_schedule))
-        # Fallback: recover from DB if Databricks pipeline has no notifications
-        if not pipeline_emails_for_schedule:
-            db_emails = await _recover_notifications_from_db(pipeline_name, pipeline_repo)
-            if db_emails:
-                pipeline_emails_for_schedule = db_emails
+        # Migrating continuous → scheduled: structured pipeline + DB recovery, then YAML deltas.
+        _pipe_struct_c2s = pipeline_notifications_from_get_spec(
+            existing.spec.notifications if existing and existing.spec else None
+        )
+        if not _flatten_structured_notification_emails(_pipe_struct_c2s):
+            db_emails_c2s = await _recover_notifications_from_db(pipeline_name, pipeline_repo)
+            if db_emails_c2s:
+                _pipe_struct_c2s = merge_notification_add(
+                    {k: list(_pipe_struct_c2s.get(k) or []) for k in NOTIFICATION_STRUCTURED_KEYS},
+                    db_emails_c2s,
+                    list(notification_types),
+                )
                 logger.info(
-                    f"Pipeline '{pipeline_name}': recovered {len(db_emails)} notification "
+                    f"Pipeline '{pipeline_name}': recovered {len(db_emails_c2s)} notification "
                     f"email(s) from DB for continuous → scheduled migration"
                 )
-        # YAML notification_to_add always merged on top (never lose user intent)
-        if notification_to_add:
-            pipeline_emails_for_schedule = list(dict.fromkeys(pipeline_emails_for_schedule + notification_to_add))
-        if notifications_list:
-            pipeline_emails_for_schedule = list(dict.fromkeys(pipeline_emails_for_schedule + notifications_list))
+        _pipe_struct_c2s = _apply_yaml_notification_deltas_to_structured(
+            _pipe_struct_c2s,
+            notifications_list=notifications_list,
+            notification_to_add=pipeline_config.get("notification_to_add"),
+            notification_to_remove=notification_to_remove,
+            notification_types=notification_types,
+        )
+        pipeline_emails_for_schedule = _flatten_structured_notification_emails(_pipe_struct_c2s)
         logger.info(
             f"Pipeline '{pipeline_name}': migrating {len(pipeline_emails_for_schedule)} "
-            f"pipeline-level email(s) to schedule (continuous → scheduled): {pipeline_emails_for_schedule}"
+            f"pipeline email(s) to schedule (continuous → structured): {pipeline_emails_for_schedule}"
         )
         notifications = []
     elif has_schedule and not schedule_being_removed:
@@ -931,63 +1232,88 @@ async def _update_pipeline_and_schedule(
     else:
         from databricks.sdk.service.pipelines import Notifications
 
-        existing_recipients: list[str] = []
-        if existing.spec and getattr(existing.spec, "notifications", None):
-            for n in existing.spec.notifications:
-                existing_recipients.extend(getattr(n, "email_recipients", None) or [])
-
-        # Fallback: recover from DB if Databricks pipeline has no notifications
-        if not existing_recipients:
-            db_emails = await _recover_notifications_from_db(pipeline_name, pipeline_repo)
-            if db_emails:
-                existing_recipients = db_emails
-                logger.info(
-                    f"Pipeline '{pipeline_name}': recovered {len(db_emails)} notification "
-                    f"email(s) from DB (Databricks pipeline had none)"
-                )
-
         if schedule_being_removed:
             pre_delete_schedules = list_schedules(dltshr_workspace_url=workspace_url, pipeline_id=pipeline_id)
-            schedule_emails = _collect_schedule_notification_emails(pre_delete_schedules)
-            if schedule_emails:
-                logger.info(
-                    f"Pipeline '{pipeline_name}': migrating {len(schedule_emails)} schedule-level "
-                    f"email(s) to pipeline before schedule deletion: {schedule_emails}"
-                )
-                existing_recipients = list(dict.fromkeys(existing_recipients + schedule_emails))
-
-        if notifications_list:
-            # Append-only: merge new notifications with existing (never lose existing)
-            effective_recipients = list(dict.fromkeys(existing_recipients + notifications_list))
-        else:
-            effective_recipients = list(dict.fromkeys(existing_recipients))
-
-        if notification_to_add:
-            effective_recipients = list(dict.fromkeys(effective_recipients + notification_to_add))
-
-        if notification_to_remove and effective_recipients:
-            emails_to_drop: set[str] = set()
-            if isinstance(notification_to_remove, dict):
-                for emails in notification_to_remove.values():
-                    emails_to_drop.update(emails or [])
-            elif isinstance(notification_to_remove, list):
-                emails_to_drop.update(notification_to_remove)
-            effective_recipients = [e for e in effective_recipients if e not in emails_to_drop]
-
-        if effective_recipients:
-            notifications = [
-                Notifications(
-                    email_recipients=effective_recipients,
-                    alerts=_build_pipeline_alerts(notification_types),
-                )
-            ]
-        else:
-            notifications = (
-                existing.spec.notifications
-                if existing.spec and getattr(existing.spec, "notifications", None)
-                else None
+            sched_struct_rm = collect_schedule_notification_structured(pre_delete_schedules)
+            pipe_struct_rm = pipeline_notifications_from_get_spec(
+                existing.spec.notifications if existing and existing.spec else None
             )
-        effective_notification_emails = list(effective_recipients)
+            merged_rm = union_notification_structured(pipe_struct_rm, sched_struct_rm)
+            if not _flatten_structured_notification_emails(merged_rm):
+                db_emails_rm = await _recover_notifications_from_db(pipeline_name, pipeline_repo)
+                if db_emails_rm:
+                    merged_rm = merge_notification_add(
+                        {k: list(merged_rm.get(k) or []) for k in NOTIFICATION_STRUCTURED_KEYS},
+                        db_emails_rm,
+                        list(notification_types),
+                    )
+                    logger.info(
+                        f"Pipeline '{pipeline_name}': recovered {len(db_emails_rm)} notification "
+                        f"email(s) from DB before schedule removal"
+                    )
+            merged_rm = _apply_yaml_notification_deltas_to_structured(
+                merged_rm,
+                notifications_list=notifications_list,
+                notification_to_add=pipeline_config.get("notification_to_add"),
+                notification_to_remove=notification_to_remove,
+                notification_types=notification_types,
+            )
+            structured_notifications_for_db = merged_rm
+            _mig_flat = _flatten_structured_notification_emails(merged_rm)
+            if _mig_flat:
+                logger.info(
+                    f"Pipeline '{pipeline_name}': structured migrate to pipeline before schedule removal "
+                    f"({_mig_flat})"
+                )
+            notifications = structured_dict_to_pipeline_notifications(merged_rm)
+            effective_notification_emails = _flatten_structured_notification_emails(merged_rm)
+        else:
+            existing_recipients: list[str] = []
+            if existing.spec and getattr(existing.spec, "notifications", None):
+                for n in existing.spec.notifications:
+                    existing_recipients.extend(getattr(n, "email_recipients", None) or [])
+
+            if not existing_recipients:
+                db_emails = await _recover_notifications_from_db(pipeline_name, pipeline_repo)
+                if db_emails:
+                    existing_recipients = db_emails
+                    logger.info(
+                        f"Pipeline '{pipeline_name}': recovered {len(db_emails)} notification "
+                        f"email(s) from DB (Databricks pipeline had none)"
+                    )
+
+            if notifications_list:
+                effective_recipients = list(dict.fromkeys(existing_recipients + notifications_list))
+            else:
+                effective_recipients = list(dict.fromkeys(existing_recipients))
+
+            if notification_to_add:
+                effective_recipients = list(dict.fromkeys(effective_recipients + notification_to_add))
+
+            if notification_to_remove and effective_recipients:
+                emails_to_drop: set[str] = set()
+                if isinstance(notification_to_remove, dict):
+                    for emails in notification_to_remove.values():
+                        emails_to_drop.update(emails or [])
+                elif isinstance(notification_to_remove, list):
+                    emails_to_drop.update(notification_to_remove)
+                remove_lower = {e.lower() for e in emails_to_drop}
+                effective_recipients = [e for e in effective_recipients if e.lower() not in remove_lower]
+
+            if effective_recipients:
+                notifications = [
+                    Notifications(
+                        email_recipients=effective_recipients,
+                        alerts=_build_pipeline_alerts(notification_types),
+                    )
+                ]
+            else:
+                notifications = (
+                    existing.spec.notifications
+                    if existing.spec and getattr(existing.spec, "notifications", None)
+                    else None
+                )
+            effective_notification_emails = list(effective_recipients)
 
     # ── Tag migration between schedule and pipeline on mode switches ────
     # Mirrors notification migration: schedule takes priority when present.
@@ -1051,36 +1377,76 @@ async def _update_pipeline_and_schedule(
 
     desired_cluster_config = pipeline_config.get("cluster_config") if desired_serverless is False else None
 
-    # When switching continuous→scheduled, tags go to the schedule, not the pipeline.
-    pipeline_level_tags = {} if switching_from_continuous_to_scheduled else effective_tags
+    # When a cron schedule exists (steady scheduled, not deferring to continuous
+    # flip, not removing schedule), tags stay on the schedule only — clear pipeline tags.
+    # Continuous→scheduled: tags migrate to the schedule; pipeline tags cleared.
+    steady_scheduled = has_schedule and not schedule_being_removed and not desired_continuous
+    if switching_from_continuous_to_scheduled:
+        pipeline_level_tags: Dict[str, str] = {}
+    elif steady_scheduled:
+        pipeline_level_tags = {}
+    else:
+        pipeline_level_tags = effective_tags
 
-    result = update_pipeline_target_configuration(
-        dltshr_workspace_url=workspace_url,
-        pipeline_id=pipeline_id,
-        pipeline_name=pipeline_name,
-        configuration=configuration,
-        catalog=ext_catalog,
-        target=ext_schema,
-        libraries=libraries,
-        notifications=notifications,
-        tags=pipeline_level_tags,
-        serverless=desired_serverless,
-        cluster_config=desired_cluster_config,
-    )
-    if isinstance(result, str):
-        raise RuntimeError(f"Failed to update pipeline {pipeline_name}: {result}")
-
-    if desired_continuous != existing_continuous:
+    existing_is_serverless = bool(getattr(existing.spec, "serverless", False))
+    cluster_to_continuous_migrate = bool(desired_continuous and not existing_is_serverless)
+    if cluster_to_continuous_migrate:
+        did_sharepack_cluster_to_serverless_continuous = True
         logger.info(
-            f"Updating continuous mode for {pipeline_name}: " f"{existing_continuous} -> {desired_continuous}",
+            f"Pipeline '{pipeline_name}': cluster compute → serverless then continuous "
+            "(share pack requested continuous on a cluster-based pipeline).",
         )
+        result = update_pipeline_target_configuration(
+            dltshr_workspace_url=workspace_url,
+            pipeline_id=pipeline_id,
+            pipeline_name=pipeline_name,
+            configuration=configuration,
+            catalog=ext_catalog,
+            target=ext_schema,
+            libraries=libraries,
+            notifications=notifications,
+            tags=pipeline_level_tags,
+            serverless=True,
+            cluster_config=None,
+            continuous=False,
+        )
+        if isinstance(result, str):
+            raise RuntimeError(f"Failed to update pipeline {pipeline_name}: {result}")
         cont_result = update_pipeline_continuous(
             dltshr_workspace_url=workspace_url,
             pipeline_name=pipeline_name,
-            continuous=desired_continuous,
+            continuous=True,
         )
         if isinstance(cont_result, str):
             raise RuntimeError(f"Failed to update continuous mode for {pipeline_name}: {cont_result}")
+    else:
+        result = update_pipeline_target_configuration(
+            dltshr_workspace_url=workspace_url,
+            pipeline_id=pipeline_id,
+            pipeline_name=pipeline_name,
+            configuration=configuration,
+            catalog=ext_catalog,
+            target=ext_schema,
+            libraries=libraries,
+            notifications=notifications,
+            tags=pipeline_level_tags,
+            serverless=desired_serverless,
+            cluster_config=desired_cluster_config,
+        )
+        if isinstance(result, str):
+            raise RuntimeError(f"Failed to update pipeline {pipeline_name}: {result}")
+
+        if desired_continuous != existing_continuous:
+            logger.info(
+                f"Updating continuous mode for {pipeline_name}: {existing_continuous} -> {desired_continuous}",
+            )
+            cont_result = update_pipeline_continuous(
+                dltshr_workspace_url=workspace_url,
+                pipeline_name=pipeline_name,
+                continuous=desired_continuous,
+            )
+            if isinstance(cont_result, str):
+                raise RuntimeError(f"Failed to update continuous mode for {pipeline_name}: {cont_result}")
 
     created_resources["pipelines"].append(f"{pipeline_name} (updated)")
 
@@ -1122,7 +1488,7 @@ async def _update_pipeline_and_schedule(
             if _live_tags or effective_tags:
                 effective_tags = {**_live_tags, **effective_tags}
 
-            if not effective_notification_emails:
+            if structured_notifications_for_db is None and not effective_notification_emails:
                 _live_recipients: list[str] = []
                 if getattr(_post_update.spec, "notifications", None):
                     for _n in _post_update.spec.notifications:
@@ -1130,16 +1496,19 @@ async def _update_pipeline_and_schedule(
                 if _live_recipients:
                     effective_notification_emails = list(dict.fromkeys(_live_recipients))
 
-        continuous_notif_struct = _build_pipeline_notification_structured(
-            effective_notification_emails, notification_types
-        )
+        if structured_notifications_for_db is not None:
+            continuous_notif_struct = notification_list_for_pipeline_db(
+                {k: list(structured_notifications_for_db.get(k) or []) for k in NOTIFICATION_STRUCTURED_KEYS}
+            )
+        else:
+            continuous_notif_struct = _build_pipeline_notification_structured(
+                effective_notification_emails, notification_types
+            )
 
-        return {
+        row: Dict[str, Any] = {
             "action": "updated",
             "share_name": share_name,
             "pipeline_name": pipeline_name,
-            "pipeline_id": pipeline_id,
-            "databricks_pipeline_id": pipeline_id,
             "databricks_job_id": "",
             "source_table": source_asset,
             "target_table": f"{ext_catalog}.{ext_schema}.{target_asset}",
@@ -1148,14 +1517,26 @@ async def _update_pipeline_and_schedule(
             "schedule_type": "CONTINUOUS",
             "cron_expression": "",
             "timezone": "UTC",
-            "serverless": pipeline_config.get("serverless", True),
+            "serverless": True
+            if did_sharepack_cluster_to_serverless_continuous
+            else pipeline_config.get("serverless", True),
             "continuous": True,
             "deferred_continuous": False,
-            "cluster_config": _sanitize_cluster_config(pipeline_config.get("cluster_config")),
+            "cluster_config": None
+            if did_sharepack_cluster_to_serverless_continuous
+            else _sanitize_cluster_config(pipeline_config.get("cluster_config")),
             "tags": effective_tags,
             "notification_emails": continuous_notif_struct,
             "needs_refresh": needs_refresh,
         }
+        row.update(_workflow_pipeline_db_entry_ids(workflow_pipeline_id, pipeline_id))
+        if did_sharepack_cluster_to_serverless_continuous:
+            row["change_reason_override"] = CONTINUOUS_CLUSTER_TO_SERVERLESS_CHANGE_REASON
+            row["compute_migration_user_warning"] = completion_warning_cluster_to_serverless_continuous(
+                pipeline_name,
+                share_name,
+            )
+        return row
 
     # ── Explicit schedule removal: schedule={action: remove} ────────────────
     if isinstance(raw_schedule, dict) and raw_schedule.get("action") == "remove":
@@ -1191,7 +1572,7 @@ async def _update_pipeline_and_schedule(
             if _live_tags_sr or effective_tags:
                 effective_tags = {**_live_tags_sr, **effective_tags}
 
-            if not effective_notification_emails:
+            if structured_notifications_for_db is None and not effective_notification_emails:
                 _live_recip_sr: list[str] = []
                 if getattr(_post_update_sr.spec, "notifications", None):
                     for _n in _post_update_sr.spec.notifications:
@@ -1199,16 +1580,19 @@ async def _update_pipeline_and_schedule(
                 if _live_recip_sr:
                     effective_notification_emails = list(dict.fromkeys(_live_recip_sr))
 
-        sched_remove_notif_struct = _build_pipeline_notification_structured(
-            effective_notification_emails, notification_types
-        )
+        if structured_notifications_for_db is not None:
+            sched_remove_notif_struct = notification_list_for_pipeline_db(
+                {k: list(structured_notifications_for_db.get(k) or []) for k in NOTIFICATION_STRUCTURED_KEYS}
+            )
+        else:
+            sched_remove_notif_struct = _build_pipeline_notification_structured(
+                effective_notification_emails, notification_types
+            )
 
-        return {
+        row = {
             "action": "updated",
             "share_name": share_name,
             "pipeline_name": pipeline_name,
-            "pipeline_id": pipeline_id,
-            "databricks_pipeline_id": pipeline_id,
             "databricks_job_id": "",
             "source_table": source_asset,
             "target_table": f"{ext_catalog}.{ext_schema}.{target_asset}",
@@ -1225,6 +1609,8 @@ async def _update_pipeline_and_schedule(
             "notification_emails": sched_remove_notif_struct,
             "needs_refresh": needs_refresh,
         }
+        row.update(_workflow_pipeline_db_entry_ids(workflow_pipeline_id, pipeline_id))
+        return row
 
     # ── Schedule management ──────────────────────────────────────────────────
     schedules = list_schedules(dltshr_workspace_url=workspace_url, pipeline_id=pipeline_id)
@@ -1244,6 +1630,11 @@ async def _update_pipeline_and_schedule(
         _sched_base = list(dict.fromkeys(_sched_base + notification_to_add))
     _sched_create_emails = _sched_base
 
+    # Share-pack UPDATE may omit schedule:; still target the live Jobs schedule for
+    # notification add/remove when Databricks already has a job for this pipeline.
+    if not cron_expr and schedules:
+        schedule_job_id = str(schedules[0]["job_id"])
+
     if cron_expr:
         if not schedules:
             job_name = f"{pipeline_name}_schedule"
@@ -1262,7 +1653,7 @@ async def _update_pipeline_and_schedule(
                 email_notifications=_sched_create_emails,
                 tags=effective_tags or {},
                 description=sched_description,
-                notification_types=notification_types,
+                notification_type=notification_types,
             )
             if isinstance(create_result, str) and "already exists" in create_result.lower():
                 logger.info(
@@ -1358,17 +1749,63 @@ async def _update_pipeline_and_schedule(
             for notif_key, emails in notification_to_remove.items():
                 if not emails:
                     continue
-                notif_type = notif_key.replace("on_", "")
                 rm_result = remove_schedule_notifications(
                     dltshr_workspace_url=workspace_url,
                     job_id=str(schedule_job_id),
                     email_notifications=emails,
-                    email_notification_type=[notif_type],
+                    email_notification_type=normalize_email_notification_types([str(notif_key)]),
                 )
                 if isinstance(rm_result, str):
                     logger.warning(f"Failed to remove {notif_key} notifications for {pipeline_name}: {rm_result}")
                 else:
                     logger.info(f"Removed {notif_key} notifications from {pipeline_name}: {emails}")
+
+    # Prune DLT pipeline alerts for on_success/on_failure only (on_start is schedule-only),
+    # only when the pipeline currently has DLT notifications and the structured lists change.
+    if notification_to_remove and schedule_job_id:
+        _dlt_types = ("on_success", "on_failure")
+        try:
+            _live_pl = get_pipeline_by_name(
+                dltshr_workspace_url=workspace_url,
+                pipeline_name=pipeline_name,
+            )
+            _live_notifs = (
+                _live_pl.spec.notifications
+                if _live_pl and _live_pl.spec and getattr(_live_pl.spec, "notifications", None)
+                else None
+            )
+            if _live_notifs:
+                _before_pl = pipeline_notifications_from_get_spec(_live_notifs)
+                if (_before_pl.get("on_success") or []) or (_before_pl.get("on_failure") or []):
+                    _after_pl = dict(_before_pl)
+                    for _rm_key, _rm_emails in notification_to_remove.items():
+                        if not _rm_emails:
+                            continue
+                        _canon_types = normalize_email_notification_types([str(_rm_key)])
+                        _applicable = [t for t in _canon_types if t in _dlt_types]
+                        if _applicable:
+                            _after_pl = merge_notification_remove(_after_pl, list(_rm_emails), _applicable)
+                    _same_dlt = (_after_pl.get("on_success") or []) == (_before_pl.get("on_success") or []) and (
+                        (_after_pl.get("on_failure") or []) == (_before_pl.get("on_failure") or [])
+                    )
+                    if not _same_dlt:
+                        _new_alerts = structured_dict_to_pipeline_notifications(_after_pl)
+                        _pr = update_pipeline_notifications(
+                            dltshr_workspace_url=workspace_url,
+                            pipeline_name=pipeline_name,
+                            notifications=_new_alerts,
+                        )
+                        if isinstance(_pr, str):
+                            logger.warning(f"Pipeline '{pipeline_name}': could not prune DLT notifications: {_pr}")
+                        else:
+                            logger.info(
+                                f"Pipeline '{pipeline_name}': pruned DLT notifications after schedule removals"
+                            )
+        except Exception as _prune_exc:
+            logger.warning(
+                f"Pipeline '{pipeline_name}': exception pruning DLT notifications after schedule removes: "
+                f"{_prune_exc}"
+            )
 
     # ── Build accurate notification struct for the DB entry ─────────────────
     # Priority: if a schedule exists (job_id obtained), re-read its actual
@@ -1415,7 +1852,6 @@ async def _update_pipeline_and_schedule(
         "action": "updated",
         "share_name": share_name,
         "pipeline_name": pipeline_name,
-        "databricks_pipeline_id": pipeline_id,
         "source_table": source_asset,
         "target_table": f"{ext_catalog}.{ext_schema}.{target_asset}",
         "scd_type": pipeline_config.get("scd_type", "2"),
@@ -1424,13 +1860,14 @@ async def _update_pipeline_and_schedule(
         "cron_expression": effective_cron,
         "timezone": effective_tz,
         "serverless": pipeline_config.get("serverless", True),
-        "continuous": pipeline_config.get("continuous", False),
+        "continuous": pipeline_effective_continuous(pipeline_config),
         "deferred_continuous": False,
         "cluster_config": _sanitize_cluster_config(pipeline_config.get("cluster_config")),
         "tags": effective_tags,
         "notification_emails": actual_notif_struct,
         "needs_refresh": needs_refresh,
     }
+    db_entry.update(_workflow_pipeline_db_entry_ids(workflow_pipeline_id, pipeline_id))
     if schedule_job_id:
         db_entry["databricks_job_id"] = str(schedule_job_id)
     elif schedules:
@@ -1446,6 +1883,7 @@ async def ensure_pipelines(
     db_entries: List[Dict[str, Any]],
     created_resources: Optional[Dict[str, List]] = None,
     pipeline_repo: Optional[PipelineRepository] = None,
+    pipeline_compute_migration_warnings: Optional[List[str]] = None,
 ) -> None:
     """Ensure all pipelines exist with desired config and schedules (strategy-agnostic).
 
@@ -1561,7 +1999,7 @@ async def ensure_pipelines(
                         "notification": [],
                         "notification_to_add": None,
                         "notification_to_remove": None,
-                        "notification_type": ["start", "failure", "success"],
+                        "notification_type": ["on_start", "on_failure", "on_success"],
                         "tags": {},
                         "cluster_config": None,
                         "serverless": True,
@@ -1573,7 +2011,11 @@ async def ensure_pipelines(
                         for k in _reuse_forbidden_keys
                         if k in pipeline_config
                         and pipeline_config[k] is not None
-                        and pipeline_config[k] != _REUSE_DEFAULTS.get(k)
+                        and (
+                            _reuse_notification_type_is_non_default(pipeline_config[k], _REUSE_DEFAULTS.get(k))
+                            if k == "notification_type"
+                            else pipeline_config[k] != _REUSE_DEFAULTS.get(k)
+                        )
                     ]
                     if overrides_found:
                         raise ValueError(
@@ -1608,8 +2050,7 @@ async def ensure_pipelines(
             )
             if pipeline_id:
                 rollback_list.append(("created", workspace_url, pipeline_id, pipeline_name))
-            if db_entry:
-                db_entries.append(db_entry)
+            _append_pipeline_db_entry(db_entries, db_entry, pipeline_compute_migration_warnings)
         elif pipeline_config.get("reuse", False):
             # ── Reuse path: read ALL fields from Databricks (post-update) ──
             pipeline_id = existing.pipeline_id
@@ -1624,9 +2065,6 @@ async def ensure_pipelines(
             else:
                 full_target = ""
 
-            existing_serverless = getattr(spec, "serverless", True) if spec else True
-            existing_continuous = getattr(spec, "continuous", False) if spec else False
-
             schedules = list_schedules(
                 dltshr_workspace_url=workspace_url,
                 pipeline_id=pipeline_id,
@@ -1639,44 +2077,74 @@ async def ensure_pipelines(
                 cron_expr = cs.get("cron_expression", "")
                 tz = cs.get("timezone", "UTC")
 
-            if schedules:
-                reuse_notif_struct = _collect_schedule_notification_structured(schedules)
-            else:
-                _pipeline_emails: List[str] = []
-                if spec and getattr(spec, "notifications", None):
-                    for _n in spec.notifications:
-                        _pipeline_emails.extend(getattr(_n, "email_recipients", None) or [])
-                _pipeline_emails = list(dict.fromkeys(_pipeline_emails))
-                reuse_notif_struct = _build_pipeline_notification_structured(_pipeline_emails)
-
-            existing_tags = _extract_tags_from_spec(spec)
-            existing_cluster_config = _extract_cluster_config_from_spec(spec)
-
             reuse_pipeline_id = uuid4()
-            db_entry: Dict[str, Any] = {
-                "action": "created",
-                "pipeline_id": reuse_pipeline_id,
-                "share_name": share_name,
-                "pipeline_name": pipeline_name,
-                "databricks_pipeline_id": pipeline_id,
-                "databricks_job_id": str(sched_job_id) if sched_job_id else "",
-                "source_table": source_asset,
-                "target_table": full_target,
-                "ext_catalog_name": ext_catalog,
-                "ext_schema_name": ext_schema,
-                "scd_type": existing_config.get("pipelines.scd_type", "2"),
-                "key_columns": existing_config.get("pipelines.keys", ""),
-                "schedule_type": "CONTINUOUS" if existing_continuous else ("CRON" if cron_expr else "NONE"),
-                "cron_expression": cron_expr,
-                "timezone": tz,
-                "serverless": existing_serverless,
-                "continuous": existing_continuous,
-                "deferred_continuous": False,
-                "cluster_config": _sanitize_cluster_config(existing_cluster_config),
-                "tags": existing_tags,
-                "notification_emails": reuse_notif_struct,
-            }
-            db_entries.append(db_entry)
+            template_row: Optional[Dict[str, Any]] = None
+            if pipeline_repo is not None:
+                try:
+                    _siblings = await pipeline_repo.list_by_databricks_pipeline_id(
+                        pipeline_id,
+                        include_deleted=False,
+                    )
+                    if _siblings:
+                        # First row (repo orders by pipeline_name). Typical: one owner share per Databricks id.
+                        template_row = _siblings[0]
+                except Exception as _tpl_exc:
+                    logger.debug(f"Pipeline '{pipeline_name}': reuse sibling template lookup failed: {_tpl_exc}")
+
+            if template_row is not None:
+                db_entry = _reuse_db_entry_from_sibling_row(
+                    template_row=template_row,
+                    reuse_pipeline_id=reuse_pipeline_id,
+                    share_name=share_name,
+                    pipeline_name=pipeline_name,
+                    databricks_pipeline_id=pipeline_id,
+                    existing=existing,
+                    schedules=schedules,
+                    ext_catalog=ext_catalog,
+                    ext_schema=ext_schema,
+                    fallback_source_table=source_asset,
+                    fallback_target_table=full_target,
+                )
+            else:
+                existing_serverless = getattr(spec, "serverless", True) if spec else True
+                existing_continuous = getattr(spec, "continuous", False) if spec else False
+                if schedules:
+                    reuse_notif_struct = _collect_schedule_notification_structured(schedules)
+                else:
+                    _pipeline_emails: List[str] = []
+                    if spec and getattr(spec, "notifications", None):
+                        for _n in spec.notifications:
+                            _pipeline_emails.extend(getattr(_n, "email_recipients", None) or [])
+                    _pipeline_emails = list(dict.fromkeys(_pipeline_emails))
+                    reuse_notif_struct = _build_pipeline_notification_structured(_pipeline_emails)
+
+                existing_tags = _reuse_snapshot_tags_from_get_and_schedule(existing, schedules)
+                existing_cluster_config = _extract_cluster_config_from_spec(spec)
+
+                db_entry = {
+                    "action": "created",
+                    "pipeline_id": reuse_pipeline_id,
+                    "share_name": share_name,
+                    "pipeline_name": pipeline_name,
+                    "databricks_pipeline_id": pipeline_id,
+                    "databricks_job_id": str(sched_job_id) if sched_job_id else "",
+                    "source_table": source_asset,
+                    "target_table": full_target,
+                    "ext_catalog_name": ext_catalog,
+                    "ext_schema_name": ext_schema,
+                    "scd_type": existing_config.get("pipelines.scd_type", "2"),
+                    "key_columns": existing_config.get("pipelines.keys", ""),
+                    "schedule_type": "CONTINUOUS" if existing_continuous else ("CRON" if cron_expr else "NONE"),
+                    "cron_expression": cron_expr,
+                    "timezone": tz,
+                    "serverless": existing_serverless,
+                    "continuous": existing_continuous,
+                    "deferred_continuous": False,
+                    "cluster_config": _sanitize_cluster_config(existing_cluster_config),
+                    "tags": existing_tags,
+                    "notification_emails": reuse_notif_struct,
+                }
+            _append_pipeline_db_entry(db_entries, db_entry, pipeline_compute_migration_warnings)
             logger.success(
                 f"Pipeline '{pipeline_name}': reused existing Databricks pipeline "
                 f"(pipeline_id={pipeline_id}) for share '{share_name}'. "
@@ -1757,6 +2225,14 @@ async def ensure_pipelines(
                     prev_continuous,
                 )
             )
+            workflow_pl_id: Optional[UUID] = None
+            if pipeline_repo is not None:
+                workflow_pl_id = await _resolve_workflow_pipeline_id_for_share_pack(
+                    pipeline_repo,
+                    share_name,
+                    pipeline_name,
+                    pipeline_id,
+                )
             db_entry = await _update_pipeline_and_schedule(
                 workspace_url=workspace_url,
                 pipeline_name=pipeline_name,
@@ -1766,8 +2242,9 @@ async def ensure_pipelines(
                 share_name=share_name,
                 created_resources=created_resources,
                 pipeline_repo=pipeline_repo,
+                workflow_pipeline_id=workflow_pl_id,
             )
-            db_entries.append(db_entry)
+            _append_pipeline_db_entry(db_entries, db_entry, pipeline_compute_migration_warnings)
 
 
 def _target_assets_normalized_set(target_assets: Optional[List[str]]) -> Set[str]:
@@ -2434,6 +2911,51 @@ def _do_deferred_continuous_flip(
         entry["continuous"] = True
         entry["schedule_type"] = "CONTINUOUS"
         entry["deferred_continuous"] = False
+        # Drop Jobs schedule in Databricks after flip; cron/timezone stay on entry for DB + YAML fallback.
+        _pid = entry.get("databricks_pipeline_id")
+        if _pid:
+            try:
+                del_sched = delete_schedule_for_pipeline(
+                    dltshr_workspace_url=workspace_url,
+                    pipeline_id=str(_pid),
+                )
+                if isinstance(del_sched, str) and "error" in del_sched.lower():
+                    logger.warning(
+                        f"Pipeline '{p_name}': could not delete temp schedule after continuous flip: {del_sched}"
+                    )
+                else:
+                    logger.info(f"Pipeline '{p_name}': removed Jobs schedule after switching to continuous mode")
+                    entry["databricks_job_id"] = ""
+                    # Alerts lived on the Jobs schedule until now; pipeline was created with empty DLT notifs.
+                    # Pure deferred continuous (no cron) already had merged_notifications on the pipeline at create.
+                    if entry.get("cron_expression"):
+                        _notif_emails = entry.get("notification_emails")
+                        if isinstance(_notif_emails, dict):
+                            try:
+                                _pipeline_alerts = structured_dict_to_pipeline_notifications(_notif_emails)
+                                if _pipeline_alerts:
+                                    _mig = update_pipeline_notifications(
+                                        dltshr_workspace_url=workspace_url,
+                                        pipeline_name=p_name,
+                                        notifications=_pipeline_alerts,
+                                    )
+                                    if isinstance(_mig, str):
+                                        logger.warning(
+                                            f"Pipeline '{p_name}': could not migrate notifications to DLT "
+                                            f"after schedule removal: {_mig}"
+                                        )
+                                    else:
+                                        logger.info(
+                                            f"Pipeline '{p_name}': migrated email notifications from removed "
+                                            "schedule to DLT pipeline"
+                                        )
+                            except Exception as _mig_ex:
+                                logger.warning(
+                                    f"Pipeline '{p_name}': exception migrating notifications to DLT "
+                                    f"after schedule removal: {_mig_ex}"
+                                )
+            except Exception as _del_ex:
+                logger.warning(f"Pipeline '{p_name}': exception deleting schedule after continuous flip: {_del_ex}")
 
 
 async def refresh_and_attach_pipeline_targets(

@@ -19,6 +19,7 @@ import asyncio
 from unittest.mock import AsyncMock
 from unittest.mock import MagicMock
 from unittest.mock import patch
+from uuid import uuid4
 
 import pytest
 from dbrx_api.workflow.models.share_pack import PipelineConfig
@@ -217,11 +218,11 @@ class TestCreatePipelineAndScheduleContinuous:
         mock_create.assert_called_once()
         call_kwargs = mock_create.call_args[1]
         # Pipeline is created as non-continuous; flip happens after refresh.
-        # DB reflects the ACTUAL Databricks state until flip succeeds.
+        # schedule_type is CONTINUOUS (intent); serverless is the compute column.
         assert call_kwargs["continuous"] is False
         assert db_entry["continuous"] is False
         assert db_entry["serverless"] is True
-        assert db_entry["schedule_type"] == "SERVERLESS"
+        assert db_entry["schedule_type"] == "CONTINUOUS"
         assert db_entry["deferred_continuous"] is True
 
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
@@ -318,6 +319,43 @@ class TestUpdatePipelineAndScheduleContinuous:
             continuous=True,
         )
         assert db_entry["continuous"] is True
+        assert db_entry["databricks_pipeline_id"] == "pipe-abc"
+        assert "pipeline_id" not in db_entry
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
+    @pytest.mark.asyncio
+    async def test_continuous_db_entry_workflow_uuid_vs_databricks_id(self, _sched, mock_get, mock_update, mock_cont):
+        """db_entry must use domain pipeline_id (UUID) when provided, never the Databricks id."""
+        wf_uuid = uuid4()
+        mock_get.return_value = self._make_existing_pipeline(continuous=False)
+        mock_update.return_value = MagicMock()
+        mock_cont.return_value = None
+
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
+
+        db_entry = await _update_pipeline_and_schedule(
+            workspace_url="https://ws.test",
+            pipeline_name="p1_tbl",
+            pipeline_id="dbrx-sdk-id",
+            pipeline_config={
+                "source_asset": "cat.sch.tbl",
+                "target_asset": "tbl",
+                "serverless": True,
+                "continuous": True,
+                "schedule": "continuous",
+                "scd_type": "2",
+                "key_columns": "id",
+            },
+            share_config={"delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}},
+            share_name="s1",
+            created_resources={"pipelines": [], "schedules": []},
+            workflow_pipeline_id=wf_uuid,
+        )
+        assert db_entry["pipeline_id"] == wf_uuid
+        assert db_entry["databricks_pipeline_id"] == "dbrx-sdk-id"
 
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.create_schedule_for_pipeline", return_value=MagicMock())
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
@@ -624,6 +662,7 @@ class TestUpdatePipelineTargetConfigServerlessSwitch:
         assert result is None
         body = wc._api_client.do.call_args[1]["body"]
         assert body["serverless"] is False
+        assert body["tags"] == {"env": "dev"}
         assert len(body["clusters"]) == 1
         cluster = body["clusters"][0]
         assert cluster["label"] == "default"
@@ -660,6 +699,7 @@ class TestUpdatePipelineTargetConfigServerlessSwitch:
         assert result is None
         body = wc._api_client.do.call_args[1]["body"]
         assert body["serverless"] is False
+        assert body["tags"] == {"env": "staging"}
         assert len(body["clusters"]) == 1
         cluster = body["clusters"][0]
         assert cluster["node_type_id"] == "Standard_D8s_v3"
@@ -687,6 +727,42 @@ class TestUpdatePipelineTargetConfigServerlessSwitch:
 
         body = wc._api_client.do.call_args[1]["body"]
         assert body["clusters"] == []
+
+    @patch("dbrx_api.jobs.dbrx_pipelines.get_auth_token", return_value=("tok", None))
+    @patch("dbrx_api.jobs.dbrx_pipelines.WorkspaceClient")
+    def test_raw_put_injects_notifications_tags_from_get_when_omitted(self, mock_wc_cls, _mock_auth):
+        """Full PUT must include notifications/tags from fresh GET when caller passed None (preserve)."""
+        wc = MagicMock()
+        mock_wc_cls.return_value = wc
+        _mock_wc_with_verify(wc, True)
+
+        notif_obj = MagicMock()
+        notif_obj.as_dict.return_value = {"email_recipients": ["keep@example.com"]}
+        preserve_full = MagicMock()
+        preserve_full.spec = MagicMock()
+        preserve_full.spec.serverless = True
+        preserve_full.spec.notifications = [notif_obj]
+        preserve_full.spec.tags = {"team": "data"}
+        preserve_full.spec.clusters = []
+
+        wc.pipelines.get.side_effect = [preserve_full, preserve_full]
+
+        from dbrx_api.jobs.dbrx_pipelines import update_pipeline_target_configuration
+
+        result = update_pipeline_target_configuration(
+            dltshr_workspace_url="https://ws.test",
+            pipeline_id="pipe-preserve",
+            pipeline_name="preserve_pipe",
+            configuration={"pipelines.source_table": "cat.sch.tbl"},
+            catalog="cat",
+            target="sch",
+            serverless=True,
+        )
+
+        assert result is None
+        body = wc._api_client.do.call_args[1]["body"]
+        assert body["notifications"] == [{"email_recipients": ["keep@example.com"]}]
+        assert body["tags"] == {"team": "data"}
 
     @patch("dbrx_api.jobs.dbrx_pipelines.get_auth_token", return_value=("tok", None))
     @patch("dbrx_api.jobs.dbrx_pipelines.WorkspaceClient")
@@ -727,6 +803,7 @@ class TestUpdatePipelineTargetConfigServerlessSwitch:
         )
 
         body = wc._api_client.do.call_args[1]["body"]
+        assert body["tags"] == {"env": "prod"}
         assert len(body["clusters"]) == 1
         assert body["clusters"][0]["label"] == "default"
         assert body["clusters"][0]["custom_tags"] == {"env": "prod"}
@@ -2522,7 +2599,7 @@ class TestPipelineConfigNotificationTypes:
             **_BASE_PIPELINE_FIELDS,
             schedule={"cron": "0 0 2 * * ?", "timezone": "UTC"},
         )
-        assert cfg.notification_type == ["start", "failure", "success"]
+        assert cfg.notification_type == ["on_start", "on_failure", "on_success"]
 
     def test_notification_type_custom(self):
         cfg = PipelineConfig(
@@ -2530,10 +2607,18 @@ class TestPipelineConfigNotificationTypes:
             schedule={"cron": "0 0 2 * * ?", "timezone": "UTC"},
             notification_type=["failure"],
         )
-        assert cfg.notification_type == ["failure"]
+        assert cfg.notification_type == ["on_failure"]
+
+    def test_notification_type_on_form_accepted(self):
+        cfg = PipelineConfig(
+            **_BASE_PIPELINE_FIELDS,
+            schedule={"cron": "0 0 2 * * ?", "timezone": "UTC"},
+            notification_type=["on_success", "on_failure"],
+        )
+        assert cfg.notification_type == ["on_failure", "on_success"]
 
     def test_notification_type_invalid_rejected(self):
-        with pytest.raises(ValueError, match="Invalid notification_type"):
+        with pytest.raises(ValueError, match="Invalid notification event type"):
             PipelineConfig(
                 **_BASE_PIPELINE_FIELDS,
                 schedule={"cron": "0 0 2 * * ?", "timezone": "UTC"},
@@ -2549,12 +2634,20 @@ class TestPipelineConfigNotificationTypes:
         assert cfg.notification_to_remove == {"on_failure": ["old@jll.com"]}
 
     def test_notification_to_remove_invalid_key_rejected(self):
-        with pytest.raises(ValueError, match="Invalid notification_to_remove key"):
+        with pytest.raises(ValueError, match="Invalid notification dict key"):
             PipelineConfig(
                 **_BASE_PIPELINE_FIELDS,
                 schedule={"cron": "0 0 2 * * ?", "timezone": "UTC"},
                 notification_to_remove={"on_whatever": ["x@jll.com"]},
             )
+
+    def test_notification_to_remove_short_key_normalized(self):
+        cfg = PipelineConfig(
+            **_BASE_PIPELINE_FIELDS,
+            schedule={"cron": "0 0 2 * * ?", "timezone": "UTC"},
+            notification_to_remove={"failure": ["x@jll.com"]},
+        )
+        assert cfg.notification_to_remove == {"on_failure": ["x@jll.com"]}
 
 
 class TestUpdatePipelineScheduleNotifications:
@@ -2630,7 +2723,7 @@ class TestUpdatePipelineScheduleNotifications:
             dltshr_workspace_url="https://ws.test",
             job_id="job-123",
             email_notifications=["a@b.com"],
-            email_notification_type=["start", "failure"],
+            email_notification_type=["on_start", "on_failure"],
         )
 
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.remove_schedule_notifications")
@@ -2687,8 +2780,125 @@ class TestUpdatePipelineScheduleNotifications:
             dltshr_workspace_url="https://ws.test",
             job_id="job-456",
             email_notifications=["old@jll.com"],
-            email_notification_type=["failure"],
+            email_notification_type=["on_failure"],
         )
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_notifications")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.remove_schedule_notifications")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.add_schedule_notifications")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
+    @pytest.mark.asyncio
+    async def test_notification_to_remove_without_yaml_schedule_still_targets_job(
+        self,
+        mock_get,
+        mock_update,
+        mock_list_sched,
+        _mock_cont,
+        mock_add_notif,
+        mock_rm_notif,
+        mock_upd_pl_notif,
+    ):
+        """UPDATE may omit schedule:; live Jobs schedule is still used for removals."""
+        mock_get.side_effect = [self._make_existing_pipeline(), self._make_existing_pipeline()]
+        mock_update.return_value = None
+        mock_list_sched.return_value = [{"job_id": "job-789"}]
+        mock_rm_notif.return_value = {"job_id": 789}
+
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
+
+        await _update_pipeline_and_schedule(
+            workspace_url="https://ws.test",
+            pipeline_name="p1_tbl",
+            pipeline_id="pipe-no-yaml-sched",
+            pipeline_config={
+                "source_asset": "cat.sch.tbl",
+                "target_asset": "tbl",
+                "serverless": True,
+                "scd_type": "2",
+                "key_columns": "id",
+                "notification_to_remove": {
+                    "on_start": ["nitinkeshav.bolla@jll.com", "sahil.mittal@jll.com"],
+                },
+            },
+            share_config={"delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}},
+            share_name="s1",
+            created_resources={"pipelines": [], "schedules": []},
+        )
+
+        mock_rm_notif.assert_called_once_with(
+            dltshr_workspace_url="https://ws.test",
+            job_id="job-789",
+            email_notifications=["nitinkeshav.bolla@jll.com", "sahil.mittal@jll.com"],
+            email_notification_type=["on_start"],
+        )
+        mock_upd_pl_notif.assert_not_called()
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_notifications")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.remove_schedule_notifications")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.add_schedule_notifications")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
+    @pytest.mark.asyncio
+    async def test_notification_to_remove_prunes_dlt_when_pipeline_has_alerts(
+        self,
+        mock_get,
+        mock_update,
+        mock_list_sched,
+        _mock_cont,
+        mock_add_notif,
+        mock_rm_notif,
+        mock_upd_pl_notif,
+    ):
+        """After schedule remove, DLT on_success/on_failure recipients are pruned when present."""
+        from databricks.sdk.service.pipelines import Notifications
+
+        base = self._make_existing_pipeline()
+        with_dlt = self._make_existing_pipeline()
+        with_dlt.spec.notifications = [
+            Notifications(
+                email_recipients=["keep@jll.com", "drop@jll.com"],
+                alerts=["on-update-failure"],
+            )
+        ]
+        mock_get.side_effect = [base, with_dlt]
+        mock_update.return_value = None
+        mock_list_sched.return_value = [{"job_id": "job-dlt"}]
+        mock_rm_notif.return_value = {"job_id": "dlt"}
+        mock_upd_pl_notif.return_value = None
+
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
+
+        await _update_pipeline_and_schedule(
+            workspace_url="https://ws.test",
+            pipeline_name="p1_tbl",
+            pipeline_id="pipe-dlt-prune",
+            pipeline_config={
+                "source_asset": "cat.sch.tbl",
+                "target_asset": "tbl",
+                "serverless": True,
+                "scd_type": "2",
+                "key_columns": "id",
+                "notification_to_remove": {"on_failure": ["drop@jll.com"]},
+            },
+            share_config={"delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}},
+            share_name="s1",
+            created_resources={"pipelines": [], "schedules": []},
+        )
+
+        mock_rm_notif.assert_called_once_with(
+            dltshr_workspace_url="https://ws.test",
+            job_id="job-dlt",
+            email_notifications=["drop@jll.com"],
+            email_notification_type=["on_failure"],
+        )
+        mock_upd_pl_notif.assert_called_once()
+        assert mock_upd_pl_notif.call_args.kwargs["pipeline_name"] == "p1_tbl"
+        assert mock_upd_pl_notif.call_args.kwargs["notifications"]
 
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_schedule_for_pipeline")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_timezone_for_schedule")
@@ -3421,7 +3631,7 @@ class TestNotificationToAdd:
             dltshr_workspace_url="https://ws.test",
             job_id="job-789",
             email_notifications=["base@jll.com", "appended@jll.com"],
-            email_notification_type=["failure"],
+            email_notification_type=["on_failure"],
         )
 
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
@@ -3500,8 +3710,11 @@ class TestNotificationToAdd:
 
         notifs = db_entry["notification_emails"]
         assert isinstance(notifs, dict), f"Expected structured dict, got {type(notifs)}"
+        assert "on_start" in notifs
         assert "base@jll.com" in notifs["on_start"]
         assert "extra@jll.com" in notifs["on_start"]
+        assert "base@jll.com" in notifs["on_success"]
+        assert "extra@jll.com" in notifs["on_success"]
         assert "base@jll.com" in notifs["on_failure"]
         assert "extra@jll.com" in notifs["on_failure"]
 
@@ -3701,10 +3914,10 @@ class TestVerifyPipelineComputeState:
 
 
 class TestContinuousScheduleBehavior:
-    """Tests for continuous mode: schedule ignored in YAML, existing schedules deleted."""
+    """Tests for continuous mode: YAML schedule may supply fallback cron/tz for DB + temp Jobs schedule."""
 
-    def test_extract_cron_ignores_schedule_when_continuous(self):
-        """_extract_cron_timezone returns empty cron when continuous=True, even with schedule block."""
+    def test_extract_cron_preserves_yaml_schedule_when_continuous(self):
+        """Deferred continuous still parses schedule.cron for DB + temporary schedule before flip."""
         from dbrx_api.workflow.orchestrator.pipeline_flow import _extract_cron_timezone
 
         config = {
@@ -3712,8 +3925,8 @@ class TestContinuousScheduleBehavior:
             "schedule": {"cron": "0 0 8 * * ?", "timezone": "America/New_York"},
         }
         cron, tz = _extract_cron_timezone(config, "test_pipe")
-        assert cron == ""
-        assert tz == "UTC"
+        assert cron == "0 0 8 * * ?"
+        assert tz == "America/New_York"
 
     def test_extract_cron_works_normally_when_not_continuous(self):
         """_extract_cron_timezone extracts cron normally when continuous=False."""
@@ -3843,10 +4056,10 @@ class TestContinuousScheduleBehavior:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.create_dlt_pipeline_serverless")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules", return_value=[])
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.create_schedule_for_pipeline")
-    def test_create_continuous_pipeline_skips_schedule_creation(
+    def test_create_continuous_pipeline_creates_temp_schedule_when_yaml_has_cron(
         self, mock_create_sched, _mock_list_sched, mock_create_pipe
     ):
-        """Creating a continuous pipeline never creates a schedule, even with schedule in YAML."""
+        """Deferred continuous: Jobs schedule is created from YAML cron, then removed after flip."""
         from databricks.sdk.service.pipelines import CreatePipelineResponse
 
         resp = MagicMock(spec=CreatePipelineResponse)
@@ -3873,10 +4086,10 @@ class TestContinuousScheduleBehavior:
             created_resources={"pipelines": [], "schedules": []},
         )
 
-        mock_create_sched.assert_not_called()
-        # DB shows actual Databricks state (SERVERLESS) until deferred flip
-        assert db_entry["schedule_type"] == "SERVERLESS"
-        assert db_entry["cron_expression"] == ""
+        mock_create_sched.assert_called_once()
+        assert db_entry["schedule_type"] == "CONTINUOUS"
+        assert db_entry["cron_expression"] == "0 0 8 * * ?"
+        assert db_entry["timezone"] == "UTC"
         assert db_entry["deferred_continuous"] is True
 
 
@@ -3916,14 +4129,17 @@ class TestDeferredContinuousFlip:
 
         call_kwargs = mock_create.call_args[1]
         assert call_kwargs["continuous"] is False, "Pipeline must be created as non-continuous"
+        mock_schedule.assert_not_called()
         # DB reflects ACTUAL Databricks state (serverless, non-continuous)
         # until the deferred flip succeeds after refresh
         assert db_entry["continuous"] is False, "DB must show actual state: non-continuous"
         assert db_entry["serverless"] is True, "DB must show actual state: serverless"
-        assert db_entry["schedule_type"] == "SERVERLESS", "DB must show actual schedule type"
+        assert db_entry["schedule_type"] == "CONTINUOUS", "DB schedule intent is continuous (not compute mode)"
         assert db_entry["deferred_continuous"] is True, "deferred_continuous flag must be set"
 
     @pytest.mark.asyncio
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_notifications", return_value=None)
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.delete_schedule_for_pipeline", return_value=None)
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
     @patch(
         "dbrx_api.workflow.orchestrator.pipeline_flow.poll_pipeline_state",
@@ -3937,7 +4153,7 @@ class TestDeferredContinuousFlip:
     @patch("dbrx_api.dbrx_auth.token_gen.get_auth_token", return_value=("tok", None))
     @patch("databricks.sdk.WorkspaceClient")
     async def test_refresh_success_flips_to_continuous(
-        self, mock_wc_cls, _mock_auth, mock_attach, mock_trigger, mock_poll, mock_cont
+        self, mock_wc_cls, _mock_auth, mock_attach, mock_trigger, mock_poll, mock_cont, mock_del_sched, mock_mig
     ):
         """After refresh succeeds, deferred_continuous pipeline is flipped to continuous."""
         mock_cont.return_value = None
@@ -3958,8 +4174,14 @@ class TestDeferredContinuousFlip:
                 "target_table": "cat.sch.tgt",
                 "continuous": False,
                 "serverless": True,
-                "schedule_type": "SERVERLESS",
+                "schedule_type": "CONTINUOUS",
                 "deferred_continuous": True,
+                "cron_expression": "0 0 8 * * ?",
+                "notification_emails": {
+                    "on_success": ["ops@example.com"],
+                    "on_failure": ["ops@example.com"],
+                    "on_start": [],
+                },
             }
         ]
 
@@ -3986,6 +4208,74 @@ class TestDeferredContinuousFlip:
         assert entries[0]["continuous"] is True
         assert entries[0]["schedule_type"] == "CONTINUOUS"
         assert entries[0]["deferred_continuous"] is False
+        mock_del_sched.assert_called_once_with(
+            dltshr_workspace_url="https://ws.test",
+            pipeline_id="pid-1",
+        )
+        mock_mig.assert_called_once()
+        assert mock_mig.call_args.kwargs["dltshr_workspace_url"] == "https://ws.test"
+        assert mock_mig.call_args.kwargs["pipeline_name"] == "p1_tbl"
+        assert mock_mig.call_args.kwargs["notifications"]
+
+    @pytest.mark.asyncio
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_notifications")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.delete_schedule_for_pipeline", return_value=None)
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
+    @patch(
+        "dbrx_api.workflow.orchestrator.pipeline_flow.poll_pipeline_state",
+        return_value="PipelineState.IDLE",
+    )
+    @patch(
+        "dbrx_api.workflow.orchestrator.pipeline_flow.trigger_pipeline_refresh_no_wait",
+        return_value={"triggered": True, "pipeline_name": "p1_tbl", "pipeline_id": "pid-1", "message": "ok"},
+    )
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.add_data_object_to_share")
+    @patch("dbrx_api.dbrx_auth.token_gen.get_auth_token", return_value=("tok", None))
+    @patch("databricks.sdk.WorkspaceClient")
+    async def test_refresh_flip_skips_pipeline_notification_migration_without_cron(
+        self, mock_wc_cls, _mock_auth, mock_attach, mock_trigger, mock_poll, mock_cont, mock_del_sched, mock_mig
+    ):
+        """Deferred continuous with no temp cron (e.g. schedule: continuous) already has DLT notifs."""
+        mock_cont.return_value = None
+        mock_attach.return_value = None
+        wc = MagicMock()
+        wc.tables.get.side_effect = [Exception("TABLE_DOES_NOT_EXIST")] + [MagicMock()] * 40
+        mock_wc_cls.return_value = wc
+
+        from dbrx_api.workflow.orchestrator.pipeline_flow import refresh_and_attach_pipeline_targets
+
+        entries = [
+            {
+                "action": "created",
+                "pipeline_name": "p1_tbl",
+                "databricks_pipeline_id": "pid-1",
+                "share_name": "s1",
+                "source_table": "cat.sch.src",
+                "target_table": "cat.sch.tgt",
+                "continuous": False,
+                "serverless": True,
+                "schedule_type": "CONTINUOUS",
+                "deferred_continuous": True,
+                "notification_emails": {"on_success": ["ops@example.com"], "on_failure": [], "on_start": []},
+            }
+        ]
+
+        await refresh_and_attach_pipeline_targets(
+            workspace_url="https://ws.test",
+            pipeline_db_entries=entries,
+            shares_config=[
+                {
+                    "name": "s1",
+                    "delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"},
+                    "share_assets": ["cat.sch.src"],
+                },
+            ],
+            share_db_entries=[{"share_name": "s1", "share_assets": "[]"}],
+            share_rollback_list=[],
+            pipeline_poll_interval=1,
+        )
+
+        mock_mig.assert_not_called()
 
     @pytest.mark.asyncio
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
@@ -4019,7 +4309,7 @@ class TestDeferredContinuousFlip:
                 "target_table": "cat.sch.tgt",
                 "continuous": False,
                 "serverless": True,
-                "schedule_type": "SERVERLESS",
+                "schedule_type": "CONTINUOUS",
                 "deferred_continuous": True,
             }
         ]
@@ -4148,6 +4438,7 @@ class TestDeferredContinuousFlip:
         assert db_entry["needs_refresh"] is False
 
     @pytest.mark.asyncio
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.delete_schedule_for_pipeline", return_value=None)
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
     @patch(
         "dbrx_api.workflow.orchestrator.pipeline_flow.poll_pipeline_state",
@@ -4161,9 +4452,9 @@ class TestDeferredContinuousFlip:
     @patch("dbrx_api.dbrx_auth.token_gen.get_auth_token", return_value=("tok", None))
     @patch("databricks.sdk.WorkspaceClient")
     async def test_continuous_flip_failure_keeps_serverless_in_db(
-        self, mock_wc_cls, _mock_auth, mock_attach, mock_trigger, mock_poll, mock_cont
+        self, mock_wc_cls, _mock_auth, mock_attach, mock_trigger, mock_poll, mock_cont, mock_del_sched
     ):
-        """When refresh succeeds but the continuous flip fails, DB stays serverless."""
+        """When refresh succeeds but the continuous flip fails, pipeline stays non-continuous in Databricks."""
         mock_cont.return_value = "Error: could not flip to continuous"
         mock_attach.return_value = None
         wc = MagicMock()
@@ -4182,7 +4473,7 @@ class TestDeferredContinuousFlip:
                 "target_table": "cat.sch.tgt",
                 "continuous": False,
                 "serverless": True,
-                "schedule_type": "SERVERLESS",
+                "schedule_type": "CONTINUOUS",
                 "deferred_continuous": True,
             }
         ]
@@ -4206,7 +4497,8 @@ class TestDeferredContinuousFlip:
         assert any(f["failure_type"] == "continuous_flip" for f in failures)
         assert entries[0]["continuous"] is False
         assert entries[0]["deferred_continuous"] is False
-        assert entries[0]["schedule_type"] == "SERVERLESS"
+        assert entries[0]["schedule_type"] == "CONTINUOUS"
+        mock_del_sched.assert_not_called()
 
 
 class TestScheduleActionRemove:
@@ -4427,12 +4719,13 @@ class TestNotificationMigrationOnScheduleDelete:
             created_resources=created_resources,
         )
 
-        # Pipeline-level notifications should include schedule emails (structured dict)
+        # Pipeline DB snapshot carries schedule channels including on_start after migration
         _notifs = db_entry["notification_emails"]
         assert isinstance(_notifs, dict)
-        assert "start@x.com" in _notifs["on_start"]
-        assert "success@x.com" in _notifs["on_start"]
-        assert "fail@x.com" in _notifs["on_start"]
+        for _e in ("start@x.com", "success@x.com", "fail@x.com"):
+            assert _e in _notifs["on_start"]
+            assert _e in _notifs["on_success"]
+            assert _e in _notifs["on_failure"]
 
         # update_pipeline_target_configuration should have been called with notifications
         call_kwargs = mock_update_config.call_args
@@ -4509,8 +4802,10 @@ class TestNotificationMigrationOnScheduleDelete:
         assert isinstance(_notifs, dict)
         assert "existing@x.com" in _notifs["on_start"]
         assert "new@x.com" in _notifs["on_start"]
+        assert "existing@x.com" in _notifs["on_success"]
+        assert "new@x.com" in _notifs["on_success"]
         assert "to_drop@x.com" not in _notifs["on_failure"]
-        assert db_entry["schedule_type"] == "NONE"
+        assert db_entry["schedule_type"] == "PAUSED"
 
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.delete_schedule_for_pipeline")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
@@ -4571,7 +4866,7 @@ class TestNotificationMigrationOnScheduleDelete:
             created_resources=created_resources,
         )
 
-        # Append-only: notification merges with migrated schedule emails
+        # Append-only: notification merges with migrated schedule emails (all channels)
         _notifs = db_entry["notification_emails"]
         assert isinstance(_notifs, dict)
         assert _notifs["on_start"] == ["old@x.com", "replace@x.com"]
@@ -7199,6 +7494,8 @@ class TestStructuredNotificationInDbEntry:
         assert "on_failure" in notifs
         assert "alice@jll.com" in notifs["on_start"]
         assert "bob@jll.com" in notifs["on_start"]
+        assert "alice@jll.com" in notifs["on_success"]
+        assert "bob@jll.com" in notifs["on_success"]
 
     # ── Continuous path with notification_to_remove ───────────────────────
 
@@ -7246,7 +7543,7 @@ class TestStructuredNotificationInDbEntry:
         notifs = db_entry["notification_emails"]
         assert isinstance(notifs, dict)
         assert "bob@jll.com" not in notifs["on_failure"]
-        assert "alice@jll.com" in notifs["on_start"]
+        assert "alice@jll.com" in notifs["on_success"]
 
     # ── Schedule-remove path ─────────────────────────────────────────────────
 
@@ -7419,22 +7716,22 @@ class TestStructuredNotificationInDbEntry:
         }
 
     def test_build_pipeline_notification_structured(self):
-        """_build_pipeline_notification_structured replicates emails to all types."""
+        """Default maps emails to on_success and on_failure only (sparse, no on_start)."""
         from dbrx_api.workflow.orchestrator.pipeline_flow import _build_pipeline_notification_structured
 
         result = _build_pipeline_notification_structured(["x@jll.com", "y@jll.com"])
         assert result == {
-            "on_start": ["x@jll.com", "y@jll.com"],
             "on_success": ["x@jll.com", "y@jll.com"],
             "on_failure": ["x@jll.com", "y@jll.com"],
         }
+        assert "on_start" not in result
 
     def test_build_pipeline_notification_structured_empty(self):
-        """Empty list produces empty per-type lists."""
+        """Empty recipient list yields empty dict."""
         from dbrx_api.workflow.orchestrator.pipeline_flow import _build_pipeline_notification_structured
 
         result = _build_pipeline_notification_structured([])
-        assert result == {"on_start": [], "on_success": [], "on_failure": []}
+        assert result == {}
 
 
 class TestNotificationCarryForwardInDbPersist:
@@ -7455,10 +7752,11 @@ class TestNotificationCarryForwardInDbPersist:
 
         _parsed = json.loads(raw_notifs)
         if isinstance(_parsed, list):
+            _lst = list(_parsed)
             _parsed = {
-                "on_start": list(_parsed),
-                "on_success": list(_parsed),
-                "on_failure": list(_parsed),
+                "on_success": list(_lst),
+                "on_failure": list(_lst),
+                "on_start": list(_lst),
             }
         entry["notification_emails"] = _parsed
 
@@ -7593,6 +7891,8 @@ class TestNotificationToAddDuringModeSwitch:
         assert isinstance(_notifs, dict)
         assert "new_user@jll.com" in _notifs["on_start"], f"Missing new_user in DB: {_notifs}"
         assert "existing@jll.com" in _notifs["on_start"]
+        assert "new_user@jll.com" in _notifs["on_success"], f"Missing new_user in DB: {_notifs}"
+        assert "existing@jll.com" in _notifs["on_success"]
 
         # Verify Databricks was updated with the new email in pipeline notifications
         update_kwargs = mock_update.call_args
@@ -7643,6 +7943,8 @@ class TestNotificationToAddDuringModeSwitch:
         assert isinstance(_notifs, dict)
         assert "new_ops@jll.com" in _notifs["on_start"], f"Missing new_ops in DB: {_notifs}"
         assert "admin@jll.com" in _notifs["on_start"]
+        assert "new_ops@jll.com" in _notifs["on_success"], f"Missing new_ops in DB: {_notifs}"
+        assert "admin@jll.com" in _notifs["on_success"]
 
         # Verify Databricks pipeline was updated with the merged list
         update_kwargs = mock_update.call_args

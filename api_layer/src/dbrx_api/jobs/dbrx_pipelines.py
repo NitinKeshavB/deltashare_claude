@@ -35,6 +35,131 @@ from dbrx_api.dbrx_auth.token_gen import get_auth_token
 from dbrx_api.monitoring.logger import logger
 
 
+class UnresolvedPipelineTargetFqnError(ValueError):
+    """Raised when UC catalog and schema cannot form a 3-tier pipeline target FQN."""
+
+
+def build_uc_pipeline_target_fqn(
+    catalog: Optional[str],
+    schema: Optional[str],
+    short_table: str,
+) -> str:
+    """Build Unity Catalog ``catalog.schema.table`` for pipeline target collision checks.
+
+    DLT pipeline spec exposes the UC catalog as ``spec.catalog`` and the schema as
+    ``spec.target``; ``pipelines.target_table`` holds the table name only.
+
+    Args:
+        catalog: Pipeline spec catalog name.
+        schema: Pipeline spec target schema name.
+        short_table: Value of ``pipelines.target_table`` (no dots).
+
+    Returns:
+        Three-part FQN string.
+
+    Raises:
+        UnresolvedPipelineTargetFqnError: If catalog, schema, or table is missing/blank.
+    """
+    if short_table is None or not str(short_table).strip():
+        raise UnresolvedPipelineTargetFqnError("pipelines.target_table is empty; cannot resolve target FQN.")
+    _tbl = str(short_table).strip()
+    _cat = (catalog or "").strip()
+    _sch = (schema or "").strip()
+    if not _cat or not _sch:
+        raise UnresolvedPipelineTargetFqnError(
+            "Cannot resolve 3-tier target FQN: pipeline spec is missing catalog or target (schema). "
+            "Uniqueness against the workflow database cannot be verified."
+        )
+    return f"{_cat}.{_sch}.{_tbl}"
+
+
+def merge_pipeline_tags_from_get_response(full: Any) -> dict[str, str]:
+    """Merge ``spec.tags`` with the default cluster's ``custom_tags`` (spec wins on duplicates).
+
+    Cluster-backed pipelines often store tags only on ``clusters[].custom_tags``; serverless
+    specs use ``spec.tags``. Continuous compute transitions must pass the merged map into
+    ``update_pipeline_target_configuration`` so Databricks does not drop tags between phases.
+
+    Args:
+        full: Result of ``w_client.pipelines.get`` (or any object with a ``spec``).
+
+    Returns:
+        Combined tag map (possibly empty).
+    """
+    spec_obj = getattr(full, "spec", None)
+    spec_tags: dict[str, str] = {}
+    if spec_obj and getattr(spec_obj, "tags", None):
+        spec_tags = dict(spec_obj.tags)
+    cluster_tags: dict[str, str] = {}
+    if spec_obj and getattr(spec_obj, "clusters", None):
+        for cl in spec_obj.clusters:
+            if getattr(cl, "label", None) in ("default", None):
+                ct = getattr(cl, "custom_tags", None)
+                if ct and hasattr(ct, "items"):
+                    cluster_tags = dict(ct)
+                break
+    return {**cluster_tags, **spec_tags}
+
+
+def _fill_missing_notifications_tags_from_pipeline_get_raw_put(
+    w_client: Any,
+    pipeline_id: str,
+    pipeline_name: str,
+    body: dict[str, Any],
+) -> None:
+    """Re-fetch pipeline so raw PUT body includes notifications/tags when omitted (PUT replaces full spec)."""
+    try:
+        existing_full = w_client.pipelines.get(pipeline_id=pipeline_id)
+        if "notifications" not in body:
+            if existing_full.spec and getattr(existing_full.spec, "notifications", None):
+                serialized: list[Any] = []
+                for n in existing_full.spec.notifications:
+                    try:
+                        serialized.append(n.as_dict() if hasattr(n, "as_dict") else n)
+                    except Exception as ser_err:
+                        logger.warning(
+                            "Pipeline {}: skip notification serialization before raw PUT: {}",
+                            pipeline_name,
+                            ser_err,
+                        )
+                if serialized:
+                    body["notifications"] = serialized
+        if "tags" not in body:
+            merged = merge_pipeline_tags_from_get_response(existing_full)
+            if merged:
+                body["tags"] = dict(merged)
+    except Exception as e:
+        logger.warning(
+            "Pipeline {}: failed to preserve notifications/tags from GET before raw PUT: {}",
+            pipeline_name,
+            e,
+        )
+
+
+def _fill_missing_notifications_tags_in_update_params(
+    w_client: Any,
+    pipeline_id: str,
+    pipeline_name: str,
+    update_params: dict[str, Any],
+) -> None:
+    """Before ``pipelines.update``, fill notifications/tags from GET when caller omitted them."""
+    try:
+        existing_full = w_client.pipelines.get(pipeline_id=pipeline_id)
+        if "notifications" not in update_params:
+            if existing_full.spec and getattr(existing_full.spec, "notifications", None):
+                update_params["notifications"] = list(existing_full.spec.notifications)
+        if "tags" not in update_params:
+            merged = merge_pipeline_tags_from_get_response(existing_full)
+            if merged:
+                update_params["tags"] = dict(merged)
+    except Exception as e:
+        logger.warning(
+            "Pipeline {}: failed to preserve notifications/tags from GET before pipelines.update: {}",
+            pipeline_name,
+            e,
+        )
+
+
 def list_pipelines(
     dltshr_workspace_url: str,
     max_results: Optional[int] = None,
@@ -706,15 +831,23 @@ def _build_pipeline_alerts(notification_types: list[str] | None = None) -> list[
 
     DLT pipelines do not support ``on-update-start``; the ``start`` type
     only applies to schedule-level (job) notifications and is ignored here.
+
+    When ``notification_types`` is None or empty, uses legacy default (all channels) and
+    retains the historical fallback that ensures failure alerts if nothing matched.
+    When explicitly provided non-empty, only maps requested types (e.g. on_success-only
+    does not add failure alerts).
     """
-    if not notification_types:
-        notification_types = ["start", "failure", "success"]
+    implicit_full_default = notification_types is None or not notification_types
+    if implicit_full_default:
+        notification_types = ["on_start", "on_failure", "on_success"]
     alerts: list[str] = []
-    if "failure" in notification_types:
+    if "on_failure" in notification_types:
         alerts.extend(["on-update-failure", "on-update-fatal-failure", "on-flow-failure"])
-    if "success" in notification_types:
+    if "on_success" in notification_types:
         alerts.append("on-update-success")
-    return alerts or ["on-update-failure", "on-update-fatal-failure", "on-flow-failure"]
+    if implicit_full_default:
+        return alerts or ["on-update-failure", "on-update-fatal-failure", "on-flow-failure"]
+    return alerts
 
 
 def create_dlt_pipeline_serverless(
@@ -874,14 +1007,10 @@ def create_dlt_pipeline_serverless(
             pipeline_name=pipeline_name,
         )
 
+        _alerts = _build_pipeline_alerts(notification_types)
         pipeline_notifications = (
-            [
-                Notifications(
-                    email_recipients=notifications_list,
-                    alerts=_build_pipeline_alerts(notification_types),
-                )
-            ]
-            if notifications_list
+            [Notifications(email_recipients=notifications_list, alerts=_alerts)]
+            if notifications_list and _alerts
             else None
         )
 
@@ -1095,14 +1224,10 @@ def create_dlt_pipeline_cluster(
             label=cluster.label,
         )
 
+        _alerts = _build_pipeline_alerts(notification_types)
         cluster_notifications = (
-            [
-                Notifications(
-                    email_recipients=notifications_list,
-                    alerts=_build_pipeline_alerts(notification_types),
-                )
-            ]
-            if notifications_list
+            [Notifications(email_recipients=notifications_list, alerts=_alerts)]
+            if notifications_list and _alerts
             else None
         )
 
@@ -1329,6 +1454,8 @@ def update_pipeline_target_configuration(
     notifications: Optional[list] = None,
     tags: Optional[dict] = None,
     cluster_config: Optional[dict] = None,
+    clusters: Optional[list] = None,
+    continuous: Optional[bool] = None,
 ) -> None | str:
     """
     Update the target and configuration of a DLT pipeline.
@@ -1348,6 +1475,7 @@ def update_pipeline_target_configuration(
         tags: Optional tags dictionary (key-value pairs for resource tagging)
         cluster_config: Optional cluster configuration dict (node_type_id, autoscale, etc.)
             Required when switching from serverless to cluster compute.
+        continuous: When set, updates pipeline continuous processing flag alongside compute.
 
     Returns:
         None on success, error message string on failure
@@ -1383,6 +1511,9 @@ def update_pipeline_target_configuration(
         if serverless is not None:
             update_params["serverless"] = serverless
 
+        if continuous is not None:
+            update_params["continuous"] = continuous
+
         # Include development if provided (preserves root_path and dev settings)
         if development is not None:
             update_params["development"] = development
@@ -1405,8 +1536,9 @@ def update_pipeline_target_configuration(
             update_params["clusters"] = []
             if tags is not None:
                 update_params["tags"] = tags
-        elif serverless is False or cluster_config:
-            cfg = cluster_config or {}
+        elif cluster_config:
+            # Explicit cluster_config provided → build new PipelineCluster
+            cfg = cluster_config
             autoscale_cfg = cfg.get("autoscale", {})
             cluster = PipelineCluster(
                 label="default",
@@ -1426,8 +1558,31 @@ def update_pipeline_target_configuration(
                 min_workers=autoscale_cfg.get("min_workers", 1),
                 max_workers=autoscale_cfg.get("max_workers", 5),
             )
+        elif clusters:
+            # No cluster_config but existing clusters passed → preserve as-is
+            update_params["clusters"] = clusters
+            if tags is not None:
+                update_params["tags"] = tags
+        elif serverless is False:
+            # Non-serverless but no cluster info available → build default (fallback)
+            cluster = PipelineCluster(
+                label="default",
+                node_type_id="Standard_D4s_v3",
+                autoscale=PipelineClusterAutoscale(
+                    min_workers=1,
+                    max_workers=5,
+                    mode=PipelineClusterAutoscaleMode("ENHANCED"),
+                ),
+                custom_tags=tags,
+            )
+            update_params["clusters"] = [cluster]
         elif tags is not None:
             update_params["clusters"] = [PipelineCluster(label="default", custom_tags=tags)]
+
+        # Full PUT replaces the pipeline spec. If we only set clusters[].custom_tags
+        # and omit top-level ``tags``, Databricks clears pipeline-level tags (UI + API).
+        if "clusters" in update_params and tags is not None and "tags" not in update_params:
+            update_params["tags"] = tags
 
         # Always use the raw REST API when clusters are in the payload.
         # The SDK's pipelines.update() may merge clusters by label with the
@@ -1448,6 +1603,12 @@ def update_pipeline_target_configuration(
                     body["notifications"] = [n.as_dict() if hasattr(n, "as_dict") else n for n in v]
                 else:
                     body[k] = v
+            _fill_missing_notifications_tags_from_pipeline_get_raw_put(
+                w_client=w_client,
+                pipeline_id=pipeline_id,
+                pipeline_name=pipeline_name,
+                body=body,
+            )
             logger.info(
                 f"Raw PUT for pipeline {pipeline_name} — "
                 f"cluster labels: {[c.get('label') for c in body.get('clusters', [])]}"
@@ -1468,6 +1629,12 @@ def update_pipeline_target_configuration(
             )
             return None
 
+        _fill_missing_notifications_tags_in_update_params(
+            w_client=w_client,
+            pipeline_id=pipeline_id,
+            pipeline_name=pipeline_name,
+            update_params=update_params,
+        )
         sdk_result = w_client.pipelines.update(**update_params)
 
         if serverless is not None:
@@ -1485,89 +1652,53 @@ def update_pipeline_target_configuration(
         return _handle_pipeline_error(e, "update_settings", pipeline_name)
 
 
-def update_pipeline_notifications_add(
-    dltshr_workspace_url: str, pipeline_name: str, notifications_list: list
+def update_pipeline_notifications(
+    dltshr_workspace_url: str,
+    pipeline_name: str,
+    notifications: list,
 ) -> None | str:
-    """
-    Add notifications to a DLT pipeline.
+    """Replace DLT pipeline email notifications, preserving all other spec fields.
+
+    Args:
+        dltshr_workspace_url: Databricks workspace URL
+        pipeline_name: Pipeline name
+        notifications: List of ``Notifications`` SDK objects (empty list clears DLT alerts)
+
+    Returns:
+        None on success, error string on failure
     """
     if not DATABRICKS_SDK_AVAILABLE:
         raise ImportError("Databricks SDK is not available")
+    existing_pipeline = get_pipeline_by_name(dltshr_workspace_url, pipeline_name)
+    if not existing_pipeline:
+        return f"Pipeline not found: {pipeline_name}"
     try:
         session_token = get_auth_token(datetime.now(timezone.utc))[0]
         w_client = WorkspaceClient(host=dltshr_workspace_url, token=session_token)
-        pipelines = w_client.pipelines.list_pipelines(filter=f"name like '{pipeline_name}'")
-
-        # Initialize pipeline_id to None
-        pipeline_id = None
-        for pipeline in pipelines:
-            pipeline_id = pipeline.pipeline_id
-
-        # can you add logic to get existing notifications list and add new notifications to it?
-
-        if pipeline_id:
-            existing_notifications = w_client.pipelines.get(pipeline_id=pipeline_id).notifications
-            if existing_notifications:
-                existing_notifications.extend(notifications_list)
-            else:
-                existing_notifications = notifications_list
-
-            return w_client.pipelines.update(
-                pipeline_id=pipeline_id,
-                notifications=[
-                    Notifications(
-                        email_recipients=existing_notifications,
-                        alerts=existing_notifications[0].alerts,
-                    )
-                ],
-            )
-        else:
-            return f"Pipeline not found: {pipeline_name}"
-
-    except Exception as e:
-        return _handle_pipeline_error(e, "update_settings", pipeline_name)
-
-
-def update_pipeline_notifications_remove(
-    dltshr_workspace_url: str, pipeline_name: str, notifications_to_remove: list
-) -> None | str:
-    """
-    Add notifications to a DLT pipeline.
-    """
-    if not DATABRICKS_SDK_AVAILABLE:
-        raise ImportError("Databricks SDK is not available")
-    try:
-        session_token = get_auth_token(datetime.now(timezone.utc))[0]
-        w_client = WorkspaceClient(host=dltshr_workspace_url, token=session_token)
-        pipelines = w_client.pipelines.list_pipelines(filter=f"name like '{pipeline_name}'")
-
-        # Initialize pipeline_id to None
-        pipeline_id = None
-        for pipeline in pipelines:
-            pipeline_id = pipeline.pipeline_id
-
-        # can you add logic to get existing notifications list and add new notifications to it?
-
-        if pipeline_id:
-            existing_notifications = w_client.pipelines.get(pipeline_id=pipeline_id).notifications
-            if existing_notifications:
-                for notification in notifications_to_remove:
-                    if notification in existing_notifications:
-                        existing_notifications.remove(notification)
-                return w_client.pipelines.update(
-                    pipeline_id=pipeline_id,
-                    notifications=[
-                        Notifications(
-                            email_recipients=existing_notifications,
-                            alerts=existing_notifications[0].alerts,
-                        )
-                    ],
-                )
-            else:
-                return f"Notifications not found: {notifications_to_remove}"
-        else:
-            return f"Pipeline not found: {pipeline_name}"
-
+        full = w_client.pipelines.get(pipeline_id=existing_pipeline.pipeline_id)
+        if not full or not full.spec:
+            return f"Pipeline spec not found: {pipeline_name}"
+        spec = full.spec
+        existing_config = dict(spec.configuration) if spec.configuration else {}
+        existing_tags = dict(spec.tags) if spec.tags else None
+        existing_clusters = list(spec.clusters) if spec.clusters else None
+        existing_continuous = getattr(spec, "continuous", None)
+        return update_pipeline_target_configuration(
+            dltshr_workspace_url=dltshr_workspace_url,
+            pipeline_id=existing_pipeline.pipeline_id,
+            pipeline_name=pipeline_name,
+            configuration=existing_config,
+            catalog=spec.catalog,
+            target=spec.target,
+            libraries=spec.libraries,
+            storage=spec.storage,
+            serverless=spec.serverless,
+            development=spec.development,
+            notifications=notifications,
+            tags=existing_tags,
+            clusters=existing_clusters,
+            continuous=existing_continuous if isinstance(existing_continuous, bool) else None,
+        )
     except Exception as e:
         return _handle_pipeline_error(e, "update_settings", pipeline_name)
 
@@ -1701,6 +1832,199 @@ def update_pipeline_continuous(dltshr_workspace_url: str, pipeline_name: str, co
 
     except Exception as e:
         return _handle_pipeline_error(e, "update_continuous", pipeline_name)
+
+
+def configuration_dict_to_pipeline_list(configuration: Optional[Dict[str, Any]]) -> List[Dict[str, str]]:
+    """Convert pipeline configuration mapping to list form for pipelines.update API."""
+    if not configuration:
+        return []
+    return [{"key": k, "value": str(v)} for k, v in dict(configuration).items()]
+
+
+def compute_snapshot_before_continuous_flip(
+    full_pipeline: GetPipelineResponse,
+) -> Tuple[bool, Optional[Dict[str, Any]]]:
+    """Capture (serverless, cluster_config) from current Databricks spec before enabling continuous via API."""
+    if not full_pipeline.spec:
+        return True, None
+    serverless = bool(full_pipeline.spec.serverless)
+    if serverless:
+        return True, None
+    cluster_config: Optional[Dict[str, Any]] = None
+    if full_pipeline.spec.clusters:
+        for cl in full_pipeline.spec.clusters:
+            if getattr(cl, "label", None) in ("default", None):
+                cluster_config = {}
+                if getattr(cl, "node_type_id", None):
+                    cluster_config["node_type_id"] = cl.node_type_id
+                if getattr(cl, "num_workers", None) is not None:
+                    cluster_config["num_workers"] = cl.num_workers
+                if getattr(cl, "autoscale", None):
+                    cluster_config["min_workers"] = getattr(cl.autoscale, "min_workers", 1)
+                    cluster_config["max_workers"] = getattr(cl.autoscale, "max_workers", 5)
+                break
+    return False, cluster_config
+
+
+def update_pipeline_continuous_with_compute_policy_enable(
+    dltshr_workspace_url: str,
+    pipeline_name: str,
+    tags_fallback: Optional[Dict[str, str]] = None,
+) -> None | str:
+    """Enable continuous: serverless + triggered first, then serverless + continuous (API policy).
+
+    Args:
+        dltshr_workspace_url: Databricks workspace URL.
+        pipeline_name: Pipeline name.
+        tags_fallback: Optional tags from workflow DB when ``pipelines.get`` omits spec/cluster tags
+            (e.g. after cluster→serverless). Merged as ``{**fallback, **from_get}`` so live GET wins.
+    """
+    if not DATABRICKS_SDK_AVAILABLE:
+        raise ImportError("Databricks SDK is not available")
+    try:
+        existing_pipeline = get_pipeline_by_name(dltshr_workspace_url, pipeline_name)
+        if existing_pipeline is None:
+            return f"Pipeline not found: {pipeline_name}"
+        session_token = get_auth_token(datetime.now(timezone.utc))[0]
+        w_client = WorkspaceClient(host=dltshr_workspace_url, token=session_token)
+        full = w_client.pipelines.get(pipeline_id=existing_pipeline.pipeline_id)
+        if not full.spec:
+            return "Pipeline specification is missing"
+
+        pid = existing_pipeline.pipeline_id
+        if bool(getattr(full.spec, "continuous", False)) and bool(full.spec.serverless):
+            return None
+
+        merged_from_get = merge_pipeline_tags_from_get_response(full)
+        effective_tags: dict[str, str] = {**(tags_fallback or {}), **merged_from_get}
+        tags_for_update = dict(effective_tags) if effective_tags else None
+
+        config_list = configuration_dict_to_pipeline_list(
+            dict(full.spec.configuration) if full.spec.configuration else None
+        )
+        r1 = update_pipeline_target_configuration(
+            dltshr_workspace_url=dltshr_workspace_url,
+            pipeline_id=pid,
+            pipeline_name=pipeline_name,
+            configuration=config_list,
+            catalog=full.spec.catalog,
+            target=full.spec.target,
+            libraries=list(full.spec.libraries) if full.spec.libraries else None,
+            storage=full.spec.storage,
+            notifications=list(full.spec.notifications) if full.spec.notifications else None,
+            tags=tags_for_update,
+            serverless=True,
+            cluster_config=None,
+            continuous=False,
+        )
+        if isinstance(r1, str):
+            return r1
+
+        full2 = w_client.pipelines.get(pipeline_id=pid)
+        if not full2.spec:
+            return "Pipeline specification missing after compute update"
+        config_list2 = configuration_dict_to_pipeline_list(
+            dict(full2.spec.configuration) if full2.spec.configuration else None
+        )
+        r2 = update_pipeline_target_configuration(
+            dltshr_workspace_url=dltshr_workspace_url,
+            pipeline_id=pid,
+            pipeline_name=pipeline_name,
+            configuration=config_list2,
+            catalog=full2.spec.catalog,
+            target=full2.spec.target,
+            libraries=list(full2.spec.libraries) if full2.spec.libraries else None,
+            storage=full2.spec.storage,
+            notifications=list(full2.spec.notifications) if full2.spec.notifications else None,
+            tags=tags_for_update,
+            serverless=True,
+            cluster_config=None,
+            continuous=True,
+        )
+        if isinstance(r2, str):
+            return r2
+        return None
+    except Exception as e:
+        return _handle_pipeline_error(e, "update_continuous_policy_enable", pipeline_name)
+
+
+def update_pipeline_continuous_with_compute_policy_disable(
+    dltshr_workspace_url: str,
+    pipeline_name: str,
+    restore_serverless: bool,
+    restore_cluster_config: Optional[Dict[str, Any]],
+    tags_fallback: Optional[Dict[str, str]] = None,
+) -> None | str:
+    """Disable continuous: triggered + serverless first, then restore prior compute from snapshot.
+
+    Args:
+        tags_fallback: Optional tags from workflow DB when ``pipelines.get`` omits tags on serverless
+            continuous specs. Merged as ``{**fallback, **from_get}`` so live GET wins.
+    """
+    if not DATABRICKS_SDK_AVAILABLE:
+        raise ImportError("Databricks SDK is not available")
+    try:
+        existing_pipeline = get_pipeline_by_name(dltshr_workspace_url, pipeline_name)
+        if existing_pipeline is None:
+            return f"Pipeline not found: {pipeline_name}"
+        session_token = get_auth_token(datetime.now(timezone.utc))[0]
+        w_client = WorkspaceClient(host=dltshr_workspace_url, token=session_token)
+        full = w_client.pipelines.get(pipeline_id=existing_pipeline.pipeline_id)
+        if not full.spec:
+            return "Pipeline specification is missing"
+        pid = existing_pipeline.pipeline_id
+
+        merged_from_get = merge_pipeline_tags_from_get_response(full)
+        effective_tags: dict[str, str] = {**(tags_fallback or {}), **merged_from_get}
+        tags_for_update = dict(effective_tags) if effective_tags else None
+
+        config_list = configuration_dict_to_pipeline_list(
+            dict(full.spec.configuration) if full.spec.configuration else None
+        )
+        r1 = update_pipeline_target_configuration(
+            dltshr_workspace_url=dltshr_workspace_url,
+            pipeline_id=pid,
+            pipeline_name=pipeline_name,
+            configuration=config_list,
+            catalog=full.spec.catalog,
+            target=full.spec.target,
+            libraries=list(full.spec.libraries) if full.spec.libraries else None,
+            storage=full.spec.storage,
+            notifications=list(full.spec.notifications) if full.spec.notifications else None,
+            tags=tags_for_update,
+            serverless=True,
+            cluster_config=None,
+            continuous=False,
+        )
+        if isinstance(r1, str):
+            return r1
+
+        full2 = w_client.pipelines.get(pipeline_id=pid)
+        if not full2.spec:
+            return "Pipeline specification missing after disabling continuous"
+        config_list2 = configuration_dict_to_pipeline_list(
+            dict(full2.spec.configuration) if full2.spec.configuration else None
+        )
+        r2 = update_pipeline_target_configuration(
+            dltshr_workspace_url=dltshr_workspace_url,
+            pipeline_id=pid,
+            pipeline_name=pipeline_name,
+            configuration=config_list2,
+            catalog=full2.spec.catalog,
+            target=full2.spec.target,
+            libraries=list(full2.spec.libraries) if full2.spec.libraries else None,
+            storage=full2.spec.storage,
+            notifications=list(full2.spec.notifications) if full2.spec.notifications else None,
+            tags=tags_for_update,
+            serverless=restore_serverless,
+            cluster_config=None if restore_serverless else restore_cluster_config,
+            continuous=False,
+        )
+        if isinstance(r2, str):
+            return r2
+        return None
+    except Exception as e:
+        return _handle_pipeline_error(e, "update_continuous_policy_disable", pipeline_name)
 
 
 def pipeline_full_refresh(

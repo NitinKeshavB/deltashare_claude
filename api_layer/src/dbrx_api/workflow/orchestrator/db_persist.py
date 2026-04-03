@@ -740,6 +740,13 @@ async def persist_pipelines_to_db(
                         [r for r in existing if r.get("share_id") == _target_share_id] if _target_share_id else []
                     )
                     if same_share:
+                        if len(same_share) > 1:
+                            logger.error(
+                                f"Pipeline '{pipeline_name}': multiple current DB rows for share "
+                                f"'{share_name}' (count={len(same_share)}); "
+                                f"using pipeline_id={same_share[0]['pipeline_id']}. "
+                                "Resolve duplicate is_current rows for this share and pipeline_name."
+                            )
                         pipeline_id = same_share[0]["pipeline_id"]
                     elif action == "created":
                         pass  # leave pipeline_id as None → fresh independent entry
@@ -828,8 +835,8 @@ async def persist_pipelines_to_db(
             # UPDATE must NEVER overwrite existing values with blanks/defaults.
             if action != "created" and current_before:
                 # notification_emails: DB column is "notification_list" (JSON string).
-                # New format: {"on_start": [...], "on_success": [...], "on_failure": [...]}
-                # Legacy format: ["email1", "email2", ...]
+                # New format: structured {"on_success","on_failure","on_start"} lists.
+                # Legacy format: flat ["email1", "email2", ...] → same recipients on all channels.
                 _entry_notifs = entry.get("notification_emails")
                 _notif_is_empty = not _entry_notifs or (
                     isinstance(_entry_notifs, dict) and not any(_entry_notifs.values())
@@ -842,10 +849,11 @@ async def persist_pipelines_to_db(
                         )
                         if _parsed_notifs:
                             if isinstance(_parsed_notifs, list):
+                                _lst = list(_parsed_notifs)
                                 _parsed_notifs = {
-                                    "on_start": list(_parsed_notifs),
-                                    "on_success": list(_parsed_notifs),
-                                    "on_failure": list(_parsed_notifs),
+                                    "on_success": list(_lst),
+                                    "on_failure": list(_lst),
+                                    "on_start": list(_lst),
                                 }
                             entry["notification_emails"] = _parsed_notifs
                     except (json.JSONDecodeError, TypeError, ValueError):
@@ -919,6 +927,32 @@ async def persist_pipelines_to_db(
                 if not entry.get("databricks_pipeline_id") and current_before.get("databricks_pipeline_id"):
                     entry["databricks_pipeline_id"] = current_before["databricks_pipeline_id"]
 
+            # Cross-share reuse: new business-key pipeline_id with action "created" may still
+            # have empty tags if snapshot missed schedule-only tags; copy from a sibling row.
+            if action == "created":
+                _e_tags_cf = entry.get("tags")
+                _tags_still_empty = (
+                    _e_tags_cf is None or _e_tags_cf == {} or (isinstance(_e_tags_cf, dict) and not _e_tags_cf)
+                )
+                if _tags_still_empty and entry.get("databricks_pipeline_id"):
+                    try:
+                        _siblings = await pipeline_repo.list_by_databricks_pipeline_id(
+                            str(entry["databricks_pipeline_id"]),
+                            include_deleted=False,
+                        )
+                        for _srow in _siblings or []:
+                            _raw_t = _srow.get("tags") or "{}"
+                            _parsed_t = json.loads(_raw_t) if isinstance(_raw_t, str) else (_raw_t or {})
+                            if isinstance(_parsed_t, dict) and _parsed_t:
+                                entry["tags"] = _parsed_t
+                                logger.info(
+                                    f"Pipeline '{pipeline_name}': carry-forward {len(_parsed_t)} tag(s) "
+                                    "from sibling DB row (reuse create)"
+                                )
+                                break
+                    except Exception as _sib_exc:
+                        logger.debug(f"Sibling tag carry-forward skipped for '{pipeline_name}': {_sib_exc}")
+
             if action == "created":
                 await pipeline_repo.create_from_config(
                     pipeline_id=pipeline_id,
@@ -939,6 +973,8 @@ async def persist_pipelines_to_db(
                     notification_emails=entry.get("notification_emails", []),
                     created_by=created_by,
                     databricks_job_id=entry.get("databricks_job_id"),
+                    pre_continuous_serverless=entry.get("pre_continuous_serverless"),
+                    pre_continuous_cluster_config=entry.get("pre_continuous_cluster_config"),
                 )
             else:
                 await pipeline_repo.upsert_from_config(
@@ -959,6 +995,7 @@ async def persist_pipelines_to_db(
                     notification_emails=entry.get("notification_emails", []),
                     created_by=created_by,
                     databricks_job_id=entry.get("databricks_job_id"),
+                    change_reason=entry.get("change_reason_override"),
                 )
 
             # Check if versioning actually occurred
@@ -1289,12 +1326,14 @@ async def _sync_cross_share_job_entries(
                 # Databricks truth — all mutable fields from the entry just persisted
                 job_type=entry.get("job_type") or rec.get("job_type", "FULL_REFRESH"),
                 load_strategy=entry.get("load_strategy") or rec.get("load_strategy", "full_refresh"),
-                key_columns=entry.get("key_columns")
-                if entry.get("key_columns") is not None
-                else rec.get("key_columns", ""),
-                watermark_column=entry.get("watermark_column")
-                if entry.get("watermark_column") is not None
-                else rec.get("watermark_column", ""),
+                key_columns=(
+                    entry.get("key_columns") if entry.get("key_columns") is not None else rec.get("key_columns", "")
+                ),
+                watermark_column=(
+                    entry.get("watermark_column")
+                    if entry.get("watermark_column") is not None
+                    else rec.get("watermark_column", "")
+                ),
                 schedule_type=entry.get("schedule_type"),
                 cron_expression=entry.get("cron_expression", ""),
                 cron_timezone=entry.get("cron_timezone", "UTC"),
@@ -1425,6 +1464,7 @@ async def _sync_cross_share_pipeline_entries(
                 created_by=created_by,
                 pipeline_id=sibling_pipeline_id,
                 databricks_job_id=entry.get("databricks_job_id"),
+                change_reason=entry.get("change_reason_override"),
             )
             logger.info(
                 f"Cross-share sync: updated sibling pipeline '{sibling_pipeline_name}' "

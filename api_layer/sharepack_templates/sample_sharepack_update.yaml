@@ -1,0 +1,351 @@
+# ════════════════════════════════════════════════════════════════════════════════
+# Comprehensive UPDATE Strategy Share Pack Template
+# ════════════════════════════════════════════════════════════════════════════════
+#
+# This template covers ALL UPDATE scenarios for recipients, shares, pipelines,
+# and jobs. UPDATE modifies existing resources selectively -- only sections
+# present in the YAML are changed; omitted sections are left untouched.
+#
+# Key UPDATE behaviors:
+#   - Selective updates: only resources present in this YAML are modified
+#   - Explicit approach (recommended): use *_to_add / *_to_remove for safety
+#   - Pipeline cleanup: pipelines for removed assets are auto-deleted
+#   - Rollback on failure: Databricks changes are rolled back if any step fails
+#   - Notifications and tags are APPEND-ONLY: they merge, never replace
+#   - Unspecified fields carry forward from existing config (never wiped)
+#   - source_asset and target_asset are IMMUTABLE on UPDATE (cannot be changed)
+# ════════════════════════════════════════════════════════════════════════════════
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Metadata Section (required for all strategies)
+# ──────────────────────────────────────────────────────────────────────────────
+# - workspace_url must match the whitelisted URL registered for the tenant's
+#   region during onboarding (no X-Workspace-URL header needed for workflow)
+# - tenant (alias for business_line) must match an onboarded tenant
+# - Only 8 fields are strictly required; optional fields auto-populate from DB
+
+metadata:
+  strategy: "UPDATE"
+  workspace_url: "https://adb-1234567890123456.7.azuredatabricks.net"
+  requestor: "data.engineer@jll.com"
+  tenant: "Global Real Estate Analytics"          # Must match onboarded tenant_name
+  project_name: "Client Portfolio Sharing"         # Resolves to project under tenant
+  delta_share_region: "AM"                         # AM or EMEA
+  servicenow: "RITM0012345"                        # ServiceNow ticket number
+  approver_status: "approved"                      # approved | declined | request_more_info | pending
+
+  # Optional fields -- auto-populated from tenant/project DB if omitted:
+  # configurator: "delta-share-configurators"
+  # approver: "data-governance-approvers"
+  # executive_team: "data-leadership"
+  # contact_email: "data.engineer@jll.com"
+  # client: "Acme Corp"
+  # description: "Q2 2026 share pack update"
+  # version: "1.0"
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Recipients Section
+# ──────────────────────────────────────────────────────────────────────────────
+# UPDATE only modifies fields you specify; unspecified fields carry forward.
+# D2D recipients do NOT support IP access lists.
+# D2O recipients support explicit IP add/remove and token lifecycle management.
+
+recipient:
+
+  # ── Scenario 1: Update D2O recipient ────────────────────────────────────
+  # Add new IPs, remove old IPs, update description.
+  # recipient_ips_to_add/remove cannot overlap (validation error if they do).
+  - name: external_analytics_client
+    type: D2O
+    description: "External analytics client - updated IP allowlist for Q2 2026"
+
+    # Explicit IP management (recommended for UPDATE):
+    recipient_ips_to_add:
+      - "10.20.30.0/24"                           # New office subnet
+      - "172.16.50.100"                            # New VPN endpoint
+    recipient_ips_to_remove:
+      - "10.10.10.0/24"                            # Decommissioned office subnet
+
+    # Token lifecycle (optional -- omit to leave token unchanged):
+    # token_rotation: true                         # Rotate: new never-expiring token; old gets grace period
+    # token_expiry: 30                             # Grace period for old token (days)
+    # token_expiry_unit: "days"                    # seconds | minutes | hours | days (default: days)
+
+  # ── Scenario 2: Update D2D recipient ────────────────────────────────────
+  # Only update description. All other fields carry forward unchanged.
+  # D2D does not support IPs or token management.
+  - name: partner_databricks_workspace
+    type: D2D
+    recipient_databricks_org: "azure:eastus2:abcdef01-2345-6789-abcd-ef0123456789"
+    description: "Partner workspace - updated contact info for 2026"
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Shares Section
+# ──────────────────────────────────────────────────────────────────────────────
+
+share:
+
+  # ════════════════════════════════════════════════════════════════════════════
+  # Share 1: Full update with explicit approach (pipelines + jobs)
+  # ════════════════════════════════════════════════════════════════════════════
+  # Demonstrates:
+  #   - Explicit recipients_to_add / recipients_to_remove
+  #   - Explicit share_assets_to_add / share_assets_to_remove
+  #   - target_assets_to_remove (remove by 3-tier target FQN)
+  #   - Pipeline updates (schedule, notifications, compute, continuous, full_refresh)
+  #   - Job updates (schedule, notifications, tags, load strategy upgrade, compute switch)
+
+  - name: portfolio_analytics_share
+    description: "Portfolio analytics - Q2 2026 refresh"
+
+    # ── Recipients: Explicit approach (required when removing) ────────────
+    # Do NOT combine 'recipients' (declarative) with 'recipients_to_remove'.
+    # Use recipients_to_add for additions and recipients_to_remove for detachments.
+    recipients_to_add:
+      - external_analytics_client                  # Newly onboarded recipient
+    recipients_to_remove:
+      - legacy_reporting_recipient                 # Decommissioned recipient
+
+    # ── Share Assets: Explicit approach (recommended for UPDATE) ──────────
+    # Desired state = (current_assets | assets_to_add) - assets_to_remove
+    # Cannot overlap: same asset in both add and remove raises validation error.
+    share_assets_to_add:
+      - main_catalog.portfolio.transactions_2026_q2
+      - main_catalog.portfolio.client_positions_v2
+    share_assets_to_remove:
+      - main_catalog.portfolio.transactions_2025_q4
+
+    # ── Target Assets to Remove ──────────────────────────────────────────
+    # Remove by 3-tier target FQN (ext_catalog.ext_schema.target_table).
+    # Use when a source feeds multiple pipelines/jobs with different targets
+    # and you need to remove a specific target without affecting siblings.
+    target_assets_to_remove:
+      - client_analytics.shared_data.ds_deprecated_metrics
+
+    # ── Delta Share Config ───────────────────────────────────────────────
+    # Required when pipelines or jobs are present.
+    # prefix_assetname is optional (prepended to target table names).
+    delta_share:
+      ext_catalog_name: client_analytics
+      ext_schema_name: shared_data
+      prefix_assetname: "ds_"                      # Target tables: ds_{asset_name}
+      tags:
+        - portfolio
+        - q2_2026
+
+    # ── Pipeline Updates ─────────────────────────────────────────────────
+    # UPDATE cannot create new pipelines -- only modifies existing ones.
+    # Use NEW strategy to create pipelines.
+    # Unspecified fields carry forward from existing config.
+    pipelines:
+
+      # Pipeline 1: Update schedule + add notifications + update tags
+      # New cron expression and timezone; append notification emails.
+      - name_prefix: "scd2_transactions"
+        source_asset: "main_catalog.portfolio.daily_transactions"
+        scd_type: "2"
+        key_columns: "txn_id,account_id"
+
+        # Update schedule (new cron + timezone):
+        schedule:
+          cron: "0 0 3 * * ?"                      # Changed from 6 AM to 3 AM UTC
+          timezone: "America/Chicago"               # Changed from UTC
+
+        # Add notifications (dict form -- per-channel control):
+        # Keys: on_success, on_failure, on_start
+        notification_to_add:
+          on_success:
+            - "portfolio-team@jll.com"
+          on_failure:
+            - "oncall-alerts@jll.com"
+            - "data-ops@jll.com"
+
+        # Tags are APPEND-ONLY (merge with existing, never replace):
+        tags:
+          environment: "production"
+          team: "portfolio-analytics"
+          quarter: "Q2-2026"
+
+      # Pipeline 2: Remove notifications + update key_columns
+      # Remove specific notification emails by channel.
+      - name_prefix: "scd2_positions"
+        source_asset: "main_catalog.portfolio.client_positions"
+        scd_type: "2"
+        key_columns: "position_id,client_id,asset_class"   # Updated key_columns
+
+        # Remove notifications (dict form -- per-channel removal):
+        notification_to_remove:
+          on_start:
+            - "old-team@jll.com"
+          on_failure:
+            - "decommissioned-alerts@jll.com"
+
+      # Pipeline 3: Switch from serverless to cluster compute
+      # Set serverless: false and provide cluster_config.
+      # If cluster_config is omitted, defaults are auto-populated:
+      #   node_type_id: Standard_D4s_v3, autoscale: 1-5 workers
+      - name_prefix: "scd1_valuations"
+        source_asset: "main_catalog.portfolio.asset_valuations"
+        scd_type: "1"
+        key_columns: "valuation_id"
+
+        serverless: false
+        cluster_config:
+          label: "dltshr"
+          node_type_id: "Standard_D8s_v3"          # Larger nodes for heavy workload
+          driver_node_type_id: "Standard_D8s_v3"
+          autoscale:
+            min_workers: 2
+            max_workers: 10
+            mode: "ENHANCED"
+
+      # Pipeline 4: Switch to continuous mode
+      # Continuous requires serverless (auto-coerced if serverless: false).
+      # When switching from cron to continuous:
+      #   - Schedule job notifications migrate onto the pipeline
+      #   - Schedule job tags migrate onto the pipeline
+      #   - Schedule is deleted after pipeline flips to continuous
+      - name_prefix: "scd2_realtime_prices"
+        source_asset: "main_catalog.portfolio.realtime_prices"
+        scd_type: "2"
+        key_columns: "price_id,instrument_id"
+        continuous: true                            # Switch to continuous mode
+        # Or equivalently: schedule: "continuous"
+
+      # Pipeline 5: Trigger full refresh
+      # full_refresh: true triggers a one-time full refresh after update.
+      # The pipeline continues with its normal schedule after the refresh.
+      - name_prefix: "scd2_benchmarks"
+        source_asset: "main_catalog.portfolio.benchmark_data"
+        scd_type: "2"
+        key_columns: "benchmark_id"
+        full_refresh: true                          # One-time full refresh
+
+    # ── Job Updates ──────────────────────────────────────────────────────
+    # Jobs provide merge incremental (SCD1/SCD2) and full refresh sync.
+    # source_asset and target_asset are IMMUTABLE on UPDATE.
+    # Unspecified fields carry forward from existing config.
+    jobs:
+
+      # Job 1: Update schedule + add notifications
+      - job_name_prefix: "orders_sync"
+        source_asset: "main_catalog.sales.customer_orders"
+        scd_type: "scd1"
+        key_columns: "order_id"
+        watermark_column: "updated_at"
+
+        # Update schedule:
+        schedule:
+          cron: "0 0 2 * * ?"                      # Changed to 2 AM UTC
+          timezone: "America/New_York"
+
+        # Add notifications (dict form):
+        notification_to_add:
+          on_failure:
+            - "job-alerts@jll.com"
+          on_success:
+            - "job-reports@jll.com"
+
+      # Job 2: Remove notifications + update/remove tags
+      - job_name_prefix: "inventory_sync"
+        source_asset: "main_catalog.warehouse.inventory_levels"
+        scd_type: "full_refresh"
+
+        # Remove notifications (dict form -- per-channel removal):
+        notification_to_remove:
+          on_failure:
+            - "old-alerts@jll.com"
+
+        # Tags: new tags merge with existing (APPEND-ONLY):
+        tags:
+          priority: "high"
+          data_domain: "warehouse"
+
+        # tags_to_remove: explicit tag key removal (only these keys are deleted):
+        tags_to_remove:
+          - "deprecated_tag"
+          - "old_owner"
+
+      # Job 3: Load strategy upgrade (scd1 -> scd2)
+      # Safe upgrade: new versioned job (_v2) created, runs, verified,
+      # then old job deleted LAST. Target table is NEVER dropped.
+      - job_name_prefix: "revenue_sync"
+        source_asset: "main_catalog.finance.revenue_summary"
+        scd_type: "scd2"                           # Upgraded from scd1 to scd2
+        key_columns: "revenue_id,fiscal_period"    # Updated key columns for SCD2
+        watermark_column: "last_modified_at"       # Required for incremental
+
+      # Job 4: Compute switch (serverless to cluster)
+      # In-place jobs.update() -- no new job created for compute changes.
+      - job_name_prefix: "ledger_sync"
+        source_asset: "main_catalog.finance.general_ledger"
+        scd_type: "scd1"
+        key_columns: "entry_id"
+        watermark_column: "posted_date"
+
+        serverless: false                          # Switch from serverless to cluster
+        cluster_config:
+          spark_version: "15.4.x-scala2.12"
+          node_type_id: "Standard_D4s_v3"
+          driver_node_type_id: "Standard_D4s_v3"
+          autoscale:
+            min_workers: 1
+            max_workers: 5
+
+
+  # ════════════════════════════════════════════════════════════════════════════
+  # Share 2: Declarative recipients update (no pipelines/jobs)
+  # ════════════════════════════════════════════════════════════════════════════
+  # Demonstrates:
+  #   - recipients (declarative list -- APPEND-ONLY, cannot remove)
+  #   - share_assets (declarative list -- replaces ALL assets)
+  #
+  # WARNING on declarative share_assets: omitting an existing asset REMOVES it.
+  # Use explicit share_assets_to_add/remove for safer incremental changes.
+  #
+  # NOTE: Do NOT combine 'recipients' with 'recipients_to_remove' -- validation
+  # will fail. Use recipients_to_add instead when you also need recipients_to_remove.
+
+  - name: reporting_share
+    description: "Quarterly reporting data"
+
+    # Declarative recipients (append-only -- cannot remove in same block):
+    recipients:
+      - partner_databricks_workspace
+      - external_analytics_client
+
+    # Declarative share_assets (replaces ALL assets with this exact list):
+    # Any existing asset NOT in this list will be removed.
+    share_assets:
+      - main_catalog.reporting.quarterly_summary
+      - main_catalog.reporting.annual_metrics
+      - main_catalog.reporting.client_kpis
+
+    # No delta_share, pipelines, or jobs -- not needed for this share.
+
+
+  # ════════════════════════════════════════════════════════════════════════════
+  # Share 3: Schedule action remove
+  # ════════════════════════════════════════════════════════════════════════════
+  # Demonstrates:
+  #   - Pipeline with schedule: {action: remove}
+  #   - This sets schedule_type = "PAUSED" in DB (not "NONE")
+  #   - The pipeline continues to exist but its schedule is removed
+
+  - name: streaming_ingest_share
+
+    delta_share:
+      ext_catalog_name: ingest_analytics
+      ext_schema_name: stream_data
+
+    pipelines:
+      # Remove the schedule from this pipeline (pipeline stays, schedule paused):
+      - name_prefix: "scd2_event_stream"
+        source_asset: "main_catalog.events.user_activity"
+        scd_type: "2"
+        key_columns: "event_id"
+        schedule:
+          action: remove                           # Removes schedule, sets DB to PAUSED
