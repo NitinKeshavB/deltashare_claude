@@ -10,6 +10,7 @@ from typing import Optional
 
 from databricks.sdk.service.sharing import RecipientInfo
 from databricks.sdk.service.sharing import ShareInfo
+from dbrx_api.jobs.email_notification_types import normalize_email_notification_types
 from pydantic import BaseModel
 from pydantic import ConfigDict
 from pydantic import Field
@@ -25,6 +26,16 @@ class RecipientMetadata(BaseModel):
     auth_type: str
     created_at: datetime
 
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "name": "acme-corp-recipient",
+                "auth_type": "DATABRICKS",
+                "created_at": "2025-01-15T10:30:00Z",
+            }
+        }
+    )
+
 
 # read (cRud)
 class GetRecipientsResponse(BaseModel):
@@ -33,12 +44,41 @@ class GetRecipientsResponse(BaseModel):
     Message: str
     Recipient: List[RecipientInfo]
 
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "Message": "Recipients retrieved successfully",
+                "Recipient": [
+                    {
+                        "name": "acme-corp-d2d",
+                        "authentication_type": "DATABRICKS",
+                        "data_recipient_global_metastore_id": "aws:us-east-1:abcd-1234-efgh-5678",
+                    }
+                ],
+            }
+        }
+    )
+
 
 class GetSharesResponse(BaseModel):
     """Response model for listing shares."""
 
     Message: str
     Share: List[ShareInfo]
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "Message": "Shares retrieved successfully",
+                "Share": [
+                    {
+                        "name": "analytics-share",
+                        "comment": "Shared analytics data for downstream consumers",
+                    }
+                ],
+            }
+        }
+    )
 
 
 # read (cRud)
@@ -47,6 +87,15 @@ class GetRecipientsQueryParams(BaseModel):
 
     prefix: Optional[str] = None
     page_size: Optional[int] = 100
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "prefix": "acme",
+                "page_size": 50,
+            }
+        }
+    )
 
     @field_validator("page_size")
     @classmethod
@@ -63,6 +112,15 @@ class GetSharesQueryParams(BaseModel):
     prefix: Optional[str] = None
     page_size: Optional[int] = 100
 
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "prefix": "analytics",
+                "page_size": 50,
+            }
+        }
+    )
+
     @field_validator("page_size")
     @classmethod
     def validate_page_size(cls, v):
@@ -77,6 +135,15 @@ class GetPipelinesQueryParams(BaseModel):
 
     search_string: Optional[str] = None
     page_size: Optional[int] = 100
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "search_string": "citibike",
+                "page_size": 25,
+            }
+        }
+    )
 
     @field_validator("page_size")
     @classmethod
@@ -136,6 +203,15 @@ class DeleteRecipientResponse(BaseModel):
 
     message: str
     status_code: int
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "message": "Recipient 'acme-corp-recipient' deleted successfully",
+                "status_code": 200,
+            }
+        }
+    )
 
 
 class PipelineConfigurationModel(BaseModel):
@@ -270,6 +346,16 @@ class AutoScaleModel(BaseModel):
     max_workers: int = Field(default=5, ge=1, le=50, description="Maximum number of workers")
     mode: str = Field(default="ENHANCED", pattern="^(ENHANCED|LEGACY)$", description="Autoscale mode")
 
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "min_workers": 1,
+                "max_workers": 5,
+                "mode": "ENHANCED",
+            }
+        }
+    )
+
     @model_validator(mode="after")
     def validate_worker_range(self) -> "AutoScaleModel":
         """Ensure max_workers >= min_workers."""
@@ -298,56 +384,139 @@ class CreatePipelineRequest(BaseModel):
     """
     Request model for creating a DLT pipeline.
 
-    When serverless=True (default), the pipeline uses serverless compute.
-    When serverless=False, a cluster is attached. If cluster_config is not
-    provided, defaults are applied (Standard_D4s_v3, autoscale 1-5 ENHANCED).
+    Creates a Databricks DLT (Delta Live Tables) pipeline with SCD Type 1 or Type 2
+    change data capture from a source table to a target table.
 
-    Args:
-        target_catalog_name: Target catalog name
-        target_schema_name: Target schema name
-        configuration: Pipeline configuration with required keys (includes target_table)
-        notifications_list: List of email addresses or AD group names for notifications
-        tags: Dictionary of tags for the pipeline
-        serverless: Whether to use serverless compute (default: True)
-        cluster_config: Cluster configuration when serverless=False (defaults applied if omitted)
-    """
+    Compute Modes:
+        - serverless=True (default): Uses Databricks serverless compute. Supports continuous mode.
+        - serverless=False: Attaches a dedicated cluster. If cluster_config is omitted,
+          defaults are applied (Standard_D4s_v3, autoscale 1-5 workers, ENHANCED mode).
 
-    target_catalog_name: str = Field(..., description="Target catalog name")
-    target_schema_name: str = Field(..., description="Target schema name")
-    configuration: PipelineConfigurationModel = Field(..., description="Pipeline configuration")
-    notifications_list: List[str] = Field(
-        default_factory=list, description="Email addresses or AD group names for notifications"
-    )
-    tags: Dict[str, str] = Field(default_factory=dict, description="Pipeline tags")
-    serverless: bool = Field(default=True, description="Use serverless compute (default: True)")
-    continuous: bool = Field(
-        default=False,
-        description="Run pipeline in continuous mode (serverless only). Cannot be True when serverless=False.",
-    )
-    cluster_config: Optional[ClusterConfigurationModel] = Field(
-        default=None,
-        description="Default values below for serverless=False. Defaults applied if omitted.",
-    )
+    Notifications:
+        The ``notifications_list`` field accepts email addresses and/or Azure AD group names.
+        Use ``notification_type`` to choose which DLT pipeline events notify those recipients
+        (``on_success``, ``on_failure``, ``on_start``, or short forms ``success`` / ``failure`` / ``start``).
+        Default is all three channels. Pipeline-level DLT only supports success/failure alerts;
+        ``on_start`` is recorded for DB consistency and applies when a schedule job is used.
 
-    model_config = ConfigDict(
-        json_schema_extra={
-            "example": {
+    Continuous Mode:
+        When ``continuous=True`` (requires ``serverless=True``), the pipeline runs
+        continuously, processing data as it arrives with low latency. When ``continuous=False``
+        (default), the pipeline runs in triggered/scheduled mode.
+
+    Example request body (serverless with notifications):
+        .. code-block:: json
+
+            {
                 "target_catalog_name": "dltshr_prod",
                 "target_schema_name": "02_silver",
                 "configuration": {
                     "pipelines.source_table": "dltshr_prod.01_bronze.jc_citibike_01",
                     "pipelines.keys": "ride_id",
                     "pipelines.target_table": "jc_citibike_01_type2",
-                    "pipelines.scd_type": "2",
+                    "pipelines.scd_type": "2"
                 },
-                "notifications_list": ["user@example.com"],
+                "notifications_list": ["admin@company.com", "data-engineering-team"],
                 "tags": {"env": "prod", "team": "data-engineering"},
-                "serverless": True,
+                "serverless": true
+            }
+
+    Example request body (cluster-based, no notifications):
+        .. code-block:: json
+
+            {
+                "target_catalog_name": "dltshr_prod",
+                "target_schema_name": "02_silver",
+                "configuration": {
+                    "pipelines.source_table": "dltshr_prod.01_bronze.orders",
+                    "pipelines.keys": "order_id",
+                    "pipelines.target_table": "orders_scd1",
+                    "pipelines.scd_type": "1"
+                },
+                "serverless": false,
                 "cluster_config": {
                     "node_type_id": "Standard_D4s_v3",
-                    "autoscale": {"min_workers": 1, "max_workers": 5, "mode": "ENHANCED"},
-                },
+                    "autoscale": {"min_workers": 2, "max_workers": 10, "mode": "ENHANCED"}
+                }
             }
+    """
+
+    target_catalog_name: str = Field(..., description="Target Unity Catalog name (e.g., 'dltshr_prod')")
+    target_schema_name: str = Field(..., description="Target schema name within the catalog (e.g., '02_silver')")
+    configuration: PipelineConfigurationModel = Field(
+        ...,
+        description=(
+            "Pipeline configuration containing source_table, keys, target_table, and scd_type. "
+            "See PipelineConfigurationModel for required fields."
+        ),
+    )
+    notifications_list: List[str] = Field(
+        default_factory=list,
+        description=(
+            "List of email addresses or Azure AD group names to receive pipeline notifications. "
+            "Channels are controlled by notification_type (default: on_success, on_failure, on_start). "
+            "Examples: ['admin@company.com', 'data-engineering-team']"
+        ),
+    )
+    notification_type: List[str] = Field(
+        default_factory=lambda: ["on_start", "on_failure", "on_success"],
+        description=(
+            "Event types for notifications_list: on_success, on_failure, on_start "
+            "(or short aliases success, failure, start). Default includes all three."
+        ),
+    )
+    tags: Dict[str, str] = Field(
+        default_factory=dict,
+        description="Key-value tags for pipeline organization and cost tracking (e.g., {'env': 'prod', 'team': 'de'})",
+    )
+    serverless: bool = Field(default=True, description="Use serverless compute (default: True)")
+    continuous: bool = Field(
+        default=False,
+        description=(
+            "Run pipeline in continuous mode (serverless only). "
+            "Cannot be True when serverless=False. Default: False (triggered mode)."
+        ),
+    )
+    cluster_config: Optional[ClusterConfigurationModel] = Field(
+        default=None,
+        description=(
+            "Cluster configuration when serverless=False. If omitted, defaults are applied: "
+            "Standard_D4s_v3 node type, autoscale 1-5 workers, ENHANCED mode. Ignored when serverless=True."
+        ),
+    )
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "target_catalog_name": "dltshr_prod",
+                    "target_schema_name": "02_silver",
+                    "configuration": {
+                        "pipelines.source_table": "dltshr_prod.01_bronze.jc_citibike_01",
+                        "pipelines.keys": "ride_id",
+                        "pipelines.target_table": "jc_citibike_01_type2",
+                        "pipelines.scd_type": "2",
+                    },
+                    "notifications_list": ["admin@company.com", "data-engineering-team"],
+                    "tags": {"env": "prod", "team": "data-engineering"},
+                    "serverless": True,
+                },
+                {
+                    "target_catalog_name": "dltshr_prod",
+                    "target_schema_name": "02_silver",
+                    "configuration": {
+                        "pipelines.source_table": "dltshr_prod.01_bronze.orders",
+                        "pipelines.keys": "order_id",
+                        "pipelines.target_table": "orders_scd1",
+                        "pipelines.scd_type": "1",
+                    },
+                    "serverless": False,
+                    "cluster_config": {
+                        "node_type_id": "Standard_D4s_v3",
+                        "autoscale": {"min_workers": 2, "max_workers": 10, "mode": "ENHANCED"},
+                    },
+                },
+            ]
         }
     )
 
@@ -360,6 +529,21 @@ class CreatePipelineRequest(BaseModel):
             raise ValueError(
                 "continuous=True requires serverless=True. " "Cluster pipelines do not support continuous mode."
             )
+        return self
+
+    @model_validator(mode="after")
+    def normalize_create_pipeline_notification_types(self) -> "CreatePipelineRequest":
+        """Normalize notification_type to canonical on_* strings."""
+        try:
+            normalized = normalize_email_notification_types(self.notification_type)
+        except ValueError as exc:
+            raise ValueError(str(exc)) from exc
+        if not normalized:
+            raise ValueError(
+                "notification_type must contain at least one event type "
+                "(on_success, on_failure, on_start or short aliases)."
+            )
+        self.notification_type = normalized
         return self
 
     @field_validator("target_catalog_name", "target_schema_name")
@@ -618,35 +802,132 @@ class UpdatePipelineLibrariesModel(BaseModel):
 
 class UpdatePipelineNotificationsModel(BaseModel):
     """
-    Model for updating DLT pipeline notification recipients.
+    Model for adding or removing DLT pipeline notification recipients.
 
-    Allows updating the list of email addresses and/or AD group names to receive pipeline notifications.
-    Used for both adding and removing notifications.
+    Used by both the ``/notifications/add`` and ``/notifications/remove`` endpoints
+    to manage pipeline notification subscriptions per event type.
+
+    Fields:
+        notifications_list: One or more email addresses and/or Azure AD group names.
+        notification_type: Optional list of event types to target.
+
+    **Add** (``PUT .../notifications/add``): when ``notification_type`` is omitted, recipients
+    are added to ``on_success`` and ``on_failure`` only (pipeline + schedule job). Include
+    ``on_start`` only when you pass it explicitly (DB / job start lists).
+
+    **Remove** (``PUT .../notifications/remove``): when ``notification_type`` is omitted,
+    recipients are removed from ``on_success`` and ``on_failure`` only (pipeline + schedule).
+    Include ``on_start`` explicitly to remove from start lists.
+
+    Notification Type Schema:
+        Valid values for ``notification_type`` (case-sensitive):
+
+        +----------------+---------------------------------------------------------------+
+        | Value          | Description                                                   |
+        +================+===============================================================+
+        | ``on_success`` | Triggered when a pipeline update completes successfully.      |
+        +----------------+---------------------------------------------------------------+
+        | ``on_failure`` | Triggered when a pipeline update fails.                       |
+        +----------------+---------------------------------------------------------------+
+        | ``on_start``   | Pipeline/job start (DLT has no native start alert; DB and     |
+        |                | job email notifications may still use ``on_start``).        |
+        +----------------+---------------------------------------------------------------+
+
+        - Pass one or more values as a list: ``["on_failure"]``, ``["on_success", "on_failure"]``
+        - Defaults depend on the endpoint; see **Add** / **Remove** above.
+
+    Example — Add recipients to failure notifications only:
+        .. code-block:: json
+
+            {
+                "notifications_list": ["oncall@company.com", "pager-duty-team"],
+                "notification_type": ["on_failure"]
+            }
+
+    Example — Add recipients to success and failure (default for add when types omitted):
+        .. code-block:: json
+
+            {
+                "notifications_list": ["admin@company.com", "data-engineering-team"]
+            }
+
+    Example — Add recipients to success and failure only:
+        .. code-block:: json
+
+            {
+                "notifications_list": ["reports@company.com"],
+                "notification_type": ["on_success", "on_failure"]
+            }
+
+    Example — Remove recipients from start notifications only:
+        .. code-block:: json
+
+            {
+                "notifications_list": ["old-user@company.com"],
+                "notification_type": ["on_start"]
+            }
     """
 
     notifications_list: List[str] = Field(
         ...,
         alias="notifications_list",
-        description="List of email addresses or AD group names for notifications",
+        description=(
+            "List of email addresses or Azure AD group names for notifications. "
+            "At least one recipient is required. "
+            "Examples: ['admin@company.com', 'data-engineering-team', 'monitoring-alerts']"
+        ),
         min_length=1,
+    )
+    notification_type: Optional[List[str]] = Field(
+        default=None,
+        description=(
+            "Event types to target. Valid values: 'on_success', 'on_failure', 'on_start'. "
+            "For **add** and **remove**: omitted means on_success + on_failure only. "
+            "Example: ['on_failure'] to only affect failure notifications."
+        ),
     )
 
     model_config = ConfigDict(
         populate_by_name=True,
         json_schema_extra={
             "examples": [
-                {"notifications_list": ["user@example.com", "data-engineering-team"]},
+                {
+                    "notifications_list": ["user@example.com", "data-engineering-team"],
+                    "_comment": "Add: on_success + on_failure when types omitted",
+                },
+                {
+                    "notifications_list": ["oncall@company.com"],
+                    "notification_type": ["on_failure"],
+                    "_comment": "Only affects failure notifications",
+                },
+                {
+                    "notifications_list": ["reports@company.com", "exec-dashboard-team"],
+                    "notification_type": ["on_success", "on_failure"],
+                    "_comment": "Affects success and failure notifications only",
+                },
                 {
                     "notifications_list": [
                         "admin@company.com",
                         "data_team",
                         "monitoring-alerts",
                         "devops@company.com",
-                    ]
+                    ],
+                    "_comment": "Multiple recipients; default add/remove types are on_success + on_failure",
                 },
             ]
         },
     )
+
+    @field_validator("notification_type")
+    @classmethod
+    def validate_notification_type(cls, v: Optional[List[str]]) -> Optional[List[str]]:
+        """Validate notification_type values."""
+        if v is not None:
+            valid = {"on_success", "on_failure", "on_start"}
+            invalid = set(v) - valid
+            if invalid:
+                raise ValueError(f"Invalid notification_type(s): {invalid}. " f"Valid values: {sorted(valid)}")
+        return v
 
     @field_validator("notifications_list")
     @classmethod
@@ -1026,6 +1307,15 @@ class MergeJobAutoScaleModel(BaseModel):
     min_workers: int = Field(default=1, ge=1, le=10, description="Minimum number of workers (1-10)")
     max_workers: int = Field(default=5, ge=1, le=10, description="Maximum number of workers (1-10)")
 
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "min_workers": 1,
+                "max_workers": 5,
+            }
+        }
+    )
+
     @model_validator(mode="after")
     def validate_worker_range(self) -> "MergeJobAutoScaleModel":
         """Ensure max_workers >= min_workers + 1."""
@@ -1119,7 +1409,7 @@ class MergeJobEmailNotificationModel(BaseModel):
 
     Args:
         email_notifications: List of email addresses or AD group names to notify
-        email_notification_type: List of event types to notify on (default: ["failure", "start"])
+        email_notification_type: List of event types to notify on (default: ["on_failure", "on_start"])
     """
 
     email_notifications: List[str] = Field(
@@ -1128,8 +1418,8 @@ class MergeJobEmailNotificationModel(BaseModel):
         description="List of email addresses or AD group names for notifications",
     )
     email_notification_type: List[str] = Field(
-        default_factory=lambda: ["failure", "start"],
-        description="Event types to notify on: 'success', 'start', 'failure' (default: ['failure', 'start'])",
+        default_factory=lambda: ["on_failure", "on_start"],
+        description="Event types to notify on: 'on_success', 'on_start', 'on_failure' (default: ['on_failure', 'on_start'])",
     )
 
     @field_validator("email_notifications")
@@ -1157,7 +1447,7 @@ class MergeJobEmailNotificationModel(BaseModel):
     @classmethod
     def validate_notification_types(cls, v: List[str]) -> List[str]:
         """Validate notification types are from allowed values."""
-        allowed = {"success", "start", "failure"}
+        allowed = {"on_success", "on_start", "on_failure"}
         validated = []
         for t in v:
             t = t.strip().lower()
@@ -1172,7 +1462,7 @@ class MergeJobEmailNotificationModel(BaseModel):
         json_schema_extra={
             "example": {
                 "email_notifications": ["user@example.com", "data-engineering-team"],
-                "email_notification_type": ["failure", "start"],
+                "email_notification_type": ["on_failure", "on_start"],
             }
         }
     )
@@ -1188,7 +1478,7 @@ class AddJobNotificationsRequest(BaseModel):
 
     Args:
         email_notifications: List of email addresses or AD group names
-        email_notification_type: Event types to notify on (default: ["failure", "start"])
+        email_notification_type: Event types to notify on (default: on_success, on_failure, on_start)
     """
 
     email_notifications: List[str] = Field(
@@ -1197,8 +1487,10 @@ class AddJobNotificationsRequest(BaseModel):
         description="List of email addresses or AD group names to add/update",
     )
     email_notification_type: List[str] = Field(
-        default_factory=lambda: ["failure", "start"],
-        description="Event types to notify on: 'success', 'start', 'failure' (default: ['failure', 'start'])",
+        default_factory=lambda: ["on_success", "on_failure", "on_start"],
+        description=(
+            "Event types to notify on: 'on_success', 'on_start', 'on_failure'. " "Default when omitted: all three."
+        ),
     )
 
     @field_validator("email_notifications")
@@ -1226,7 +1518,7 @@ class AddJobNotificationsRequest(BaseModel):
     @classmethod
     def validate_notification_types(cls, v: List[str]) -> List[str]:
         """Validate notification types are from allowed values."""
-        allowed = {"success", "start", "failure"}
+        allowed = {"on_success", "on_start", "on_failure"}
         validated = []
         for t in v:
             t = t.strip().lower()
@@ -1241,7 +1533,7 @@ class AddJobNotificationsRequest(BaseModel):
         json_schema_extra={
             "example": {
                 "email_notifications": ["user@example.com", "data-engineering-team"],
-                "email_notification_type": ["failure", "start"],
+                "email_notification_type": ["on_success", "on_failure", "on_start"],
             }
         }
     )
@@ -1251,13 +1543,13 @@ class RemoveJobNotificationsRequest(BaseModel):
     """
     Request model for removing notifications from an existing job.
 
-    When ``email_notification_type`` is provided, the recipients are removed
-    only from the specified event-type lists.  When omitted, the recipients
-    are removed from **all** event-type lists (start, success, failure).
+    Recipients are removed from the event-type lists given by
+    ``email_notification_type``. When the field is omitted from the JSON body,
+    the default is all three lists (on_success, on_failure, on_start).
 
     Args:
         email_notifications: List of email addresses or AD group names to remove
-        email_notification_type: Event types to remove from (default: all types)
+        email_notification_type: Event types to remove from (default: all three)
     """
 
     email_notifications: List[str] = Field(
@@ -1265,11 +1557,11 @@ class RemoveJobNotificationsRequest(BaseModel):
         min_length=1,
         description="List of email addresses or AD group names to remove",
     )
-    email_notification_type: Optional[List[str]] = Field(
-        default=None,
+    email_notification_type: List[str] = Field(
+        default_factory=lambda: ["on_success", "on_failure", "on_start"],
         description=(
-            "Event types to remove recipients from: 'success', 'start', 'failure'. "
-            "Omit to remove from all event types."
+            "Event types to remove recipients from: 'on_success', 'on_start', 'on_failure'. "
+            "Default when omitted: all three."
         ),
     )
 
@@ -1287,11 +1579,9 @@ class RemoveJobNotificationsRequest(BaseModel):
 
     @field_validator("email_notification_type")
     @classmethod
-    def validate_notification_types(cls, v: Optional[List[str]]) -> Optional[List[str]]:
+    def validate_notification_types(cls, v: List[str]) -> List[str]:
         """Validate notification types are from allowed values."""
-        if v is None:
-            return v
-        allowed = {"success", "start", "failure"}
+        allowed = {"on_success", "on_start", "on_failure"}
         validated = []
         for t in v:
             t = t.strip().lower()
@@ -1299,14 +1589,14 @@ class RemoveJobNotificationsRequest(BaseModel):
                 raise ValueError(f"Invalid notification type '{t}'. Allowed: {', '.join(sorted(allowed))}")
             validated.append(t)
         if not validated:
-            raise ValueError("At least one notification type is required when provided")
+            raise ValueError("At least one notification type is required")
         return validated
 
     model_config = ConfigDict(
         json_schema_extra={
             "example": {
                 "email_notifications": ["user@example.com", "data-engineering-team"],
-                "email_notification_type": ["failure"],
+                "email_notification_type": ["on_success", "on_failure", "on_start"],
             }
         }
     )
@@ -1503,7 +1793,7 @@ class CreateMergeIncrementalRequest(BaseModel):
                 },
                 "notifications": {
                     "email_notifications": ["user@example.com", "data-engineering-team"],
-                    "email_notification_type": ["failure", "start"],
+                    "email_notification_type": ["on_failure", "on_start"],
                 },
             }
         }
@@ -1674,7 +1964,7 @@ class CreateMergeFullRefreshRequest(BaseModel):
                 },
                 "notifications": {
                     "email_notifications": ["user@example.com", "data-engineering-team"],
-                    "email_notification_type": ["failure", "start"],
+                    "email_notification_type": ["on_failure", "on_start"],
                 },
             }
         }

@@ -640,16 +640,16 @@ async def ensure_shares(
                     f"      target_asset: <confirm_target>\n"
                     for p, _ in pipe_target_pairs
                 )
-                + f"  # or for Databricks Jobs sync:\n"
-                f"  jobs:\n"
+                + "  # or for Databricks Jobs sync:\n"
+                "  jobs:\n"
                 + "".join(
                     f"    - job_name_prefix: {p}\n"
                     f"      source_asset: {asset}\n"
                     f"      target_asset: <confirm_target>\n"
                     for p, _ in pipe_target_pairs
                 )
-                + f"\nOr use 'target_assets_to_remove' with the exact 3-tier name:\n"
-                f"  target_assets_to_remove:\n" + "".join(f"    - {t}\n" for t in unique_targets)
+                + "\nOr use 'target_assets_to_remove' with the exact 3-tier name:\n"
+                "  target_assets_to_remove:\n" + "".join(f"    - {t}\n" for t in unique_targets)
             )
 
         def _ambiguity_error_target_multi_pipeline(
@@ -663,9 +663,9 @@ async def ensure_shares(
                 f"'{asset}' resolves as a target_table but is written by "
                 f"{len(pipeline_names)} pipeline(s):\n"
                 + "".join(f"    - {p}\n" for p in pipeline_names)
-                + f"\nPlease include pipeline details in the YAML to identify "
-                f"which pipeline's target to remove:\n\n"
-                f"  pipelines:\n"
+                + "\nPlease include pipeline details in the YAML to identify "
+                "which pipeline's target to remove:\n\n"
+                "  pipelines:\n"
                 + "".join(
                     f"    - name_prefix: {p}\n" f"      source_asset: <source>\n" f"      target_asset: <target>\n"
                     for p in pipeline_names
@@ -808,9 +808,9 @@ async def ensure_shares(
                             f"Short name '{_short_name}' matches "
                             f"{len(_matched)} objects in the share:\n"
                             + "".join(f"    - {m}\n" for m in _matched)
-                            + f"\nPlease use 'target_assets_to_remove' with "
-                            f"the exact 3-tier target name:\n"
-                            f"  target_assets_to_remove:\n" + "".join(f"    - {m}\n" for m in _matched)
+                            + "\nPlease use 'target_assets_to_remove' with "
+                            "the exact 3-tier target name:\n"
+                            "  target_assets_to_remove:\n" + "".join(f"    - {m}\n" for m in _matched)
                         )
 
                 # ── Tier 5: Unresolved — hard error ─────────────────────
@@ -1258,6 +1258,21 @@ async def ensure_shares(
             created_resources["shares"].append(f"{share_name} (already matching)")
 
             if assets_to_remove_expanded:
+                _preflight_targets = sorted(
+                    set(assets_to_remove_expanded) | set(target_assets_to_remove_explicit or [])
+                )
+                _preflight_sources = list(dict.fromkeys(_source_names_for_pipeline_delete))
+                if (_preflight_targets or _preflight_sources) and (pipeline_repo or job_repo):
+                    from dbrx_api.workflow.orchestrator.removal_verify import verify_share_removal_compute_cleanup
+
+                    await verify_share_removal_compute_cleanup(
+                        share_name=share_name,
+                        resolved_target_fqns=_preflight_targets,
+                        removed_sources_for_delete=_preflight_sources,
+                        share_config=share_config,
+                        pipeline_repo=pipeline_repo,
+                        job_repo=job_repo,
+                    )
                 # Revoke the fully-resolved target names from the Databricks
                 # share.  assets_to_remove_expanded contains ONLY confirmed
                 # target names after the tiered resolution above.
@@ -1450,6 +1465,33 @@ async def ensure_shares(
             if isinstance(add_rec_result, str) and "already" not in add_rec_result.lower():
                 raise RuntimeError(f"Failed to add recipient {rec} to share {share_name}: {add_rec_result}")
 
+        # Collect removed assets for pipeline/job deletion downstream (before revoke — preflight).
+        # diff-derived removals are targets (already 3-tier from Databricks).
+        all_diff_removed = (
+            to_remove_tables
+            + to_remove_views
+            + to_remove_schemas
+            + to_remove_streaming
+            + to_remove_foreign
+            + to_remove_notebooks
+            + to_remove_volumes
+        )
+        all_source_names = list(dict.fromkeys(_source_names_for_pipeline_delete + all_diff_removed))
+        _update_preflight_targets = sorted(
+            set(assets_to_remove_expanded) | set(target_assets_to_remove_explicit or [])
+        )
+        if (all_source_names or _update_preflight_targets) and (pipeline_repo or job_repo):
+            from dbrx_api.workflow.orchestrator.removal_verify import verify_share_removal_compute_cleanup
+
+            await verify_share_removal_compute_cleanup(
+                share_name=share_name,
+                resolved_target_fqns=_update_preflight_targets,
+                removed_sources_for_delete=all_source_names,
+                share_config=share_config,
+                pipeline_repo=pipeline_repo,
+                job_repo=job_repo,
+            )
+
         # Asset removals always apply immediately (even when deferring additions)
         if _has_objects(objects_removed):
             revoke_result = revoke_data_object_from_share(
@@ -1467,22 +1509,6 @@ async def ensure_shares(
             )
             if isinstance(rem_result, str) and "not found" not in rem_result.lower():
                 raise RuntimeError(f"Failed to remove recipient {rec} from share {share_name}: {rem_result}")
-
-        # Collect removed assets for pipeline deletion downstream.
-        # diff-derived removals are targets (already 3-tier from Databricks).
-        all_diff_removed = (
-            to_remove_tables
-            + to_remove_views
-            + to_remove_schemas
-            + to_remove_streaming
-            + to_remove_foreign
-            + to_remove_notebooks
-            + to_remove_volumes
-        )
-
-        # _source_names_for_pipeline_delete: source names resolved to targets
-        # by the tiered resolution above — pass as source channel for DB lookup.
-        all_source_names = list(dict.fromkeys(_source_names_for_pipeline_delete + all_diff_removed))
 
         if (all_source_names or assets_to_remove_expanded) and (removed_assets_per_share is not None):
             removed_assets_per_share.append(

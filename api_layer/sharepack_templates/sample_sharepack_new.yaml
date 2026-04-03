@@ -1,0 +1,394 @@
+# ============================================================================
+# NEW Strategy Share Pack — Comprehensive Template
+# ============================================================================
+#
+# This template covers ALL scenarios for the NEW strategy:
+#   - All recipient types (D2O full, D2O minimal, D2D Azure, D2D AWS)
+#   - All share compositions (mixed pipelines+jobs, assets-only, pipelines-only)
+#   - All pipeline modes (SCD2, SCD1, continuous, reuse, catalog override)
+#   - All job modes (SCD1 incremental, full refresh, schema discovery, cluster, reuse)
+#
+# Naming conventions used:
+#   Catalogs : dltshr_dev, dltshr_prod, dltshr_demo
+#   Schemas  : 01_bronze, 02_silver, 03_gold
+#   Tables   : jc_citibike, category_data, orders, customers
+#
+# Required fields are marked with [REQUIRED].
+# Optional fields are shown with comments or as explicit entries.
+# ============================================================================
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# METADATA SECTION
+# ════════════════════════════════════════════════════════════════════════════
+# 8 required fields. Optional fields are auto-populated from tenant/project DB
+# if omitted. The 'tenant' alias maps to 'business_line' internally.
+
+metadata:
+  # --- Required fields ---
+  requestor: "data.engineering@jll.com"           # [REQUIRED] Email of person submitting
+  tenant: "Capital Markets"                       # [REQUIRED] Must match onboarded tenant name (alias for business_line)
+  project_name: "citibike_analytics"              # [REQUIRED] Project under this tenant
+  strategy: "NEW"                                 # [REQUIRED] NEW | UPDATE | DELETE (default: NEW)
+  delta_share_region: "AM"                        # [REQUIRED] AM or EMEA
+  workspace_url: "https://adb-1234567890123456.7.azuredatabricks.net"  # [REQUIRED] Must match tenant region whitelist
+  approver_status: "approved"                     # [REQUIRED] approved | declined | request_more_info | pending
+  servicenow: "RITM0012345"                       # [REQUIRED] ServiceNow ticket number or link
+
+  # --- Optional fields (auto-populated from tenant/project DB if omitted) ---
+  # configurator: "edp-configurators@jll.com"     # AD group or comma-separated emails
+  # approver: "edp-approvers@jll.com"             # AD group or comma-separated emails
+  # executive_team: "edp-leadership"              # AD group or comma-separated emails
+  # contact_email: "data.engineering@jll.com"     # Defaults to requestor if omitted
+  # client: "Citibike Corp"                       # Client name
+  # description: "Citibike analytics data sharing pack"
+  # version: "1.0"                                # Default: 1.0
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# RECIPIENTS SECTION
+# ════════════════════════════════════════════════════════════════════════════
+# Defines who receives access to shared data.
+# Two types:
+#   D2O (Databricks-to-Open)  — TOKEN auth, supports IP lists, activation tokens
+#   D2D (Databricks-to-Databricks) — DATABRICKS auth, requires org/metastore ID
+
+recipient:
+
+  # --------------------------------------------------------------------------
+  # 1. D2O recipient — FULL configuration
+  # --------------------------------------------------------------------------
+  # External client without Databricks. TOKEN authentication with IP allowlist,
+  # token expiry, and rotation settings. Activation URL emailed to configurators.
+  - name: ext_citibike_consumer
+    type: D2O
+    recipient: "client.contact@citibike.com"        # Optional identification email
+    description: "Citibike external analytics consumer with full token management"
+    recipient_ips:                                   # Declarative IP allowlist (complete desired state)
+      - "10.0.1.0/24"
+      - "10.0.2.0/24"
+      - "203.0.113.50"
+    token_expiry: 90                                 # Token lifetime in days (>= 1 for no-rotation mode)
+    token_expiry_unit: "days"                        # seconds | minutes | hours | days (default: days)
+    token_rotation: true                             # true = store rotation flag for future scheduling
+    # On NEW: token_rotation + token_expiry > 0 calls update_expiration_time(90 days)
+    # on the freshly created token. No rotate_token call (no old token exists yet).
+
+  # --------------------------------------------------------------------------
+  # 2. D2O recipient — MINIMAL configuration
+  # --------------------------------------------------------------------------
+  # Simplest D2O setup. No IP restrictions, no token customization.
+  # Token never expires (Databricks default).
+  - name: ext_partner_basic
+    type: D2O
+    # No recipient_ips   — unrestricted access
+    # No token_expiry    — token never expires
+    # No token_rotation  — no rotation scheduled
+
+  # --------------------------------------------------------------------------
+  # 3. D2D recipient — Azure format
+  # --------------------------------------------------------------------------
+  # Internal partner with their own Databricks workspace on Azure.
+  # Format: azure:<region>:<metastore-uuid>
+  - name: partner_azure_eastus
+    type: D2D
+    recipient_databricks_org: "azure:eastus:a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+    recipient: "partner.team@azure-partner.com"
+    description: "Azure East US partner workspace — Capital Markets division"
+    # D2D does NOT support recipient_ips or token management
+
+  # --------------------------------------------------------------------------
+  # 4. D2D recipient — AWS format
+  # --------------------------------------------------------------------------
+  # Internal partner with their own Databricks workspace on AWS.
+  # Format: aws:<region>:<metastore-uuid>
+  - name: partner_aws_useast1
+    type: D2D
+    recipient_databricks_org: "aws:us-east-1:f9e8d7c6-b5a4-3210-fedc-ba9876543210"
+    description: "AWS US-East-1 partner workspace"
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# SHARES SECTION
+# ════════════════════════════════════════════════════════════════════════════
+
+share:
+
+  # ==========================================================================
+  # SHARE 1: Full share with PIPELINES + JOBS (mixed)
+  # ==========================================================================
+  # Demonstrates all pipeline and job variations coexisting in one share.
+  # Each source asset must be covered by exactly one mechanism (pipeline OR job).
+  - name: citibike_analytics_share
+    description: "Primary analytics share — pipelines for CDF-enabled sources, jobs for the rest"
+
+    # --- Recipients attached to this share ---
+    recipients:
+      - ext_citibike_consumer
+      - partner_azure_eastus
+      - partner_aws_useast1
+
+    # --- Source assets shared (3-tier: catalog.schema.table) ---
+    # These are the SOURCE assets declared for governance tracking.
+    # Only TARGET assets (produced by pipelines/jobs) are actually attached to the
+    # Databricks share object. Source assets listed here drive pipeline/job resolution.
+    share_assets:
+      - dltshr_prod.02_silver.jc_citibike            # Table — covered by Pipeline 1 (SCD2)
+      - dltshr_prod.02_silver.category_data           # Table — covered by Pipeline 2 (SCD1)
+      - dltshr_prod.03_gold.orders                    # View  — covered by Job 1 (SCD1 incremental)
+
+    # --- Delta Share target config ---
+    # Defines where pipeline/job targets land. Individual pipelines/jobs can override.
+    delta_share:
+      ext_catalog_name: dltshr_demo                   # Target catalog in recipient workspace
+      ext_schema_name: 03_gold                        # Target schema in recipient workspace
+      prefix_assetname: "ds_"                         # Optional prefix for target table names
+      tags:
+        - analytics
+        - citibike
+
+    # --- PIPELINES (DLT-based, requires CDF on source) ---
+    pipelines:
+
+      # ---- Pipeline 1: Serverless SCD2 with schedule, notifications, tags ----
+      # Full-featured pipeline with all options populated.
+      - name_prefix: "scd2_citibike"
+        source_asset: "dltshr_prod.02_silver.jc_citibike"
+        scd_type: "2"                                 # SCD Type 2 (history tracking)
+        key_columns: "ride_id,start_station_id"       # Comma-separated keys (required for SCD2)
+        serverless: true
+        schedule:
+          cron: "0 0 6 * * ?"                         # Daily at 6:00 AM
+          timezone: "America/New_York"
+        notification:                                  # Email/AD group list
+          - "edp-alerts@jll.com"
+          - "citibike-team@jll.com"
+        notification_type:                             # Event types to notify on
+          - "start"                                    # on_start
+          - "failure"                                  # on_failure
+          - "success"                                  # on_success
+        tags:
+          environment: "production"
+          domain: "mobility"
+          cost_center: "CC-4200"
+
+      # ---- Pipeline 2: Serverless SCD1 with schedule and cluster_config ----
+      # SCD1 (upsert) pipeline. cluster_config is ignored when serverless=true
+      # but shown here for reference. Set serverless=false to use cluster.
+      - name_prefix: "scd1_category"
+        source_asset: "dltshr_prod.02_silver.category_data"
+        scd_type: "1"                                 # SCD Type 1 (upsert, no history)
+        key_columns: "category_id"                    # Required for SCD1
+        serverless: true
+        schedule:
+          cron: "0 30 8 * * ?"                        # Daily at 8:30 AM
+          timezone: "UTC"
+        notification:
+          - "edp-alerts@jll.com"
+        notification_type:
+          - "failure"
+          - "success"
+        # cluster_config shown for reference (only used when serverless: false):
+        # cluster_config:
+        #   label: "dltshr"
+        #   node_type_id: "Standard_D4s_v3"
+        #   autoscale:
+        #     min_workers: 1
+        #     max_workers: 5
+        #     mode: "ENHANCED"
+
+      # ---- Pipeline 3: Serverless CONTINUOUS mode (no schedule) ----
+      # Continuous pipelines run indefinitely (serverless required, auto-coerced).
+      # Use schedule: "continuous" or set continuous: true.
+      - name_prefix: "continuous_metrics"
+        source_asset: "dltshr_prod.02_silver.streaming_metrics"
+        scd_type: "2"
+        key_columns: "metric_id,timestamp_utc"
+        serverless: true                              # Required for continuous (auto-coerced if false)
+        schedule: "continuous"                         # String "continuous" — no cron schedule
+        notification:
+          - "edp-sre@jll.com"
+        notification_type:
+          - "failure"
+        tags:
+          mode: "continuous"
+          sla: "realtime"
+
+      # ---- Pipeline 4: Reuse existing pipeline ----
+      # Attach an already-provisioned Databricks pipeline to this share.
+      # No Databricks changes made. DB row clones persisted columns from sibling row.
+      # Only name_prefix and reuse are required.
+      - name_prefix: "shared_reference_pipeline"
+        reuse: true
+        # source_asset, schedule, notification, etc. are auto-populated from existing DB/Databricks state.
+        # Specifying them here is allowed but ignored.
+
+      # ---- Pipeline 5: Custom ext_catalog / ext_schema override ----
+      # Override the share-level delta_share target catalog and schema for this pipeline only.
+      - name_prefix: "scd2_custom_target"
+        source_asset: "dltshr_prod.02_silver.premium_data"
+        scd_type: "2"
+        key_columns: "premium_id"
+        serverless: true
+        ext_catalog_name: "dltshr_dev"                # Override: target goes to dltshr_dev instead of dltshr_demo
+        ext_schema_name: "01_bronze"                  # Override: target schema
+        schedule:
+          cron: "0 0 2 * * ?"                         # Daily at 2:00 AM
+          timezone: "Europe/London"
+        notification:
+          - "edp-alerts@jll.com"
+
+    # --- JOBS (Databricks merge jobs — no CDF required) ---
+    # Jobs complement pipelines for sources without Change Data Feed enabled.
+    # Each source asset must be in either pipelines OR jobs, not both.
+    jobs:
+
+      # ---- Job 1: SCD1 incremental (3-tier source) ----
+      # Merge incremental with key_columns + watermark_column for delta loads.
+      - job_name_prefix: "orders_sync"
+        source_asset: "dltshr_prod.03_gold.orders"    # 3-tier = single table/view
+        scd_type: "1"                                 # scd1 = upsert (no history)
+        key_columns: "order_id"                       # Primary key columns (comma-separated)
+        watermark_column: "updated_at"                # Sequence-by column for incremental loads
+        serverless: true
+        schedule:
+          cron: "0 0 4 * * ?"                         # Daily at 4:00 AM
+          timezone: "America/Chicago"
+        notification:
+          - "edp-alerts@jll.com"
+          - "orders-team@jll.com"
+        notification_type:
+          - "failure"
+          - "success"
+        tags:
+          domain: "orders"
+          load_type: "incremental"
+
+      # ---- Job 2: Full refresh (3-tier source) ----
+      # Drop and reload target table on every run. No key_columns or watermark needed.
+      # scd_type auto-detected as full_refresh when key_columns/watermark are omitted.
+      - job_name_prefix: "customers_refresh"
+        source_asset: "dltshr_prod.03_gold.customers"
+        # scd_type omitted — auto-detected as full_refresh (no key_columns, no watermark)
+        serverless: true
+        schedule:
+          cron: "0 0 5 * * ?"                         # Daily at 5:00 AM
+          timezone: "UTC"
+        notification:
+          - "edp-alerts@jll.com"
+        tags:
+          domain: "customers"
+          load_type: "full_refresh"
+
+      # ---- Job 3: Schema-level discovery (2-tier source with object_overrides) ----
+      # 2-tier source_asset auto-discovers ALL tables and views in the schema.
+      # Creates one job per discovered object (default: full_refresh).
+      # Use object_overrides to configure specific objects as incremental.
+      # Job naming: {prefix}_{schema}_{object_name}
+      - job_name_prefix: "finance_sync"
+        source_asset: "dltshr_prod.02_silver"         # 2-tier = discover all objects in schema
+        # scd_type defaults to full_refresh for schema-level jobs
+        serverless: true
+        schedule:
+          cron: "0 0 3 * * ?"                         # Daily at 3:00 AM
+          timezone: "UTC"
+        notification:
+          - "edp-alerts@jll.com"
+          - "finance-team@jll.com"
+        tags:
+          domain: "finance"
+          discovery: "schema"
+        # Per-object overrides: make specific objects incremental instead of full_refresh
+        object_overrides:
+          - name: "dltshr_prod.02_silver.revenue_summary"  # Must be within the 2-tier schema
+            load_strategy: "2"                        # SCD2 for this object only
+            key_columns: "txn_id"
+            watermark_column: "updated_at"
+          - name: "dltshr_prod.02_silver.daily_totals"
+            load_strategy: "1"                        # SCD1 for this object only
+            key_columns: "date_key,account_id"
+            watermark_column: "modified_ts"
+
+      # ---- Job 4: Cluster-based job (serverless=false) ----
+      # Uses a dedicated cluster instead of serverless compute.
+      # cluster_config auto-populated with defaults if omitted when serverless=false.
+      - job_name_prefix: "heavy_load"
+        source_asset: "dltshr_prod.03_gold.large_dataset"
+        scd_type: "full_refresh"
+        serverless: false                             # Use dedicated cluster
+        cluster_config:                               # Custom cluster (optional — defaults auto-populated)
+          spark_version: "15.4.x-scala2.12"
+          node_type_id: "Standard_D8s_v3"             # Larger nodes for heavy workloads
+          driver_node_type_id: "Standard_D8s_v3"
+          autoscale:
+            min_workers: 2
+            max_workers: 10
+        schedule:
+          cron: "0 0 1 * * ?"                         # Daily at 1:00 AM
+          timezone: "UTC"
+        notification:
+          - "edp-alerts@jll.com"
+        tags:
+          compute: "cluster"
+          tier: "heavy"
+
+      # ---- Job 5: Reuse existing job ----
+      # Attach an already-provisioned Databricks job to this share.
+      # No Databricks modifications. Protected on delete (other shares may use it).
+      - job_name_prefix: "shared_reference_job"
+        reuse: true
+        # source_asset, scd_type, schedule, etc. are auto-populated from existing state.
+        # Only job_name_prefix and reuse: true are required.
+
+
+  # ==========================================================================
+  # SHARE 2: Recipients-only share (no pipelines, no jobs)
+  # ==========================================================================
+  # Simple data sharing: assets are shared directly without DLT pipelines or jobs.
+  # Use when source tables are already in the desired format for recipients.
+  - name: citibike_raw_share
+    description: "Raw Citibike data — direct asset sharing, no transformation"
+
+    # Assets shared directly (no pipeline or job processing)
+    share_assets:
+      - dltshr_prod.01_bronze.raw_rides
+      - dltshr_prod.01_bronze.raw_stations
+      - dltshr_prod.01_bronze.raw_weather
+
+    # Recipients who can access this share
+    recipients:
+      - ext_partner_basic
+      - partner_azure_eastus
+
+    # No delta_share config needed (no pipelines or jobs)
+    # No pipelines section
+    # No jobs section
+
+
+  # ==========================================================================
+  # SHARE 3: Pipelines-only share (no jobs)
+  # ==========================================================================
+  # Share with a single pipeline and minimal configuration.
+  # Demonstrates the simplest pipeline setup.
+  - name: citibike_gold_share
+    description: "Gold-layer Citibike data with single SCD2 pipeline"
+
+    share_assets:
+      - dltshr_prod.03_gold.trip_summary
+
+    recipients:
+      - ext_citibike_consumer
+
+    delta_share:
+      ext_catalog_name: dltshr_demo
+      ext_schema_name: 03_gold
+
+    pipelines:
+      - name_prefix: "scd2_trip_summary"
+        source_asset: "dltshr_prod.03_gold.trip_summary"
+        scd_type: "2"
+        key_columns: "trip_id"
+        serverless: true
+        schedule:
+          cron: "0 0 7 * * ?"
+          timezone: "America/New_York"

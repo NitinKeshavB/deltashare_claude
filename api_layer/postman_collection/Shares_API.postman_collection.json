@@ -1,304 +1,325 @@
 {
-	"info": {
-		"_postman_id": "b2c3d4e5-f6a7-4b5c-9d0e-1f2a3b4c5d6e",
-		"name": "Delta Share - Shares API",
-		"description": "Complete API collection for managing Delta Share shares, data objects, and share permissions",
-		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
-	},
-	"variable": [
-		{
-			"key": "base_url",
-			"value": "https://api-dev.jll.com/udp/dltshr",
-			"type": "string"
-		},
-		{
-			"key": "workspace_url",
-			"value": "https://adb-1234567890123456.12.azuredatabricks.net",
-			"type": "string"
-		},
-		{
-			"key": "subscription_key",
-			"value": "your-subscription-key-here",
-			"type": "string"
-		},
-		{
-			"key": "share_name",
-			"value": "test_share",
-			"type": "string"
-		},
-		{
-			"key": "recipient_name",
-			"value": "test_recipient",
-			"type": "string"
-		}
-	],
-	"item": [
-		{
-			"name": "List All Shares",
-			"request": {
-				"method": "GET",
-				"header": [
-					{
-						"key": "X-Workspace-URL",
-						"value": "{{workspace_url}}",
-						"type": "text"
-					},
-					{
-						"key": "Subscription-Key",
-						"value": "{{subscription_key}}",
-						"type": "text"
-					}
-				],
-				"url": {
-					"raw": "{{base_url}}/shares?prefix=&page_size=100",
-					"host": ["{{base_url}}"],
-					"path": ["shares"],
-					"query": [
-						{
-							"key": "prefix",
-							"value": "",
-							"description": "Optional prefix filter for share names"
-						},
-						{
-							"key": "page_size",
-							"value": "100",
-							"description": "Maximum number of shares to return (default: 100)"
-						}
-					]
-				},
-				"description": "List all shares in the workspace with optional prefix filtering and pagination.\n\nResponse 200: Message with count + array of ShareInfo objects\nResponse 204: No shares found"
-			},
-			"response": []
-		},
-		{
-			"name": "Get Share by Name",
-			"request": {
-				"method": "GET",
-				"header": [
-					{
-						"key": "X-Workspace-URL",
-						"value": "{{workspace_url}}",
-						"type": "text"
-					},
-					{
-						"key": "Subscription-Key",
-						"value": "{{subscription_key}}",
-						"type": "text"
-					}
-				],
-				"url": {
-					"raw": "{{base_url}}/shares/{{share_name}}",
-					"host": ["{{base_url}}"],
-					"path": ["shares", "{{share_name}}"]
-				},
-				"description": "Get details of a specific share including its data objects and recipients.\n\nResponse 200: ShareInfo object\nResponse 404: Share not found"
-			},
-			"response": []
-		},
-		{
-			"name": "Create Share",
-			"request": {
-				"method": "POST",
-				"header": [
-					{
-						"key": "X-Workspace-URL",
-						"value": "{{workspace_url}}",
-						"type": "text"
-					},
-					{
-						"key": "Subscription-Key",
-						"value": "{{subscription_key}}",
-						"type": "text"
-					}
-				],
-				"url": {
-					"raw": "{{base_url}}/shares/{{share_name}}?description=Test share for analytics",
-					"host": ["{{base_url}}"],
-					"path": ["shares", "{{share_name}}"],
-					"query": [
-						{
-							"key": "description",
-							"value": "Test share for analytics",
-							"description": "Share description (required)"
-						},
-						{
-							"key": "storage_root",
-							"value": "",
-							"description": "Optional storage root URL. Leave empty, omit, or set to blank/null to use default storage.",
-							"disabled": true
-						}
-					]
-				},
-				"description": "Create a new share with the specified name and description.\n\nQuery Parameters:\n- description (required): Share description\n- storage_root (optional): Storage root URL. Accepts empty string, null, or can be omitted entirely to use default storage.\n\nResponse 201: ShareInfo object\nResponse 400: Invalid share name\nResponse 409: Share already exists"
-			},
-			"response": []
-		},
-		{
-			"name": "Delete Share",
-			"request": {
-				"method": "DELETE",
-				"header": [
-					{
-						"key": "X-Workspace-URL",
-						"value": "{{workspace_url}}",
-						"type": "text"
-					},
-					{
-						"key": "Subscription-Key",
-						"value": "{{subscription_key}}",
-						"type": "text"
-					}
-				],
-				"url": {
-					"raw": "{{base_url}}/shares/{{share_name}}",
-					"host": ["{{base_url}}"],
-					"path": ["shares", "{{share_name}}"]
-				},
-				"description": "Delete an existing share. Removes all data objects and recipients.\n\nResponse 200: Deleted Share successfully!\nResponse 403: Permission denied\nResponse 404: Share not found"
-			},
-			"response": []
-		},
-		{
-			"name": "Add Data Objects to Share",
-			"request": {
-				"method": "PUT",
-				"header": [
-					{
-						"key": "X-Workspace-URL",
-						"value": "{{workspace_url}}",
-						"type": "text"
-					},
-					{
-						"key": "Subscription-Key",
-						"value": "{{subscription_key}}",
-						"type": "text"
-					},
-					{
-						"key": "Content-Type",
-						"value": "application/json",
-						"type": "text"
-					}
-				],
-				"body": {
-					"mode": "raw",
-					"raw": "{\n\t\"tables\": [\n\t\t\"catalog.schema.table1\",\n\t\t\"catalog.schema.table2\"\n\t],\n\t\"views\": [\n\t\t\"catalog.schema.view1\"\n\t],\n\t\"schemas\": []\n}",
-					"options": {
-						"raw": {
-							"language": "json"
-						}
-					}
-				},
-				"url": {
-					"raw": "{{base_url}}/shares/{{share_name}}/dataobject/add",
-					"host": ["{{base_url}}"],
-					"path": ["shares", "{{share_name}}", "dataobject", "add"]
-				},
-				"description": "Add tables, views, or schemas to a share. Use three-part naming: catalog.schema.object_name.\n\nRequest Body (AddDataObjectsRequest):\n- tables: array of fully-qualified table names\n- views: array of fully-qualified view names\n- schemas: array of fully-qualified schema names\n\nResponse 200: Updated ShareInfo\nResponse 400: Invalid request\nResponse 404: Share not found\nResponse 409: Data object already in share"
-			},
-			"response": []
-		},
-		{
-			"name": "Remove Data Objects from Share",
-			"request": {
-				"method": "PUT",
-				"header": [
-					{
-						"key": "X-Workspace-URL",
-						"value": "{{workspace_url}}",
-						"type": "text"
-					},
-					{
-						"key": "Subscription-Key",
-						"value": "{{subscription_key}}",
-						"type": "text"
-					},
-					{
-						"key": "Content-Type",
-						"value": "application/json",
-						"type": "text"
-					}
-				],
-				"body": {
-					"mode": "raw",
-					"raw": "{\n\t\"tables\": [\n\t\t\"catalog.schema.table1\"\n\t],\n\t\"views\": [],\n\t\"schemas\": []\n}",
-					"options": {
-						"raw": {
-							"language": "json"
-						}
-					}
-				},
-				"url": {
-					"raw": "{{base_url}}/shares/{{share_name}}/dataobject/revoke",
-					"host": ["{{base_url}}"],
-					"path": ["shares", "{{share_name}}", "dataobject", "revoke"]
-				},
-				"description": "Remove tables, views, or schemas from a share.\n\nRequest Body (AddDataObjectsRequest): same as add\n\nResponse 200: Updated ShareInfo\nResponse 400: Invalid request\nResponse 403: Permission denied\nResponse 404: Share or data object not found"
-			},
-			"response": []
-		},
-		{
-			"name": "Add Recipient to Share",
-			"request": {
-				"method": "PUT",
-				"header": [
-					{
-						"key": "X-Workspace-URL",
-						"value": "{{workspace_url}}",
-						"type": "text"
-					},
-					{
-						"key": "Subscription-Key",
-						"value": "{{subscription_key}}",
-						"type": "text"
-					}
-				],
-				"url": {
-					"raw": "{{base_url}}/shares/{{share_name}}/recipients/add?recipient_name={{recipient_name}}",
-					"host": ["{{base_url}}"],
-					"path": ["shares", "{{share_name}}", "recipients", "add"],
-					"query": [
-						{
-							"key": "recipient_name",
-							"value": "{{recipient_name}}",
-							"description": "Name of the recipient to add (required)"
-						}
-					]
-				},
-				"description": "Grant a recipient access to this share.\n\nResponse 200: UpdateSharePermissionsResponse\nResponse 403: Permission denied\nResponse 404: Share or recipient not found\nResponse 409: Recipient already has access"
-			},
-			"response": []
-		},
-		{
-			"name": "Remove Recipient from Share",
-			"request": {
-				"method": "PUT",
-				"header": [
-					{
-						"key": "X-Workspace-URL",
-						"value": "{{workspace_url}}",
-						"type": "text"
-					},
-					{
-						"key": "Subscription-Key",
-						"value": "{{subscription_key}}",
-						"type": "text"
-					}
-				],
-				"url": {
-					"raw": "{{base_url}}/shares/{{share_name}}/recipients/remove?recipient_name={{recipient_name}}",
-					"host": ["{{base_url}}"],
-					"path": ["shares", "{{share_name}}", "recipients", "remove"],
-					"query": [
-						{
-							"key": "recipient_name",
-							"value": "{{recipient_name}}",
-							"description": "Name of the recipient to remove (required)"
-						}
-					]
-				},
-				"description": "Revoke a recipient's access to this share.\n\nResponse 200: UpdateSharePermissionsResponse\nResponse 403: Permission denied\nResponse 404: Share or recipient not found"
-			},
-			"response": []
-		}
-	]
+  "info": {
+    "_postman_id": "a1b2c3d4-1001-4aaa-b001-000000000004",
+    "name": "Shares API",
+    "description": "Share management endpoints for creating, listing, deleting Databricks Delta Shares, and managing data objects and recipient access.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "https://your-api-host.azurewebsites.net",
+      "description": "Base URL of the Delta Share API"
+    },
+    {
+      "key": "workspace_url",
+      "value": "https://adb-0000000000000000.0.azuredatabricks.net",
+      "description": "Databricks workspace URL"
+    },
+    {
+      "key": "subscription_key",
+      "value": "your-subscription-key",
+      "description": "Azure API Management subscription key"
+    }
+  ],
+  "item": [
+    {
+      "name": "Get Share",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "X-Workspace-URL",
+            "value": "{{workspace_url}}",
+            "description": "Databricks workspace URL"
+          },
+          {
+            "key": "Ocp-Apim-Subscription-Key",
+            "value": "{{subscription_key}}",
+            "description": "Azure APIM subscription key"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/shares/:share_name",
+          "host": ["{{base_url}}"],
+          "path": ["api", "shares", ":share_name"],
+          "variable": [
+            {
+              "key": "share_name",
+              "value": "analytics-share",
+              "description": "Name of the share to retrieve"
+            }
+          ]
+        },
+        "description": "Retrieve a share by name from the Databricks workspace. Returns full ShareInfo including data objects and recipients."
+      },
+      "response": []
+    },
+    {
+      "name": "List Shares",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "X-Workspace-URL",
+            "value": "{{workspace_url}}",
+            "description": "Databricks workspace URL"
+          },
+          {
+            "key": "Ocp-Apim-Subscription-Key",
+            "value": "{{subscription_key}}",
+            "description": "Azure APIM subscription key"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/shares?prefix=analytics&page_size=50",
+          "host": ["{{base_url}}"],
+          "path": ["api", "shares"],
+          "query": [
+            {
+              "key": "prefix",
+              "value": "analytics",
+              "description": "Optional prefix filter for share names"
+            },
+            {
+              "key": "page_size",
+              "value": "50",
+              "description": "Maximum number of shares to return (default: 100)"
+            }
+          ]
+        },
+        "description": "List all shares in the Databricks workspace with optional prefix filter and pagination."
+      },
+      "response": []
+    },
+    {
+      "name": "Delete Share",
+      "request": {
+        "method": "DELETE",
+        "header": [
+          {
+            "key": "X-Workspace-URL",
+            "value": "{{workspace_url}}",
+            "description": "Databricks workspace URL"
+          },
+          {
+            "key": "Ocp-Apim-Subscription-Key",
+            "value": "{{subscription_key}}",
+            "description": "Azure APIM subscription key"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/shares/:share_name",
+          "host": ["{{base_url}}"],
+          "path": ["api", "shares", ":share_name"],
+          "variable": [
+            {
+              "key": "share_name",
+              "value": "analytics-share",
+              "description": "Name of the share to delete"
+            }
+          ]
+        },
+        "description": "Delete a share from the Databricks workspace. Also soft-deletes the corresponding DB record when workflow DB is configured."
+      },
+      "response": []
+    },
+    {
+      "name": "Create Share",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "X-Workspace-URL",
+            "value": "{{workspace_url}}",
+            "description": "Databricks workspace URL"
+          },
+          {
+            "key": "Ocp-Apim-Subscription-Key",
+            "value": "{{subscription_key}}",
+            "description": "Azure APIM subscription key"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/shares/:share_name?description=Shared analytics data for downstream consumers",
+          "host": ["{{base_url}}"],
+          "path": ["api", "shares", ":share_name"],
+          "query": [
+            {
+              "key": "description",
+              "value": "Shared analytics data for downstream consumers",
+              "description": "Human-readable description/comment for the share"
+            }
+          ],
+          "variable": [
+            {
+              "key": "share_name",
+              "value": "analytics-share",
+              "description": "Name of the share to create"
+            }
+          ]
+        },
+        "description": "Create a new Databricks Delta Share. The share name must be unique within the workspace."
+      },
+      "response": []
+    },
+    {
+      "name": "Add Data Objects to Share",
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "X-Workspace-URL",
+            "value": "{{workspace_url}}",
+            "description": "Databricks workspace URL"
+          },
+          {
+            "key": "Ocp-Apim-Subscription-Key",
+            "value": "{{subscription_key}}",
+            "description": "Azure APIM subscription key"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"tables\": [\"catalog.schema.table1\", \"catalog.schema.table2\"],\n  \"views\": [\"catalog.schema.view1\"],\n  \"schemas\": [\"catalog.schema\"]\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/shares/:share_name/dataobject/add",
+          "host": ["{{base_url}}"],
+          "path": ["api", "shares", ":share_name", "dataobject", "add"],
+          "variable": [
+            {
+              "key": "share_name",
+              "value": "analytics-share",
+              "description": "Name of the share to add objects to"
+            }
+          ]
+        },
+        "description": "Add tables, views, or schemas to an existing share. Data objects are specified as fully-qualified 3-tier names (catalog.schema.table) or 2-tier schema references (catalog.schema)."
+      },
+      "response": []
+    },
+    {
+      "name": "Revoke Data Objects from Share",
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "X-Workspace-URL",
+            "value": "{{workspace_url}}",
+            "description": "Databricks workspace URL"
+          },
+          {
+            "key": "Ocp-Apim-Subscription-Key",
+            "value": "{{subscription_key}}",
+            "description": "Azure APIM subscription key"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"tables\": [\"catalog.schema.table1\"],\n  \"views\": [\"catalog.schema.view1\"],\n  \"schemas\": []\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/shares/:share_name/dataobject/revoke",
+          "host": ["{{base_url}}"],
+          "path": ["api", "shares", ":share_name", "dataobject", "revoke"],
+          "variable": [
+            {
+              "key": "share_name",
+              "value": "analytics-share",
+              "description": "Name of the share to revoke objects from"
+            }
+          ]
+        },
+        "description": "Revoke (remove) tables, views, or schemas from an existing share. Uses the correct object type (TABLE vs VIEW) by reading the actual share state before revoking."
+      },
+      "response": []
+    },
+    {
+      "name": "Add Recipients to Share",
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "X-Workspace-URL",
+            "value": "{{workspace_url}}",
+            "description": "Databricks workspace URL"
+          },
+          {
+            "key": "Ocp-Apim-Subscription-Key",
+            "value": "{{subscription_key}}",
+            "description": "Azure APIM subscription key"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/shares/:share_name/recipients/add?recipient_name=acme-corp-d2d",
+          "host": ["{{base_url}}"],
+          "path": ["api", "shares", ":share_name", "recipients", "add"],
+          "query": [
+            {
+              "key": "recipient_name",
+              "value": "acme-corp-d2d",
+              "description": "Name of the recipient to grant access to the share"
+            }
+          ],
+          "variable": [
+            {
+              "key": "share_name",
+              "value": "analytics-share",
+              "description": "Name of the share"
+            }
+          ]
+        },
+        "description": "Grant a recipient access to a share by updating the share's permissions."
+      },
+      "response": []
+    },
+    {
+      "name": "Remove Recipients from Share",
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "X-Workspace-URL",
+            "value": "{{workspace_url}}",
+            "description": "Databricks workspace URL"
+          },
+          {
+            "key": "Ocp-Apim-Subscription-Key",
+            "value": "{{subscription_key}}",
+            "description": "Azure APIM subscription key"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/shares/:share_name/recipients/remove?recipient_name=acme-corp-d2d",
+          "host": ["{{base_url}}"],
+          "path": ["api", "shares", ":share_name", "recipients", "remove"],
+          "query": [
+            {
+              "key": "recipient_name",
+              "value": "acme-corp-d2d",
+              "description": "Name of the recipient to revoke access from the share"
+            }
+          ],
+          "variable": [
+            {
+              "key": "share_name",
+              "value": "analytics-share",
+              "description": "Name of the share"
+            }
+          ]
+        },
+        "description": "Revoke a recipient's access to a share by updating the share's permissions."
+      },
+      "response": []
+    }
+  ]
 }

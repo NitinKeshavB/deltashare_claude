@@ -124,7 +124,7 @@ class ShareRepository(BaseRepository):
         if share_id is None:
             # First: try current share pack
             existing_list = await self.list_by_share_pack(share_pack_id)
-            match = next((r for r in existing_list if r.get("share_name") == share_name), None)
+            match = next((r for r in existing_list if (r.get("share_name") or "").lower() == share_name.lower()), None)
             if not match:
                 # Fallback: search across ALL share packs by name.
                 # This handles cross-share-pack updates and avoids unique index violations
@@ -141,9 +141,11 @@ class ShareRepository(BaseRepository):
         else:
             is_update = await self.exists(share_id)
         change_reason = "Updated from share pack provisioning" if is_update else "Provisioned from share pack"
+        # Preserve canonical name from DB when updating an existing row
+        _canonical_name = match.get("share_name", share_name) if match else share_name
         fields = {
             "share_pack_id": share_pack_id,
-            "share_name": share_name,
+            "share_name": _canonical_name,
             "databricks_share_id": databricks_share_id,
             "description": description or "",
             "share_assets": _normalize_json_data(share_assets or []),
@@ -168,7 +170,7 @@ class ShareRepository(BaseRepository):
             rows = await conn.fetch(
                 f"""
                 SELECT * FROM deltashare.shares
-                WHERE share_name = $1 AND is_current = true {deleted_filter}
+                WHERE LOWER(share_name) = LOWER($1) AND is_current = true {deleted_filter}
                 ORDER BY share_pack_id NULLS LAST
                 """,
                 share_name,
@@ -192,14 +194,19 @@ class ShareRepository(BaseRepository):
         """
         existing_list = await self.list_by_share_name(share_name)
         if existing_list:
-            share_id = existing_list[0]["share_id"]
+            prev = existing_list[0]
+            share_id = prev["share_id"]
             change_reason = "Updated via API"
-            # Preserve fields from existing record (not available from Databricks API)
-            existing_share_pack_id = existing_list[0].get("share_pack_id")
-            existing_ext_catalog = existing_list[0].get("ext_catalog_name", "") or ""
-            existing_ext_schema = existing_list[0].get("ext_schema_name", "") or ""
-            existing_prefix = existing_list[0].get("prefix_assetname", "") or ""
-            existing_tags = existing_list[0].get("share_tags", "[]") or "[]"
+            # Preserve canonical name from DB (not the API caller's casing)
+            share_name = prev.get("share_name", share_name)
+            # Preserve fields from existing record (not available from Databricks API).
+            # Use `is not None` checks — Python's `or` treats [] and "" as falsy,
+            # which would convert empty JSONB [] to string "[]" (type mismatch).
+            existing_share_pack_id = prev.get("share_pack_id")
+            existing_ext_catalog = prev.get("ext_catalog_name") if prev.get("ext_catalog_name") is not None else ""
+            existing_ext_schema = prev.get("ext_schema_name") if prev.get("ext_schema_name") is not None else ""
+            existing_prefix = prev.get("prefix_assetname") if prev.get("prefix_assetname") is not None else ""
+            existing_tags = prev.get("share_tags") if prev.get("share_tags") is not None else []
         else:
             share_id = uuid4()
             change_reason = "Created via API"
@@ -207,7 +214,7 @@ class ShareRepository(BaseRepository):
             existing_ext_catalog = ""
             existing_ext_schema = ""
             existing_prefix = ""
-            existing_tags = "[]"
+            existing_tags = []
 
         fields: Dict[str, Any] = {
             "share_pack_id": existing_share_pack_id,
@@ -219,7 +226,7 @@ class ShareRepository(BaseRepository):
             "ext_catalog_name": existing_ext_catalog,
             "ext_schema_name": existing_ext_schema,
             "prefix_assetname": existing_prefix,
-            "share_tags": existing_tags,
+            "share_tags": _normalize_json_data(existing_tags if isinstance(existing_tags, list) else []),
             "is_deleted": False,
             "request_source": "api",
         }

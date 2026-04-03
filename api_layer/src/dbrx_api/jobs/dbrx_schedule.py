@@ -33,6 +33,40 @@ from dbrx_api.monitoring.structured_log import get_module_logger
 
 logger = get_module_logger(__name__)
 
+
+def _job_notifications_from_structured(structured: Dict[str, List[str]]) -> Any:
+    """Build ``JobEmailNotifications`` from per-channel lists, or None if all empty."""
+    from databricks.sdk.service.jobs import JobEmailNotifications
+
+    def _channel(key: str) -> Optional[List[str]]:
+        v = structured.get(key) if structured else None
+        return list(v) if v else None
+
+    job = JobEmailNotifications(
+        on_start=_channel("on_start"),
+        on_success=_channel("on_success"),
+        on_failure=_channel("on_failure"),
+    )
+    if not (job.on_start or job.on_success or job.on_failure):
+        return None
+    return job
+
+
+def _job_notifications_flat(
+    email_notifications: List[str],
+    notification_type: Optional[List[str]],
+) -> Any:
+    """Build ``JobEmailNotifications`` from a flat recipient list and event types."""
+    from databricks.sdk.service.jobs import JobEmailNotifications
+
+    types = notification_type or ["on_start", "on_failure", "on_success"]
+    return JobEmailNotifications(
+        on_start=email_notifications if "on_start" in types else None,
+        on_success=email_notifications if "on_success" in types else None,
+        on_failure=email_notifications if "on_failure" in types else None,
+    )
+
+
 # list schedules
 # get schedule for pipeline
 # create schedule for pipeline
@@ -307,27 +341,50 @@ def create_schedule_for_pipeline(
     email_notifications: Optional[List[str]] = None,
     tags: Optional[Dict[str, str]] = None,
     description: Optional[str] = None,
-    notification_types: Optional[List[str]] = None,
+    notification_type: Optional[List[str]] = None,
+    structured_email_notifications: Optional[Dict[str, List[str]]] = None,
 ) -> Dict[str, Any]:
     """
-    Create a scheduled job for a Databricks pipeline.
+    Create a scheduled job for a Databricks DLT pipeline.
+
+    Creates a Databricks job that triggers a pipeline update on a cron schedule.
+    Supports optional email notifications for specific job events.
 
     Args:
         dltshr_workspace_url: Databricks workspace URL
-        job_name: Name for the scheduled job
-        pipeline_id: ID of the pipeline to schedule
+        job_name: Name for the scheduled job (must be unique in workspace)
+        pipeline_id: ID of the DLT pipeline to schedule
         cron_expression: Quartz cron expression (6 fields: sec min hour day-of-month month day-of-week)
-        time_zone: Timezone for the schedule (e.g., "America/New_York")
+        time_zone: Timezone for schedule execution (e.g., "America/New_York", default: "UTC")
         paused: Whether the schedule should be paused initially (default: False)
-        email_notifications: List of email addresses for notifications
-        tags: Dictionary of tags for the job
+        email_notifications: List of email addresses or Azure AD group names for notifications
+        tags: Dictionary of key-value tags for job organization
         description: Optional description for the scheduled job
+        notification_type: List of event types for notifications ('on_success', 'on_failure', 'on_start').
+                         When email_notifications is provided but notification_type is omitted,
+                         defaults to all three event types.
+        structured_email_notifications: When set, builds per-channel ``JobEmailNotifications`` from
+            this dict (keys ``on_start``, ``on_success``, ``on_failure``). Takes precedence over
+            ``email_notifications`` / ``notification_type`` (used by Schedule API to merge
+            pipeline DLT alerts with request emails).
 
     Returns:
         Dictionary containing:
             - Message: Status or error message
             - Status: "success" or "error"
             - Job_name: Job name (on success)
+            - Job_id: Databricks job ID (on success)
+
+    Example:
+        result = create_schedule_for_pipeline(
+            dltshr_workspace_url="https://adb-123.azuredatabricks.net",
+            job_name="daily-pipeline-refresh",
+            pipeline_id="abc-123-def",
+            cron_expression="0 0 2 * * ?",
+            time_zone="UTC",
+            email_notifications=["admin@company.com"],
+            notification_type=["on_failure", "on_success"]
+        )
     """
     if not DATABRICKS_SDK_AVAILABLE:
         return "Error: Databricks SDK is not available"
@@ -341,20 +398,18 @@ def create_schedule_for_pipeline(
         if existing_jobs:
             return f"Job already exists: {job_name}"
 
-        # Build email notifications if provided, respecting notification_types
         job_email_notifications = None
-        if email_notifications:
-            types = notification_types or ["start", "failure", "success"]
-            job_email_notifications = JobEmailNotifications(
-                on_start=email_notifications if "start" in types else None,
-                on_success=email_notifications if "success" in types else None,
-                on_failure=email_notifications if "failure" in types else None,
-            )
+        if structured_email_notifications is not None:
+            job_email_notifications = _job_notifications_from_structured(structured_email_notifications)
+        elif email_notifications:
+            job_email_notifications = _job_notifications_flat(email_notifications, notification_type)
 
-        print(f"DEBUG: Creating job/schedule {job_name}")
-        print(f"DEBUG: - Description being passed: '{description}'")
-        print(f"DEBUG: - Pipeline ID: {pipeline_id}")
-        print(f"DEBUG: - Cron: {cron_expression}")
+        logger.debug(
+            "Creating schedule job",
+            job_name=job_name,
+            pipeline_id=pipeline_id,
+            cron_expression=cron_expression,
+        )
 
         job = w_client.jobs.create(
             name=job_name,
@@ -374,7 +429,7 @@ def create_schedule_for_pipeline(
             email_notifications=job_email_notifications,
             tags=tags,
         )
-        print(f"DEBUG: Job created, job_id: {job.job_id}")
+        logger.info("Schedule job created", job_name=job_name, job_id=job.job_id)
         return f"Schedule created successfully {job_name}"
     except Exception as e:
         return f"Error creating schedule for pipeline {pipeline_id}: {str(e)}"
@@ -653,7 +708,7 @@ def add_schedule_notifications(
     that are already present in a given list are silently skipped (no duplicates).
     Existing notifications and recipients are never removed.
 
-    Default event types when none provided: ``["failure", "start"]``
+    Default event types when none provided: ``["on_failure", "on_start"]``
 
     Validations:
     1. Job exists
@@ -663,7 +718,7 @@ def add_schedule_notifications(
         dltshr_workspace_url: Databricks workspace URL
         job_id: ID of the schedule job to update
         email_notifications: List of email addresses or AD group names to add
-        email_notification_type: Event types: 'success', 'start', 'failure'
+        email_notification_type: Event types: 'on_success', 'on_start', 'on_failure'
 
     Returns:
         dict with updated notification details on success, error string on failure
@@ -689,13 +744,13 @@ def add_schedule_notifications(
         new_on_failure = list(existing.on_failure) if existing and existing.on_failure else []
 
         for recipient in email_notifications:
-            if "start" in email_notification_type:
+            if "on_start" in email_notification_type:
                 if recipient.lower() not in {r.lower() for r in new_on_start}:
                     new_on_start.append(recipient)
-            if "success" in email_notification_type:
+            if "on_success" in email_notification_type:
                 if recipient.lower() not in {r.lower() for r in new_on_success}:
                     new_on_success.append(recipient)
-            if "failure" in email_notification_type:
+            if "on_failure" in email_notification_type:
                 if recipient.lower() not in {r.lower() for r in new_on_failure}:
                     new_on_failure.append(recipient)
 
@@ -783,17 +838,17 @@ def remove_schedule_notifications(
 
         new_on_start = (
             [e for e in current_on_start if e.lower() not in remove_set]
-            if remove_all or "start" in types_to_remove
+            if remove_all or "on_start" in types_to_remove
             else current_on_start
         )
         new_on_success = (
             [e for e in current_on_success if e.lower() not in remove_set]
-            if remove_all or "success" in types_to_remove
+            if remove_all or "on_success" in types_to_remove
             else current_on_success
         )
         new_on_failure = (
             [e for e in current_on_failure if e.lower() not in remove_set]
-            if remove_all or "failure" in types_to_remove
+            if remove_all or "on_failure" in types_to_remove
             else current_on_failure
         )
 

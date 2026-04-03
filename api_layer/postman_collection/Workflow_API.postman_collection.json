@@ -1,143 +1,188 @@
 {
-	"info": {
-		"_postman_id": "f6a7b8c9-d0e1-4f5a-3b4c-5d6e7f8a9b0c",
-		"name": "Delta Share - Workflow API",
-		"description": "API collection for share pack workflow management and provisioning (feature-flagged: enable_workflow=true)",
-		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
-	},
-	"variable": [
-		{
-			"key": "base_url",
-			"value": "https://api-dev.jll.com/udp/dltshr",
-			"type": "string"
-		},
-		{
-			"key": "workspace_url",
-			"value": "https://adb-1234567890123456.12.azuredatabricks.net",
-			"type": "string"
-		},
-		{
-			"key": "subscription_key",
-			"value": "your-subscription-key-here",
-			"type": "string"
-		},
-		{
-			"key": "share_pack_id",
-			"value": "550e8400-e29b-41d4-a716-446655440000",
-			"type": "string"
-		}
-	],
-	"item": [
-		{
-			"name": "Upload and Validate Share Pack (YAML)",
-			"request": {
-				"method": "POST",
-				"header": [
-					{
-						"key": "X-Workspace-URL",
-						"value": "{{workspace_url}}",
-						"type": "text"
-					},
-					{
-						"key": "Subscription-Key",
-						"value": "{{subscription_key}}",
-						"type": "text"
-					}
-				],
-				"body": {
-					"mode": "formdata",
-					"formdata": [
-						{
-							"key": "file",
-							"type": "file",
-							"src": "/path/to/sharepack.yaml",
-							"description": "YAML share pack configuration file"
-						}
-					]
-				},
-				"url": {
-					"raw": "{{base_url}}/workflow/sharepack/upload_and_validate",
-					"host": ["{{base_url}}"],
-					"path": ["workflow", "sharepack", "upload_and_validate"]
-				},
-				"description": "Upload a YAML share pack configuration file for validation and provisioning.\n\nAccepts: .yaml, .yml files\nIncludes smart strategy auto-detection (NEW vs UPDATE).\n\nResponse 202: Message, SharePackId, SharePackName, Status (IN_PROGRESS), ValidationErrors, ValidationWarnings\nResponse 400: Invalid file format or validation errors"
-			},
-			"response": []
-		},
-		{
-			"name": "Upload and Validate Share Pack (Excel)",
-			"request": {
-				"method": "POST",
-				"header": [
-					{
-						"key": "X-Workspace-URL",
-						"value": "{{workspace_url}}",
-						"type": "text"
-					},
-					{
-						"key": "Subscription-Key",
-						"value": "{{subscription_key}}",
-						"type": "text"
-					}
-				],
-				"body": {
-					"mode": "formdata",
-					"formdata": [
-						{
-							"key": "file",
-							"type": "file",
-							"src": "/path/to/sharepack.xlsx",
-							"description": "Excel share pack configuration file"
-						}
-					]
-				},
-				"url": {
-					"raw": "{{base_url}}/workflow/sharepack/upload_and_validate",
-					"host": ["{{base_url}}"],
-					"path": ["workflow", "sharepack", "upload_and_validate"]
-				},
-				"description": "Upload an Excel share pack configuration file for validation and provisioning.\n\nAccepts: .xlsx, .xls files\nIncludes smart strategy auto-detection (NEW vs UPDATE).\n\nResponse 202: Message, SharePackId, SharePackName, Status (IN_PROGRESS), ValidationErrors, ValidationWarnings\nResponse 400: Invalid file format or validation errors"
-			},
-			"response": []
-		},
-		{
-			"name": "Get Share Pack Status",
-			"request": {
-				"method": "GET",
-				"header": [
-					{
-						"key": "X-Workspace-URL",
-						"value": "{{workspace_url}}",
-						"type": "text"
-					},
-					{
-						"key": "Subscription-Key",
-						"value": "{{subscription_key}}",
-						"type": "text"
-					}
-				],
-				"url": {
-					"raw": "{{base_url}}/workflow/sharepack/{{share_pack_id}}",
-					"host": ["{{base_url}}"],
-					"path": ["workflow", "sharepack", "{{share_pack_id}}"]
-				},
-				"description": "Get current status of a share pack by ID.\n\nResponse 200: SharePackId, SharePackName, Status (IN_PROGRESS/COMPLETED/FAILED), Strategy, ProvisioningStatus, ErrorMessage, RequestedBy, CreatedAt, LastUpdated\nResponse 404: Share pack not found"
-			},
-			"response": []
-		},
-		{
-			"name": "Workflow Health Check",
-			"request": {
-				"method": "GET",
-				"header": [],
-				"url": {
-					"raw": "{{base_url}}/workflow/health",
-					"host": ["{{base_url}}"],
-					"path": ["workflow", "health"]
-				},
-				"description": "Check workflow system health. Verifies database connection, queue connection, and database schema (16 expected tables).\n\nResponse 200: Message, DatabaseConnected, QueueConnected, TablesCount\nResponse 503: Unhealthy - database or queue connection failed"
-			},
-			"response": []
-		}
-	]
+  "info": {
+    "_postman_id": "a1b2c3d4-1001-4aaa-b001-000000000010",
+    "name": "Workflow API",
+    "description": "Workflow endpoints for share pack upload and validation, share pack status tracking, workflow health checks, and tenant onboarding. Feature-flagged via enable_workflow setting.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "https://your-api-host.azurewebsites.net",
+      "description": "Base URL of the Delta Share API"
+    },
+    {
+      "key": "workspace_url",
+      "value": "https://adb-0000000000000000.0.azuredatabricks.net",
+      "description": "Databricks workspace URL"
+    },
+    {
+      "key": "subscription_key",
+      "value": "your-subscription-key",
+      "description": "Azure API Management subscription key"
+    }
+  ],
+  "item": [
+    {
+      "name": "Upload and Validate Share Pack",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "X-Workspace-URL",
+            "value": "{{workspace_url}}",
+            "description": "Databricks workspace URL"
+          },
+          {
+            "key": "Ocp-Apim-Subscription-Key",
+            "value": "{{subscription_key}}",
+            "description": "Azure APIM subscription key"
+          }
+        ],
+        "body": {
+          "mode": "formdata",
+          "formdata": [
+            {
+              "key": "file",
+              "type": "file",
+              "src": "/path/to/sharepack.yaml",
+              "description": "YAML or Excel share pack configuration file"
+            }
+          ]
+        },
+        "url": {
+          "raw": "{{base_url}}/api/workflow/sharepack/upload_and_validate",
+          "host": ["{{base_url}}"],
+          "path": ["api", "workflow", "sharepack", "upload_and_validate"]
+        },
+        "description": "Upload and validate a share pack (YAML or Excel). The workspace URL comes from the YAML metadata.workspace_url field, not the X-Workspace-URL header. Tenant must be onboarded first. If the YAML has a 'tenant' key, it is auto-detected as a tenant onboarding file. Returns 202 Accepted with a share_pack_id for status tracking."
+      },
+      "response": []
+    },
+    {
+      "name": "Get Share Pack Status",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "X-Workspace-URL",
+            "value": "{{workspace_url}}",
+            "description": "Databricks workspace URL"
+          },
+          {
+            "key": "Ocp-Apim-Subscription-Key",
+            "value": "{{subscription_key}}",
+            "description": "Azure APIM subscription key"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/workflow/sharepack/:share_pack_id",
+          "host": ["{{base_url}}"],
+          "path": ["api", "workflow", "sharepack", ":share_pack_id"],
+          "variable": [
+            {
+              "key": "share_pack_id",
+              "value": "sp-f47ac10b-58cc-4372-a567-0e02b2c3d479",
+              "description": "Share pack ID returned from the upload endpoint"
+            }
+          ]
+        },
+        "description": "Get the status of a share pack provisioning request. Returns status (IN_PROGRESS, COMPLETED, FAILED, VALIDATION_FAILED), step progress, warnings, and error details."
+      },
+      "response": []
+    },
+    {
+      "name": "Workflow Health Check",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "X-Workspace-URL",
+            "value": "{{workspace_url}}",
+            "description": "Databricks workspace URL"
+          },
+          {
+            "key": "Ocp-Apim-Subscription-Key",
+            "value": "{{subscription_key}}",
+            "description": "Azure APIM subscription key"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/workflow/health",
+          "host": ["{{base_url}}"],
+          "path": ["api", "workflow", "health"]
+        },
+        "description": "Check the health of the workflow system including PostgreSQL database connectivity and Azure Storage Queue availability."
+      },
+      "response": []
+    },
+    {
+      "name": "Upload Tenant Onboarding YAML",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "X-Workspace-URL",
+            "value": "{{workspace_url}}",
+            "description": "Databricks workspace URL"
+          },
+          {
+            "key": "Ocp-Apim-Subscription-Key",
+            "value": "{{subscription_key}}",
+            "description": "Azure APIM subscription key"
+          }
+        ],
+        "body": {
+          "mode": "formdata",
+          "formdata": [
+            {
+              "key": "file",
+              "type": "file",
+              "src": "/path/to/tenant_onboarding.yaml",
+              "description": "YAML tenant onboarding configuration file"
+            }
+          ]
+        },
+        "url": {
+          "raw": "{{base_url}}/api/workflow/tenant/upload",
+          "host": ["{{base_url}}"],
+          "path": ["api", "workflow", "tenant", "upload"]
+        },
+        "description": "Upload and queue a tenant onboarding YAML file. Creates/updates tenants, tenant_regions (AM/EMEA -> workspace_url), and projects. Returns 202 Accepted with a tenant_pack_id for status tracking."
+      },
+      "response": []
+    },
+    {
+      "name": "Get Tenant Pack Status",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "X-Workspace-URL",
+            "value": "{{workspace_url}}",
+            "description": "Databricks workspace URL"
+          },
+          {
+            "key": "Ocp-Apim-Subscription-Key",
+            "value": "{{subscription_key}}",
+            "description": "Azure APIM subscription key"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/workflow/tenant/:tenant_pack_id",
+          "host": ["{{base_url}}"],
+          "path": ["api", "workflow", "tenant", ":tenant_pack_id"],
+          "variable": [
+            {
+              "key": "tenant_pack_id",
+              "value": "tp-f47ac10b-58cc-4372-a567-0e02b2c3d479",
+              "description": "Tenant pack ID returned from the upload endpoint"
+            }
+          ]
+        },
+        "description": "Get the status of a tenant onboarding request. Returns status, error message, and counts of tenants/regions/projects processed."
+      },
+      "response": []
+    }
+  ]
 }

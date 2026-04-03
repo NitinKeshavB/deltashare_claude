@@ -1,5 +1,6 @@
 """Test suite for DLT Pipeline SDK functions."""
 
+from unittest.mock import MagicMock
 from unittest.mock import patch
 
 import pytest
@@ -371,3 +372,68 @@ class TestDeletePipeline:
         # Assert
         assert isinstance(result, str)
         assert "owner" in result.lower() or "permission" in result.lower()
+
+
+class TestBuildUcPipelineTargetFqn:
+    """Tests for build_uc_pipeline_target_fqn helper."""
+
+    def test_builds_three_tier_fqn(self) -> None:
+        """Strips whitespace and joins catalog.schema.table."""
+        from dbrx_api.jobs.dbrx_pipelines import build_uc_pipeline_target_fqn
+
+        assert build_uc_pipeline_target_fqn("  mycat  ", "  mysch ", "  tbl  ") == "mycat.mysch.tbl"
+
+    def test_raises_when_catalog_missing(self) -> None:
+        from dbrx_api.jobs.dbrx_pipelines import UnresolvedPipelineTargetFqnError
+        from dbrx_api.jobs.dbrx_pipelines import build_uc_pipeline_target_fqn
+
+        with pytest.raises(UnresolvedPipelineTargetFqnError):
+            build_uc_pipeline_target_fqn("", "sch", "tbl")
+        with pytest.raises(UnresolvedPipelineTargetFqnError):
+            build_uc_pipeline_target_fqn(None, "sch", "tbl")
+
+    def test_raises_when_schema_missing(self) -> None:
+        from dbrx_api.jobs.dbrx_pipelines import UnresolvedPipelineTargetFqnError
+        from dbrx_api.jobs.dbrx_pipelines import build_uc_pipeline_target_fqn
+
+        with pytest.raises(UnresolvedPipelineTargetFqnError):
+            build_uc_pipeline_target_fqn("cat", "", "tbl")
+
+    def test_raises_when_short_table_empty(self) -> None:
+        from dbrx_api.jobs.dbrx_pipelines import UnresolvedPipelineTargetFqnError
+        from dbrx_api.jobs.dbrx_pipelines import build_uc_pipeline_target_fqn
+
+        with pytest.raises(UnresolvedPipelineTargetFqnError):
+            build_uc_pipeline_target_fqn("cat", "sch", "")
+        with pytest.raises(UnresolvedPipelineTargetFqnError):
+            build_uc_pipeline_target_fqn("cat", "sch", "   ")
+
+
+class TestMergePipelineTagsFromGetResponse:
+    """Tests for merge_pipeline_tags_from_get_response (SDK + continuous policy)."""
+
+    def test_merges_default_cluster_custom_tags_when_spec_tags_empty(self) -> None:
+        from dbrx_api.jobs.dbrx_pipelines import merge_pipeline_tags_from_get_response
+
+        full = MagicMock()
+        full.spec = MagicMock()
+        full.spec.tags = None
+        cl = MagicMock()
+        cl.label = "default"
+        cl.custom_tags = {"env": "prod"}
+        full.spec.clusters = [cl]
+
+        assert merge_pipeline_tags_from_get_response(full) == {"env": "prod"}
+
+    def test_spec_tags_win_on_duplicate_keys(self) -> None:
+        from dbrx_api.jobs.dbrx_pipelines import merge_pipeline_tags_from_get_response
+
+        full = MagicMock()
+        full.spec = MagicMock()
+        full.spec.tags = {"a": "spec"}
+        cl = MagicMock()
+        cl.label = "default"
+        cl.custom_tags = {"a": "cluster", "b": "both"}
+        full.spec.clusters = [cl]
+
+        assert merge_pipeline_tags_from_get_response(full) == {"a": "spec", "b": "both"}

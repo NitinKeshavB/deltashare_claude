@@ -189,26 +189,22 @@ async def _process_tenant_pack_message(body: dict, db_pool, queue_client, msg) -
         # Retryable errors: message stays in queue, becomes visible after timeout
 
 
-async def start_queue_consumer(queue_client, db_pool):
+async def start_queue_consumer(queue_client, db_pool, shutdown_event=None):
     """
-    Start background queue consumer for share pack provisioning.
+    Start queue consumer for share pack and tenant pack provisioning.
 
-    This function runs as an async background task in the web app.
-    It polls the Azure Storage Queue and processes share packs.
+    Polls the Azure Storage Queue and processes messages until shutdown_event
+    is set or the task is cancelled.
 
     Args:
         queue_client: SharePackQueueClient instance
         db_pool: DomainDBPool instance
-
-    Note:
-        For MVP, this is a simplified implementation.
-        Production version would include error handling, retry logic, etc.
+        shutdown_event: Optional asyncio.Event — set to signal graceful shutdown.
+                        When set, the consumer finishes the current message and exits.
     """
     logger.info("Share pack queue consumer started")
 
-    # For MVP, we'll use a simple polling loop
-    # In production, this would be more sophisticated with proper error handling
-    while True:
+    while not (shutdown_event and shutdown_event.is_set()):
         try:
             # Poll for messages (non-blocking — offloaded to thread pool)
             messages = await queue_client.receive_messages_async(max_messages=1, visibility_timeout=600)
@@ -339,5 +335,9 @@ async def start_queue_consumer(queue_client, db_pool):
         except Exception as e:
             logger.error(f"Queue consumer error: {e}", exc_info=True)
 
-        # Sleep between polls
+        # Sleep between polls (check shutdown event to avoid waiting full 5s on exit)
+        if shutdown_event and shutdown_event.is_set():
+            break
         await asyncio.sleep(5)
+
+    logger.info("Queue consumer exiting (shutdown event received)")

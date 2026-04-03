@@ -1,5 +1,7 @@
 """Test suite for Schedule API endpoints."""
 
+from unittest.mock import AsyncMock
+from unittest.mock import MagicMock
 from unittest.mock import patch
 
 from fastapi import status
@@ -75,9 +77,10 @@ class TestListAllSchedulesEndpoint:
 
     def test_list_all_schedules_no_matching_pipeline(self, client, mock_auth_token):
         """Test filtering by non-existent pipeline."""
-        with patch("dbrx_api.routes.routes_schedule.list_pipelines_with_search_sdk") as mock_search, patch(
-            "dbrx_api.routes.routes_schedule.list_schedules_sdk"
-        ) as mock_list:
+        with (
+            patch("dbrx_api.routes.routes_schedule.list_pipelines_with_search_sdk") as mock_search,
+            patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
+        ):
             mock_search.return_value = []
             # Mock list_schedules_sdk to avoid real API calls (shouldn't be called but defensive)
             mock_list.return_value = []
@@ -187,10 +190,16 @@ class TestCreateScheduleEndpoint:
             patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
             patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
             patch("dbrx_api.routes.routes_schedule.create_schedule_for_pipeline_sdk") as mock_create,
+            patch("dbrx_api.routes.routes_schedule.update_pipeline_notifications") as mock_clear_pl,
+            patch(
+                "dbrx_api.routes.routes_schedule._require_not_share_pack_schedule_api",
+                new_callable=AsyncMock,
+            ),
         ):
             mock_get_pipeline.return_value = mock_pipeline_for_schedule
             mock_list.return_value = []
             mock_create.return_value = "Schedule created successfully"
+            mock_clear_pl.return_value = None
 
             response = client.post(
                 f"{API_BASE}/pipelines/test-pipeline/schedules",
@@ -201,6 +210,51 @@ class TestCreateScheduleEndpoint:
             data = response.json()
             assert data["message"] == "Schedule created successfully"
             assert data["job_name"] == sample_create_schedule_request["job_name"]
+            kw = mock_create.call_args.kwargs
+            assert kw.get("structured_email_notifications") is not None
+            assert kw.get("email_notifications") is None
+            mock_clear_pl.assert_called_once()
+
+    def test_create_schedule_merges_pipeline_dlt_notifications(
+        self,
+        client,
+        mock_pipeline_for_schedule,
+        sample_create_schedule_request,
+    ):
+        """Pipeline DLT alert recipients are merged into structured_email_notifications."""
+        pl_notif = MagicMock()
+        pl_notif.email_recipients = ["legacy@x.com"]
+        pl_notif.alerts = ["on-update-success", "on-update-failure"]
+        mock_spec = MagicMock()
+        mock_spec.notifications = [pl_notif]
+        mock_pipeline_for_schedule.spec = mock_spec
+
+        with (
+            patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
+            patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
+            patch("dbrx_api.routes.routes_schedule.create_schedule_for_pipeline_sdk") as mock_create,
+            patch("dbrx_api.routes.routes_schedule.update_pipeline_notifications") as mock_clear_pl,
+            patch(
+                "dbrx_api.routes.routes_schedule._require_not_share_pack_schedule_api",
+                new_callable=AsyncMock,
+            ),
+        ):
+            mock_get_pipeline.return_value = mock_pipeline_for_schedule
+            mock_list.return_value = []
+            mock_create.return_value = "Schedule created successfully"
+            mock_clear_pl.return_value = None
+
+            response = client.post(
+                f"{API_BASE}/pipelines/test-pipeline/schedules",
+                json=sample_create_schedule_request,
+            )
+
+            assert response.status_code == status.HTTP_201_CREATED
+            structured = mock_create.call_args.kwargs["structured_email_notifications"]
+            assert "legacy@x.com" in structured["on_success"]
+            assert "legacy@x.com" in structured["on_failure"]
+            assert sample_create_schedule_request["email_notifications"][0] in structured["on_success"]
+            assert sample_create_schedule_request["email_notifications"][0] in structured["on_start"]
 
     def test_create_schedule_minimal_request(
         self,
@@ -213,10 +267,16 @@ class TestCreateScheduleEndpoint:
             patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
             patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
             patch("dbrx_api.routes.routes_schedule.create_schedule_for_pipeline_sdk") as mock_create,
+            patch("dbrx_api.routes.routes_schedule.update_pipeline_notifications") as mock_clear_pl,
+            patch(
+                "dbrx_api.routes.routes_schedule._require_not_share_pack_schedule_api",
+                new_callable=AsyncMock,
+            ),
         ):
             mock_get_pipeline.return_value = mock_pipeline_for_schedule
             mock_list.return_value = []
             mock_create.return_value = "Schedule created successfully"
+            mock_clear_pl.return_value = None
 
             response = client.post(
                 f"{API_BASE}/pipelines/test-pipeline/schedules",
@@ -241,14 +301,14 @@ class TestCreateScheduleEndpoint:
 
             assert response.status_code == status.HTTP_404_NOT_FOUND
 
-    def test_create_schedule_duplicate_cron(
+    def test_create_schedule_blocked_when_schedule_exists(
         self,
         client,
         mock_pipeline_for_schedule,
         sample_create_schedule_request,
         mock_schedule_info,
     ):
-        """Test creating schedule with duplicate cron expression."""
+        """Test creating schedule when pipeline already has one (one-per-pipeline rule)."""
         existing_schedule = mock_schedule_info(cron_expression=sample_create_schedule_request["cron_expression"])
 
         with (
@@ -264,7 +324,7 @@ class TestCreateScheduleEndpoint:
             )
 
             assert response.status_code == status.HTTP_409_CONFLICT
-            assert "already exists" in response.json()["detail"].lower()
+            assert "already has a schedule" in response.json()["detail"].lower()
 
     def test_create_schedule_job_already_exists(
         self,
@@ -277,6 +337,11 @@ class TestCreateScheduleEndpoint:
             patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
             patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
             patch("dbrx_api.routes.routes_schedule.create_schedule_for_pipeline_sdk") as mock_create,
+            patch("dbrx_api.routes.routes_schedule.update_pipeline_notifications") as mock_clear_pl,
+            patch(
+                "dbrx_api.routes.routes_schedule._require_not_share_pack_schedule_api",
+                new_callable=AsyncMock,
+            ),
         ):
             mock_get_pipeline.return_value = mock_pipeline_for_schedule
             mock_list.return_value = []
@@ -288,6 +353,7 @@ class TestCreateScheduleEndpoint:
             )
 
             assert response.status_code == status.HTTP_409_CONFLICT
+            mock_clear_pl.assert_not_called()
 
     def test_create_schedule_invalid_cron(self, client, mock_pipeline_for_schedule):
         """Test creating schedule with invalid cron expression."""
@@ -357,6 +423,52 @@ class TestUpdateCronExpressionEndpoint:
             assert response.status_code == status.HTTP_200_OK
             data = response.json()
             assert data["cron_expression"] == "0 0 6 * * ?"
+
+    def test_update_cron_workflow_db_schedule_type_cron_when_unpaused(
+        self,
+        client,
+        mock_pipeline_for_schedule,
+        mock_schedule_info,
+    ):
+        """After cron PATCH, DB must be CRON when Databricks pause_status is UNPAUSED (not PAUSED)."""
+        prev_pool = getattr(client.app.state, "domain_db_pool", None)
+        mock_pool = MagicMock()
+        mock_pool.pool = MagicMock()
+        client.app.state.domain_db_pool = mock_pool
+        try:
+            before = mock_schedule_info(
+                job_name="test-job",
+                job_id="123",
+                cron_expression="0 0 12 * * ?",
+                pause_status="UNPAUSED",
+            )
+            after = mock_schedule_info(
+                job_name="test-job",
+                job_id="123",
+                cron_expression="0 0 6 * * ?",
+                pause_status="UNPAUSED",
+            )
+            with (
+                patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
+                patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
+                patch("dbrx_api.routes.routes_schedule.update_cron_expression_for_schedule_sdk") as mock_update,
+                patch("dbrx_api.routes.routes_schedule.PipelineRepository") as mock_repo_cls,
+            ):
+                mock_get_pipeline.return_value = mock_pipeline_for_schedule
+                mock_list.side_effect = [[before], [after]]
+                mock_update.return_value = "Schedule updated successfully"
+                repo_inst = mock_repo_cls.return_value
+                repo_inst.update_schedule_from_api = AsyncMock()
+
+                response = client.patch(
+                    f"{API_BASE}/pipelines/test-pipeline/schedules/test-job/cron?cron_expression=0 0 6 * * ?"
+                )
+
+                assert response.status_code == status.HTTP_200_OK
+                repo_inst.update_schedule_from_api.assert_awaited_once()
+                assert repo_inst.update_schedule_from_api.await_args.kwargs.get("schedule_type") == "CRON"
+        finally:
+            client.app.state.domain_db_pool = prev_pool
 
     def test_update_cron_pipeline_not_found(self, client):
         """Test updating cron for non-existent pipeline."""
@@ -679,6 +791,139 @@ class TestDeleteAllSchedulesEndpoint:
             assert response.status_code == status.HTTP_404_NOT_FOUND
 
 
+class TestDeleteScheduleWorkflowDbSync:
+    """Workflow DB schedule_type after DELETE when domain_db_pool is present."""
+
+    def test_delete_schedule_persists_deleted_when_no_jobs_remain(
+        self,
+        client,
+        mock_pipeline_for_schedule,
+    ):
+        """After last schedule job is removed, DB gets schedule_type DELETED when DLT is not continuous."""
+        prev_pool = getattr(client.app.state, "domain_db_pool", None)
+        mock_pool = MagicMock()
+        mock_pool.pool = MagicMock()
+        client.app.state.domain_db_pool = mock_pool
+        try:
+            pre_delete_row = {
+                "job_name": "test-job",
+                "job_id": "job-123",
+                "cron_schedule": {
+                    "cron_expression": "0 0 * * * ?",
+                    "timezone": "UTC",
+                    "pause_status": "UNPAUSED",
+                },
+            }
+            with (
+                patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
+                patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
+                patch("dbrx_api.routes.routes_schedule.delete_schedule_for_pipeline_sdk") as mock_delete,
+                patch("dbrx_api.routes.routes_schedule.PipelineRepository") as mock_repo_cls,
+                patch("dbrx_api.routes.routes_schedule._dlt_pipeline_spec_continuous", return_value=False),
+            ):
+                mock_get_pipeline.return_value = mock_pipeline_for_schedule
+                mock_list.side_effect = [[pre_delete_row], []]
+                mock_delete.return_value = "Schedule deleted successfully"
+                repo_inst = mock_repo_cls.return_value
+                repo_inst.update_schedule_from_api = AsyncMock()
+
+                response = client.delete(f"{API_BASE}/pipelines/test-pipeline/schedules/test-job")
+
+                assert response.status_code == status.HTTP_200_OK
+                repo_inst.update_schedule_from_api.assert_awaited_once()
+                call_kw = repo_inst.update_schedule_from_api.await_args
+                assert call_kw.kwargs.get("schedule_type") == "DELETED"
+                assert call_kw.kwargs.get("databricks_job_id") == ""
+        finally:
+            client.app.state.domain_db_pool = prev_pool
+
+    def test_delete_schedule_persists_continuous_when_no_jobs_but_dlt_continuous(
+        self,
+        client,
+        mock_pipeline_for_schedule,
+    ):
+        """When no schedule jobs remain but DLT spec is continuous, DB schedule_type is CONTINUOUS."""
+        prev_pool = getattr(client.app.state, "domain_db_pool", None)
+        mock_pool = MagicMock()
+        mock_pool.pool = MagicMock()
+        client.app.state.domain_db_pool = mock_pool
+        try:
+            pre_delete_row = {"job_name": "test-job", "job_id": "job-123", "cron_schedule": {}}
+            with (
+                patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
+                patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
+                patch("dbrx_api.routes.routes_schedule.delete_schedule_for_pipeline_sdk") as mock_delete,
+                patch("dbrx_api.routes.routes_schedule.PipelineRepository") as mock_repo_cls,
+                patch("dbrx_api.routes.routes_schedule._dlt_pipeline_spec_continuous", return_value=True),
+            ):
+                mock_get_pipeline.return_value = mock_pipeline_for_schedule
+                mock_list.side_effect = [[pre_delete_row], []]
+                mock_delete.return_value = "Schedule deleted successfully"
+                repo_inst = mock_repo_cls.return_value
+                repo_inst.update_schedule_from_api = AsyncMock()
+
+                response = client.delete(f"{API_BASE}/pipelines/test-pipeline/schedules/test-job")
+
+                assert response.status_code == status.HTTP_200_OK
+                call_kw = repo_inst.update_schedule_from_api.await_args
+                assert call_kw.kwargs.get("schedule_type") == "CONTINUOUS"
+        finally:
+            client.app.state.domain_db_pool = prev_pool
+
+
+class TestSharePackScheduleGuards:
+    """Share-pack pipelines: create and delete both allowed (guards removed)."""
+
+    def test_create_schedule_allowed_on_share_pack_pipeline(
+        self,
+        client,
+        mock_pipeline_for_schedule,
+        sample_create_schedule_request_minimal,
+    ):
+        """POST create schedule is no longer blocked for share-pack managed pipelines."""
+        with (
+            patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
+            patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
+            patch("dbrx_api.routes.routes_schedule.create_schedule_for_pipeline_sdk") as mock_create,
+            patch("dbrx_api.routes.routes_schedule.update_pipeline_notifications", return_value=None),
+            patch("dbrx_api.routes.routes_schedule._require_not_share_pack_schedule_api", new_callable=AsyncMock),
+        ):
+            mock_get_pipeline.return_value = mock_pipeline_for_schedule
+            mock_list.return_value = []  # no existing schedule
+            mock_create.return_value = "Schedule created successfully test-job"
+
+            response = client.post(
+                f"{API_BASE}/pipelines/test-pipeline/schedules",
+                json=sample_create_schedule_request_minimal,
+            )
+
+            # Should NOT be 409 share-pack conflict
+            assert response.status_code != status.HTTP_409_CONFLICT
+
+    def test_delete_schedule_does_not_call_share_pack_guard(
+        self,
+        client,
+        mock_pipeline_for_schedule,
+    ):
+        """DELETE schedule never invokes share-pack conflict guard (delete stays allowed)."""
+        guard = AsyncMock()
+        pre_delete_row = {"job_name": "test-job", "job_id": "job-123", "cron_schedule": {}}
+        with (
+            patch("dbrx_api.routes.routes_schedule._require_not_share_pack_schedule_api", guard),
+            patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
+            patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
+            patch("dbrx_api.routes.routes_schedule.delete_schedule_for_pipeline_sdk") as mock_delete,
+        ):
+            mock_get_pipeline.return_value = mock_pipeline_for_schedule
+            mock_list.return_value = [pre_delete_row]
+            mock_delete.return_value = "Schedule deleted successfully"
+
+            response = client.delete(f"{API_BASE}/pipelines/test-pipeline/schedules/test-job")
+
+            assert response.status_code == status.HTTP_200_OK
+            guard.assert_not_awaited()
+
+
 class TestCreateScheduleRequestValidation:
     """Tests for CreateScheduleRequest Pydantic model validation."""
 
@@ -697,6 +942,11 @@ class TestCreateScheduleRequestValidation:
                 patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get,
                 patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
                 patch("dbrx_api.routes.routes_schedule.create_schedule_for_pipeline_sdk") as mock_create,
+                patch("dbrx_api.routes.routes_schedule.update_pipeline_notifications", return_value=None),
+                patch(
+                    "dbrx_api.routes.routes_schedule._require_not_share_pack_schedule_api",
+                    new_callable=AsyncMock,
+                ),
             ):
                 mock_get.return_value = mock_pipeline_for_schedule
                 mock_list.return_value = []
@@ -744,6 +994,11 @@ class TestCreateScheduleRequestValidation:
                 patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get,
                 patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
                 patch("dbrx_api.routes.routes_schedule.create_schedule_for_pipeline_sdk") as mock_create,
+                patch("dbrx_api.routes.routes_schedule.update_pipeline_notifications", return_value=None),
+                patch(
+                    "dbrx_api.routes.routes_schedule._require_not_share_pack_schedule_api",
+                    new_callable=AsyncMock,
+                ),
             ):
                 mock_get.return_value = mock_pipeline_for_schedule
                 mock_list.return_value = []
@@ -792,6 +1047,11 @@ class TestScheduleErrorHandling:
             patch("dbrx_api.routes.routes_schedule.get_pipeline_by_name_sdk") as mock_get_pipeline,
             patch("dbrx_api.routes.routes_schedule.list_schedules_sdk") as mock_list,
             patch("dbrx_api.routes.routes_schedule.create_schedule_for_pipeline_sdk") as mock_create,
+            patch("dbrx_api.routes.routes_schedule.update_pipeline_notifications") as mock_clear_pl,
+            patch(
+                "dbrx_api.routes.routes_schedule._require_not_share_pack_schedule_api",
+                new_callable=AsyncMock,
+            ),
         ):
             mock_get_pipeline.return_value = mock_pipeline_for_schedule
             mock_list.return_value = []
@@ -804,6 +1064,7 @@ class TestScheduleErrorHandling:
 
             assert response.status_code == status.HTTP_400_BAD_REQUEST
             assert "error" in response.json()["detail"].lower()
+            mock_clear_pl.assert_not_called()
 
     def test_update_cron_permission_denied(
         self,

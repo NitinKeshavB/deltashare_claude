@@ -1,0 +1,250 @@
+# ════════════════════════════════════════════════════════════════════════════════
+# COMPREHENSIVE DELETE STRATEGY SHARE PACK TEMPLATE
+# ════════════════════════════════════════════════════════════════════════════════
+#
+# This template covers ALL DELETE scenarios for recipients, shares, pipelines,
+# and jobs. Use the sections you need and remove the rest.
+#
+# DELETE order: pipelines/jobs -> shares -> recipients
+# DELETE is one-way — there is no rollback.
+#
+# KEY CONCEPTS:
+#   - Deleting a RECIPIENT (top-level 'recipient' section) destroys the
+#     recipient object itself from Databricks. It is gone for all shares.
+#   - Removing a recipient from a SHARE (via 'recipients_to_remove' inside a
+#     share entry) only revokes that recipient's access to this share. The
+#     recipient object continues to exist and may still access other shares.
+#   - Cross-share pipelines/jobs with reuse=true are DETACHED from this share
+#     only. The underlying Databricks pipeline/job is NOT deleted because
+#     another share still owns it.
+#   - 2-tier (catalog.schema) removals for jobs require 'delete_all: true' as
+#     a safety confirmation because a schema may contain many objects.
+# ════════════════════════════════════════════════════════════════════════════════
+
+# ──────────────────────────────────────────────────────────────────────────────
+# METADATA — Required for every share pack
+# ──────────────────────────────────────────────────────────────────────────────
+metadata:
+  # Who is submitting this delete request
+  requestor: john.doe@jll.com
+
+  # Must match an onboarded tenant name (case-sensitive)
+  tenant: Global Real Estate Services
+
+  # Project name (resolves to project under tenant; auto-created if missing)
+  project_name: Client Analytics Platform
+
+  # DELETE strategy — tells the orchestrator to tear down resources
+  strategy: DELETE
+
+  # Region must match onboarded tenant region (AM or EMEA)
+  delta_share_region: AM
+
+  # Must match the whitelisted workspace URL registered for this tenant + region
+  workspace_url: https://adb-1234567890123456.7.azuredatabricks.net
+
+  # Approval status — typically 'approved' for DELETE operations
+  approver_status: approved
+
+  # ServiceNow ticket for audit trail
+  servicenow: RITM0012345
+
+  # Optional fields (auto-populated from tenant/project DB if omitted)
+  # configurator: data-engineering-team@jll.com
+  # approver: data-governance-approvers@jll.com
+  # client: Acme Corporation
+  # description: Decommission Q4 analytics shares and recipients
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# RECIPIENTS — Delete recipient objects from Databricks
+# ──────────────────────────────────────────────────────────────────────────────
+#
+# WARNING: Deleting a recipient here removes the recipient ENTIRELY from
+# Databricks. It will lose access to ALL shares, not just shares in this pack.
+# If you only want to revoke access to a specific share, use
+# 'recipients_to_remove' inside the share entry instead (see Share 4 below).
+#
+# Recipients can be specified as simple strings (name only) or as dicts.
+# Both formats are accepted.
+#
+recipient:
+  # Scenario 1: Delete a D2O (token-based) recipient by name
+  - name: acme_analytics_d2o
+    type: D2O                          # D2O = Databricks-to-Open (token auth)
+
+  # Scenario 2: Delete a D2D (Databricks-to-Databricks) recipient by name
+  - name: partner_workspace_d2d
+    type: D2D                          # D2D = Databricks-to-Databricks
+
+  # Scenario 3: Multiple recipients — just list them
+  - name: legacy_reporting_d2o
+    type: D2O
+
+  - name: sunset_team_d2d
+    type: D2D
+    recipient_databricks_org: "aws:us-east-1:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# SHARES — Delete shares and/or selectively remove pipelines, jobs, assets
+# ──────────────────────────────────────────────────────────────────────────────
+share:
+
+  # ════════════════════════════════════════════════════════════════════════════
+  # Share 1: FULL SHARE DELETION
+  # ════════════════════════════════════════════════════════════════════════════
+  #
+  # Deleting an entire share removes:
+  #   1. ALL pipelines associated with this share (schedules deleted first)
+  #   2. ALL jobs associated with this share (target tables cleaned up)
+  #   3. The share itself from Databricks
+  #   4. All DB records soft-deleted
+  #
+  # You can optionally list specific pipelines/jobs for explicit tracking,
+  # but ALL pipelines and jobs for the share are deleted regardless.
+  #
+  - name: gres_analytics_share
+    description: Full decommission of analytics share
+
+    # Optional: list pipelines explicitly (all are deleted anyway, but
+    # listing them provides clearer audit trail). source_asset helps
+    # disambiguation when multiple pipelines share a prefix.
+    pipelines:
+      - name_prefix: analytics_sync
+        source_asset: prod_catalog.sales.revenue_daily
+      - name_prefix: reporting_sync
+        source_asset: prod_catalog.sales.monthly_summary
+
+    # Optional: list jobs explicitly (all are deleted anyway)
+    jobs:
+      - job_name_prefix: analytics_merge
+      - job_name_prefix: reporting_refresh
+
+
+  # ════════════════════════════════════════════════════════════════════════════
+  # Share 2: SELECTIVE PIPELINE DELETION
+  # ════════════════════════════════════════════════════════════════════════════
+  #
+  # Remove specific source assets and/or target assets from a share WITHOUT
+  # deleting the share itself. Pipelines whose source or target matches the
+  # removed assets are automatically deleted (Phase 0 by target, Phase 1 by
+  # source).
+  #
+  # Use 'target_assets_to_remove' when the same source feeds multiple
+  # pipelines with different targets — it removes only the specified target's
+  # pipeline without affecting siblings.
+  #
+  - name: gres_reporting_share
+    description: Remove selected pipelines from reporting share
+
+    # Remove source assets — pipelines reading from these sources will be deleted.
+    # Accepts 3-tier (catalog.schema.table) names.
+    share_assets_to_remove:
+      - prod_catalog.finance.quarterly_results       # 3-tier: specific table
+      - prod_catalog.finance.annual_forecast          # 3-tier: specific table
+
+    # Remove by target FQN — useful when one source has multiple pipeline targets.
+    # Must be 3-tier: ext_catalog.ext_schema.target_table
+    target_assets_to_remove:
+      - client_catalog.client_schema.ds_quarterly_results
+      - client_catalog.client_schema.ds_annual_forecast
+
+    # Explicit pipeline removal by name_prefix — the pipeline and its schedule
+    # are deleted from Databricks, and the DB record is soft-deleted.
+    pipelines:
+      - name_prefix: finance_quarterly_sync
+        source_asset: prod_catalog.finance.quarterly_results
+      - name_prefix: finance_annual_sync
+        source_asset: prod_catalog.finance.annual_forecast
+
+
+  # ════════════════════════════════════════════════════════════════════════════
+  # Share 3: SELECTIVE JOB DELETION
+  # ════════════════════════════════════════════════════════════════════════════
+  #
+  # Remove specific jobs from a share. Covers three sub-scenarios:
+  #   A) Delete a specific 3-tier job by job_name_prefix
+  #   B) Delete all schema-level jobs with delete_all: true
+  #   C) Detach a cross-share reused job (reuse: true)
+  #
+  # Job deletion cleanup (when no cross-share):
+  #   1. Revoke target table from share
+  #   2. Delete target table from catalog
+  #   3. Delete Databricks job
+  #   4. Soft-delete DB record
+  #
+  # Cross-share job deletion (reuse: true):
+  #   1. Revoke target from THIS share only
+  #   2. Soft-delete THIS share's DB record
+  #   3. Target table and Databricks job are KEPT (other shares still use them)
+  #
+  - name: gres_jobs_share
+    description: Selective job removal from jobs share
+
+    # IMPORTANT: delete_all is REQUIRED when share_assets_to_remove contains
+    # a 2-tier (catalog.schema) entry. This is a safety gate because a schema
+    # may contain dozens of objects, each with its own job. Without this flag,
+    # the orchestrator will reject 2-tier removals to prevent accidental bulk
+    # deletion.
+    #
+    # Set to true ONLY when you intentionally want to remove ALL jobs
+    # expanded from a schema-level source.
+    delete_all: true
+
+    # Assets to remove — triggers job cleanup for matching jobs
+    share_assets_to_remove:
+      # 3-tier: deletes the specific job for this table
+      - prod_catalog.inventory.stock_levels
+
+      # 2-tier: deletes ALL jobs that were expanded from this schema.
+      # Requires delete_all: true above.
+      - prod_catalog.legacy_reporting
+
+    # Target-based removal for jobs — when same source has multiple job targets,
+    # specify the exact target to delete. The orchestrator matches by target_asset
+    # in the DB to find the correct job.
+    target_assets_to_remove:
+      - client_catalog.client_schema.inv_stock_levels
+
+    jobs:
+      # Sub-scenario A: Delete a specific job by prefix
+      - job_name_prefix: inventory_sync
+        source_asset: prod_catalog.inventory.stock_levels
+
+      # Sub-scenario B: Schema-level jobs are handled by share_assets_to_remove
+      # above with delete_all: true. No need to list individual expanded jobs
+      # (e.g., legacy_reporting_schema1_table1, legacy_reporting_schema1_table2).
+      # The orchestrator auto-discovers all jobs expanded from the 2-tier source.
+      - job_name_prefix: legacy_reporting
+
+      # Sub-scenario C: Cross-share reused job — DETACH only.
+      # When reuse: true, this share's DB record is soft-deleted and the target
+      # is revoked from THIS share, but the Databricks job and target table
+      # remain intact for the owning share.
+      - job_name_prefix: shared_reference_sync
+        reuse: true
+
+
+  # ════════════════════════════════════════════════════════════════════════════
+  # Share 4: RECIPIENTS-ONLY DELETION FROM SHARE
+  # ════════════════════════════════════════════════════════════════════════════
+  #
+  # Revoke recipient access to a specific share WITHOUT deleting the recipient
+  # object itself. The recipient continues to exist in Databricks and retains
+  # access to any other shares it belongs to.
+  #
+  # CONTRAST with top-level 'recipient' section:
+  #   - Top-level 'recipient' section: DELETES the recipient from Databricks
+  #     entirely (loses access to ALL shares)
+  #   - 'recipients_to_remove' on a share: REVOKES access to THIS share only
+  #     (recipient still exists and can access other shares)
+  #
+  - name: gres_shared_data_share
+    description: Revoke specific recipients from shared data share
+
+    # List recipient names to revoke from this share
+    recipients_to_remove:
+      - acme_readonly_d2o          # Revoke D2O recipient access
+      - partner_limited_d2d        # Revoke D2D recipient access
+      - temp_audit_access_d2o      # Revoke temporary audit access

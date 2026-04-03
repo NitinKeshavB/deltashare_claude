@@ -42,6 +42,15 @@ function run {
 
     # Add src to PYTHONPATH for imports
     export PYTHONPATH="$THIS_DIR/src:$PYTHONPATH"
+
+    # Start queue worker in background
+    python -m dbrx_api.worker &
+    WORKER_PID=$!
+    echo "✓ Queue worker started (PID $WORKER_PID)"
+
+    # When uvicorn exits (Ctrl+C), kill the worker too
+    trap "kill $WORKER_PID 2>/dev/null; wait $WORKER_PID 2>/dev/null" EXIT
+
     dltshr_workspace_url="https://adb-2329622552520735.15.azuredatabricks.net/" \
         uvicorn 'dbrx_api.main:create_app' --reload --factory
 }

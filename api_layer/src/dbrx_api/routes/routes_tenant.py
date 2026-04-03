@@ -1,8 +1,4 @@
-"""
-Tenant Management API Routes
-
-CRUD endpoints for tenants, tenant regions, and projects.
-"""
+"""Tenant, region, and project CRUD (workflow domain database)."""
 
 from uuid import UUID
 from uuid import uuid4
@@ -23,10 +19,92 @@ logger = get_module_logger(__name__)
 
 ROUTER_TENANT = APIRouter(tags=["Tenants"])
 
+_TENANT_404 = {
+    "description": "Tenant not found",
+    "content": {"application/json": {"example": {"detail": "Tenant not found: acme"}}},
+}
+_PROJECT_404 = {
+    "description": "Tenant or project not found",
+    "content": {"application/json": {"example": {"detail": "Project not found: my-project"}}},
+}
+_REGION_404 = {
+    "description": "Tenant or region not found",
+    "content": {"application/json": {"example": {"detail": "Region 'EMEA' not found for tenant 'acme'"}}},
+}
 
-@ROUTER_TENANT.get("/tenants")
+
+@ROUTER_TENANT.get(
+    "/tenants",
+    summary="List active tenants",
+    responses={
+        status.HTTP_200_OK: {
+            "description": "Tenants returned",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "Tenants": [
+                            {
+                                "tenant_id": "550e8400-e29b-41d4-a716-446655440000",
+                                "tenant_name": "acme",
+                                "short_name": "ACM",
+                            }
+                        ],
+                        "Count": 1,
+                    }
+                }
+            },
+        }
+    },
+)
 async def list_tenants(request: Request):
-    """List all active tenants."""
+    """List all active tenants from the domain database.
+
+    Retrieves the current SCD Type 2 rows for every non-deleted tenant
+    in ``deltashare.tenants``.  Only the latest version of each tenant
+    is returned (expired / soft-deleted rows are excluded).
+
+    **Example success response (200):**
+
+    .. code-block:: json
+
+        {
+            "Tenants": [
+                {
+                    "tenant_id": "550e8400-e29b-41d4-a716-446655440000",
+                    "tenant_name": "Azara",
+                    "short_name": "AZ",
+                    "requestor_email": "admin@jll.com",
+                    "executive_team": ["exec1@jll.com"],
+                    "configurator_team": ["config1@jll.com"],
+                    "source_workspace_urls": ["https://adb-1234567890123456.7.azuredatabricks.net"],
+                    "source_workspace_ids": ["1234567890123456"]
+                },
+                {
+                    "tenant_id": "660e8400-e29b-41d4-a716-446655440001",
+                    "tenant_name": "Capital Markets",
+                    "short_name": "CM",
+                    "requestor_email": "cm-admin@jll.com",
+                    "executive_team": ["vp-cm@jll.com"],
+                    "configurator_team": ["cm-config@jll.com"],
+                    "source_workspace_urls": [],
+                    "source_workspace_ids": []
+                }
+            ],
+            "Count": 2
+        }
+
+    Parameters
+    ----------
+    request : Request
+        FastAPI request; ``app.state.domain_db_pool`` supplies the
+        asyncpg connection pool.
+
+    Returns
+    -------
+    dict
+        ``{"Tenants": [...], "Count": int}`` where each element is a
+        tenant record dict.
+    """
     from dbrx_api.workflow.db.repository_tenant import TenantRepository
 
     db_pool = request.app.state.domain_db_pool
@@ -35,9 +113,62 @@ async def list_tenants(request: Request):
     return {"Tenants": tenants, "Count": len(tenants)}
 
 
-@ROUTER_TENANT.get("/tenants/{tenant_name}")
+@ROUTER_TENANT.get(
+    "/tenants/{tenant_name}",
+    summary="Get tenant by name",
+    responses={
+        status.HTTP_200_OK: {"description": "Tenant record"},
+        status.HTTP_404_NOT_FOUND: _TENANT_404,
+    },
+)
 async def get_tenant(request: Request, tenant_name: str):
-    """Get tenant by name."""
+    """Retrieve a single tenant by name.
+
+    Looks up the current (non-expired) SCD Type 2 row in
+    ``deltashare.tenants`` whose ``tenant_name`` matches the path
+    parameter.  Returns 404 if no active row exists.
+
+    **Example success response (200):**
+
+    .. code-block:: json
+
+        {
+            "tenant_id": "550e8400-e29b-41d4-a716-446655440000",
+            "tenant_name": "Azara",
+            "short_name": "AZ",
+            "requestor_email": "admin@jll.com",
+            "executive_team": ["exec1@jll.com"],
+            "configurator_team": ["config1@jll.com"],
+            "source_workspace_urls": ["https://adb-1234567890123456.7.azuredatabricks.net"],
+            "source_workspace_ids": ["1234567890123456"]
+        }
+
+    **Example error response (404):**
+
+    .. code-block:: json
+
+        {
+            "detail": "Tenant not found: nonexistent-tenant"
+        }
+
+    Parameters
+    ----------
+    request : Request
+        FastAPI request providing the database pool via
+        ``app.state.domain_db_pool``.
+    tenant_name : str
+        The unique tenant (business-line) name to look up.
+
+    Returns
+    -------
+    dict
+        The full tenant record as stored in the database.
+
+    Raises
+    ------
+    HTTPException (404)
+        When no active tenant matches *tenant_name*.
+    """
     from dbrx_api.workflow.db.repository_tenant import TenantRepository
 
     db_pool = request.app.state.domain_db_pool
@@ -48,10 +179,95 @@ async def get_tenant(request: Request, tenant_name: str):
     return tenant
 
 
-@ROUTER_TENANT.post("/tenants", status_code=status.HTTP_201_CREATED)
+@ROUTER_TENANT.post(
+    "/tenants",
+    status_code=status.HTTP_201_CREATED,
+    summary="Create tenant",
+    responses={
+        status.HTTP_201_CREATED: {
+            "description": "Tenant created",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "Message": "Tenant created: acme",
+                        "TenantId": "550e8400-e29b-41d4-a716-446655440000",
+                    }
+                }
+            },
+        },
+        status.HTTP_409_CONFLICT: {
+            "description": "Duplicate tenant name",
+            "content": {"application/json": {"example": {"detail": "Tenant already exists: acme"}}},
+        },
+    },
+)
 async def create_tenant(request: Request, body: CreateTenantRequest):
-    """Create a new tenant."""
+    """Create a new tenant (business line) in the domain database.
 
+    Inserts a new row into ``deltashare.tenants`` with the fields
+    supplied in the request body.  A UUID is generated server-side for
+    the ``tenant_id``.  The tenant must be onboarded before any share
+    packs can reference it.
+
+    Region-to-workspace mappings are managed separately via
+    ``POST /tenants/{name}/regions``.
+
+    **Example request:**
+
+    .. code-block:: json
+
+        {
+            "tenant_name": "Azara",
+            "short_name": "AZ",
+            "requestor_email": "admin@jll.com",
+            "executive_team": ["exec1@jll.com", "exec2@jll.com"],
+            "configurator_team": ["config1@jll.com"],
+            "source_workspace_urls": ["https://adb-1234567890123456.7.azuredatabricks.net"],
+            "source_workspace_ids": ["1234567890123456"]
+        }
+
+    **Example success response (201):**
+
+    .. code-block:: json
+
+        {
+            "Message": "Tenant created: Azara",
+            "TenantId": "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+        }
+
+    **Example error response (409):**
+
+    .. code-block:: json
+
+        {
+            "detail": "Tenant already exists: Azara"
+        }
+
+    Parameters
+    ----------
+    request : Request
+        FastAPI request providing the database pool via
+        ``app.state.domain_db_pool``.
+    body : CreateTenantRequest
+        Tenant fields including ``tenant_name``, ``short_name``,
+        ``executive_team``, ``configurator_team``, ``requestor_email``,
+        and ``source_workspace_urls``.
+
+    Returns
+    -------
+    dict
+        ``{"Message": "Tenant created: ...", "TenantId": "<uuid>"}``
+
+    Raises
+    ------
+    HTTPException (409)
+        When a tenant with the same name already exists.
+
+    Side Effects
+    ------------
+    - Inserts a new SCD2 row into ``deltashare.tenants``.
+    - Logs the creation event at INFO level.
+    """
     from dbrx_api.workflow.db.repository_tenant import TenantRepository
 
     db_pool = request.app.state.domain_db_pool
@@ -79,9 +295,80 @@ async def create_tenant(request: Request, body: CreateTenantRequest):
     return {"Message": f"Tenant created: {tenant_name}", "TenantId": str(tenant_id)}
 
 
-@ROUTER_TENANT.put("/tenants/{tenant_name}")
+@ROUTER_TENANT.put(
+    "/tenants/{tenant_name}",
+    summary="Update tenant fields",
+    responses={
+        status.HTTP_200_OK: {
+            "description": "Updated",
+            "content": {"application/json": {"example": {"Message": "Tenant updated: acme"}}},
+        },
+        status.HTTP_404_NOT_FOUND: _TENANT_404,
+    },
+)
 async def update_tenant(request: Request, tenant_name: str, body: UpdateTenantRequest):
-    """Update an existing tenant's fields."""
+    """Update fields on an existing tenant using SCD Type 2 versioning.
+
+    Expires the current row in ``deltashare.tenants`` and creates a new
+    version with the updated fields.  Only fields present (non-None) in
+    the request body are changed; omitted fields carry forward from the
+    previous version.
+
+    **Example request:**
+
+    .. code-block:: json
+
+        {
+            "short_name": "AZR",
+            "requestor_email": "new-admin@jll.com",
+            "executive_team": ["exec1@jll.com", "exec3@jll.com"],
+            "configurator_team": ["config1@jll.com", "config2@jll.com"]
+        }
+
+    **Example success response (200):**
+
+    .. code-block:: json
+
+        {
+            "Message": "Tenant updated: Azara"
+        }
+
+    **Example error response (404):**
+
+    .. code-block:: json
+
+        {
+            "detail": "Tenant not found: nonexistent-tenant"
+        }
+
+    Parameters
+    ----------
+    request : Request
+        FastAPI request providing the database pool.
+    tenant_name : str
+        Path parameter identifying the tenant to update.
+    body : UpdateTenantRequest
+        Fields to update.  ``short_name`` and ``requestor_email``
+        overwrite; list fields like ``executive_team`` and
+        ``configurator_team`` follow append-only semantics when
+        modified through the tenant onboarding flow.
+
+    Returns
+    -------
+    dict
+        ``{"Message": "Tenant updated: ..."}``
+
+    Raises
+    ------
+    HTTPException (404)
+        When no active tenant matches *tenant_name*.
+
+    Side Effects
+    ------------
+    - Creates a new SCD2 version in ``deltashare.tenants``, expiring
+      the previous current row.
+    - Logs the update event at INFO level.
+    """
     from dbrx_api.workflow.db.repository_tenant import TenantRepository
 
     db_pool = request.app.state.domain_db_pool
@@ -102,9 +389,63 @@ async def update_tenant(request: Request, tenant_name: str, body: UpdateTenantRe
     return {"Message": f"Tenant updated: {tenant_name}"}
 
 
-@ROUTER_TENANT.delete("/tenants/{tenant_name}")
+@ROUTER_TENANT.delete(
+    "/tenants/{tenant_name}",
+    summary="Soft-delete tenant",
+    responses={
+        status.HTTP_200_OK: {
+            "description": "Marked deleted",
+            "content": {"application/json": {"example": {"Message": "Tenant deleted: acme"}}},
+        },
+        status.HTTP_404_NOT_FOUND: _TENANT_404,
+    },
+)
 async def delete_tenant(request: Request, tenant_name: str):
-    """Soft-delete a tenant."""
+    """Soft-delete a tenant by expiring its current SCD Type 2 row.
+
+    Marks the tenant as deleted by setting the ``valid_to`` timestamp on
+    the current row in ``deltashare.tenants``.  Historical versions are
+    preserved for audit purposes -- no physical deletion occurs.
+
+    **Example success response (200):**
+
+    .. code-block:: json
+
+        {
+            "Message": "Tenant deleted: Azara"
+        }
+
+    **Example error response (404):**
+
+    .. code-block:: json
+
+        {
+            "detail": "Tenant not found: nonexistent-tenant"
+        }
+
+    Parameters
+    ----------
+    request : Request
+        FastAPI request providing the database pool.
+    tenant_name : str
+        Path parameter identifying the tenant to delete.
+
+    Returns
+    -------
+    dict
+        ``{"Message": "Tenant deleted: ..."}``
+
+    Raises
+    ------
+    HTTPException (404)
+        When no active tenant matches *tenant_name*.
+
+    Side Effects
+    ------------
+    - Expires the current SCD2 row in ``deltashare.tenants`` with
+      ``deleted_by='api'`` and a deletion reason.
+    - Logs the soft-delete event at INFO level.
+    """
     from dbrx_api.workflow.db.repository_tenant import TenantRepository
 
     db_pool = request.app.state.domain_db_pool
@@ -120,9 +461,87 @@ async def delete_tenant(request: Request, tenant_name: str):
     return {"Message": f"Tenant deleted: {tenant_name}"}
 
 
-@ROUTER_TENANT.get("/tenants/{tenant_name}/regions")
+@ROUTER_TENANT.get(
+    "/tenants/{tenant_name}/regions",
+    summary="List regions for tenant",
+    responses={
+        status.HTTP_200_OK: {
+            "description": "Region rows",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "Regions": [
+                            {
+                                "tenant_region_id": "660e8400-e29b-41d4-a716-446655440001",
+                                "region": "AM",
+                                "workspace_url": "https://adb-0000000000000000.0.azuredatabricks.net",
+                            }
+                        ],
+                        "Count": 1,
+                    }
+                }
+            },
+        },
+        status.HTTP_404_NOT_FOUND: _TENANT_404,
+    },
+)
 async def list_tenant_regions(request: Request, tenant_name: str):
-    """List all regions for a tenant."""
+    """List all active region mappings for a tenant.
+
+    Returns the current SCD Type 2 rows from
+    ``deltashare.tenant_regions`` that belong to the specified tenant.
+    Each region row maps a geographic region (AM or EMEA) to a
+    Databricks workspace URL used during share pack provisioning.
+
+    **Example success response (200):**
+
+    .. code-block:: json
+
+        {
+            "Regions": [
+                {
+                    "tenant_region_id": "660e8400-e29b-41d4-a716-446655440001",
+                    "tenant_id": "550e8400-e29b-41d4-a716-446655440000",
+                    "region": "AM",
+                    "workspace_url": "https://adb-1234567890123456.7.azuredatabricks.net"
+                },
+                {
+                    "tenant_region_id": "770e8400-e29b-41d4-a716-446655440002",
+                    "tenant_id": "550e8400-e29b-41d4-a716-446655440000",
+                    "region": "EMEA",
+                    "workspace_url": "https://adb-9876543210987654.3.azuredatabricks.net"
+                }
+            ],
+            "Count": 2
+        }
+
+    **Example error response (404):**
+
+    .. code-block:: json
+
+        {
+            "detail": "Tenant not found: nonexistent-tenant"
+        }
+
+    Parameters
+    ----------
+    request : Request
+        FastAPI request providing the database pool.
+    tenant_name : str
+        Path parameter identifying the parent tenant.
+
+    Returns
+    -------
+    dict
+        ``{"Regions": [...], "Count": int}`` where each element
+        contains ``tenant_region_id``, ``region``, and
+        ``workspace_url``.
+
+    Raises
+    ------
+    HTTPException (404)
+        When no active tenant matches *tenant_name*.
+    """
     from dbrx_api.workflow.db.repository_tenant import TenantRegionRepository
     from dbrx_api.workflow.db.repository_tenant import TenantRepository
 
@@ -139,9 +558,117 @@ async def list_tenant_regions(request: Request, tenant_name: str):
     return {"Regions": regions, "Count": len(regions)}
 
 
-@ROUTER_TENANT.post("/tenants/{tenant_name}/regions", status_code=status.HTTP_201_CREATED)
+@ROUTER_TENANT.post(
+    "/tenants/{tenant_name}/regions",
+    status_code=status.HTTP_201_CREATED,
+    summary="Add tenant region",
+    responses={
+        status.HTTP_201_CREATED: {
+            "description": "Region added",
+            "content": {
+                "application/json": {
+                    "example": {"Message": "Region 'AM' added to tenant 'acme'"},
+                }
+            },
+        },
+        status.HTTP_404_NOT_FOUND: _TENANT_404,
+        status.HTTP_409_CONFLICT: {
+            "description": "Region already defined",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "detail": "Region 'AM' already exists for tenant 'acme'. Use PUT to update.",
+                    }
+                }
+            },
+        },
+        status.HTTP_400_BAD_REQUEST: {
+            "description": "Invalid region or URL",
+            "content": {
+                "application/json": {
+                    "examples": {
+                        "region": {"value": {"detail": "region must be 'AM' or 'EMEA'"}},
+                        "https": {"value": {"detail": "workspace_url must be a valid HTTPS URL"}},
+                    }
+                }
+            },
+        },
+    },
+)
 async def create_tenant_region(request: Request, tenant_name: str, body: CreateTenantRegionRequest):
-    """Add a region mapping (workspace_url) to a tenant."""
+    """Add a region-to-workspace-URL mapping for a tenant.
+
+    Creates a new row in ``deltashare.tenant_regions`` linking the
+    tenant to a Databricks workspace URL for the specified geographic
+    region.  Valid regions are ``AM`` and ``EMEA``.  The workspace URL
+    must use HTTPS.
+
+    Share pack uploads validate their ``workspace_url`` against the
+    whitelisted URL registered here for the tenant's region.  Use
+    ``PUT /tenants/{name}/regions/{region}`` to change an existing URL.
+
+    **Example request:**
+
+    .. code-block:: json
+
+        {
+            "region": "AM",
+            "workspace_url": "https://adb-1234567890123456.7.azuredatabricks.net"
+        }
+
+    **Example success response (201):**
+
+    .. code-block:: json
+
+        {
+            "Message": "Region 'AM' added to tenant 'Azara'"
+        }
+
+    **Example error response (409):**
+
+    .. code-block:: json
+
+        {
+            "detail": "Region 'AM' already exists for tenant 'Azara'. Use PUT to update."
+        }
+
+    **Example error response (400):**
+
+    .. code-block:: json
+
+        {
+            "detail": "region must be 'AM' or 'EMEA'"
+        }
+
+    Parameters
+    ----------
+    request : Request
+        FastAPI request providing the database pool.
+    tenant_name : str
+        Path parameter identifying the parent tenant.
+    body : CreateTenantRegionRequest
+        Must include ``region`` (AM or EMEA) and ``workspace_url``
+        (HTTPS Databricks workspace URL).
+
+    Returns
+    -------
+    dict
+        ``{"Message": "Region '<region>' added to tenant '<name>'"}``
+
+    Raises
+    ------
+    HTTPException (404)
+        When no active tenant matches *tenant_name*.
+    HTTPException (400)
+        When *region* is not AM/EMEA or *workspace_url* is not HTTPS.
+    HTTPException (409)
+        When the region already exists for this tenant.
+
+    Side Effects
+    ------------
+    - Inserts a new SCD2 row into ``deltashare.tenant_regions``.
+    - Logs the creation event at INFO level.
+    """
     from dbrx_api.workflow.db.repository_tenant import TenantRegionRepository
     from dbrx_api.workflow.db.repository_tenant import TenantRepository
 
@@ -180,9 +707,95 @@ async def create_tenant_region(request: Request, tenant_name: str, body: CreateT
     return {"Message": f"Region '{region}' added to tenant '{tenant_name}'"}
 
 
-@ROUTER_TENANT.put("/tenants/{tenant_name}/regions/{region}")
+@ROUTER_TENANT.put(
+    "/tenants/{tenant_name}/regions/{region}",
+    summary="Update region workspace URL",
+    responses={
+        status.HTTP_200_OK: {
+            "description": "Updated",
+            "content": {
+                "application/json": {"example": {"Message": "Region 'AM' updated for tenant 'acme'"}},
+            },
+        },
+        status.HTTP_404_NOT_FOUND: _REGION_404,
+        status.HTTP_400_BAD_REQUEST: {
+            "description": "URL must be HTTPS",
+            "content": {
+                "application/json": {"example": {"detail": "workspace_url must be a valid HTTPS URL"}},
+            },
+        },
+    },
+)
 async def update_tenant_region(request: Request, tenant_name: str, region: str, body: UpdateTenantRegionRequest):
-    """Update a region's workspace_url."""
+    """Update the workspace URL for an existing tenant region.
+
+    Replaces the Databricks workspace URL on the specified region row
+    in ``deltashare.tenant_regions`` using SCD Type 2 versioning.  The
+    new URL must use HTTPS.  Future share pack uploads for this tenant
+    and region will validate against the updated URL.
+
+    **Example request:**
+
+    .. code-block:: json
+
+        {
+            "workspace_url": "https://adb-9999999999999999.1.azuredatabricks.net"
+        }
+
+    **Example success response (200):**
+
+    .. code-block:: json
+
+        {
+            "Message": "Region 'AM' updated for tenant 'Azara'"
+        }
+
+    **Example error response (404):**
+
+    .. code-block:: json
+
+        {
+            "detail": "Region 'EMEA' not found for tenant 'Azara'"
+        }
+
+    **Example error response (400):**
+
+    .. code-block:: json
+
+        {
+            "detail": "workspace_url must be a valid HTTPS URL"
+        }
+
+    Parameters
+    ----------
+    request : Request
+        FastAPI request providing the database pool.
+    tenant_name : str
+        Path parameter identifying the parent tenant.
+    region : str
+        Path parameter for the region to update (AM or EMEA,
+        case-insensitive).
+    body : UpdateTenantRegionRequest
+        Must include ``workspace_url`` (the new HTTPS workspace URL).
+
+    Returns
+    -------
+    dict
+        ``{"Message": "Region '<region>' updated for tenant '<name>'"}``
+
+    Raises
+    ------
+    HTTPException (404)
+        When the tenant or the specified region mapping does not exist.
+    HTTPException (400)
+        When *workspace_url* is not HTTPS.
+
+    Side Effects
+    ------------
+    - Creates a new SCD2 version in ``deltashare.tenant_regions``,
+      expiring the previous row.
+    - Logs the update event at INFO level.
+    """
     from dbrx_api.workflow.db.repository_tenant import TenantRegionRepository
     from dbrx_api.workflow.db.repository_tenant import TenantRepository
 
@@ -220,9 +833,70 @@ async def update_tenant_region(request: Request, tenant_name: str, region: str, 
     return {"Message": f"Region '{region_upper}' updated for tenant '{tenant_name}'"}
 
 
-@ROUTER_TENANT.delete("/tenants/{tenant_name}/regions/{region}")
+@ROUTER_TENANT.delete(
+    "/tenants/{tenant_name}/regions/{region}",
+    summary="Soft-delete tenant region",
+    responses={
+        status.HTTP_200_OK: {
+            "description": "Region removed",
+            "content": {
+                "application/json": {"example": {"Message": "Region 'AM' deleted for tenant 'acme'"}},
+            },
+        },
+        status.HTTP_404_NOT_FOUND: _REGION_404,
+    },
+)
 async def delete_tenant_region(request: Request, tenant_name: str, region: str):
-    """Soft-delete a region mapping."""
+    """Soft-delete a tenant region by expiring its current SCD Type 2 row.
+
+    Marks the region mapping as deleted by setting the ``valid_to``
+    timestamp on the current row in ``deltashare.tenant_regions``.
+    Historical versions are preserved for audit.  After deletion, share
+    pack uploads for this tenant and region will no longer find a
+    whitelisted workspace URL.
+
+    **Example success response (200):**
+
+    .. code-block:: json
+
+        {
+            "Message": "Region 'AM' deleted for tenant 'Azara'"
+        }
+
+    **Example error response (404):**
+
+    .. code-block:: json
+
+        {
+            "detail": "Region 'EMEA' not found for tenant 'Azara'"
+        }
+
+    Parameters
+    ----------
+    request : Request
+        FastAPI request providing the database pool.
+    tenant_name : str
+        Path parameter identifying the parent tenant.
+    region : str
+        Path parameter for the region to delete (AM or EMEA,
+        case-insensitive).
+
+    Returns
+    -------
+    dict
+        ``{"Message": "Region '<region>' deleted for tenant '<name>'"}``
+
+    Raises
+    ------
+    HTTPException (404)
+        When the tenant or the specified region mapping does not exist.
+
+    Side Effects
+    ------------
+    - Expires the current SCD2 row in ``deltashare.tenant_regions``
+      with ``deleted_by='api'`` and a deletion reason.
+    - Logs the soft-delete event at INFO level.
+    """
     from dbrx_api.workflow.db.repository_tenant import TenantRegionRepository
     from dbrx_api.workflow.db.repository_tenant import TenantRepository
 
@@ -252,9 +926,94 @@ async def delete_tenant_region(request: Request, tenant_name: str, region: str):
     return {"Message": f"Region '{region_upper}' deleted for tenant '{tenant_name}'"}
 
 
-@ROUTER_TENANT.get("/tenants/{tenant_name}/projects")
+@ROUTER_TENANT.get(
+    "/tenants/{tenant_name}/projects",
+    summary="List projects for tenant",
+    responses={
+        status.HTTP_200_OK: {
+            "description": "Project rows",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "Projects": [
+                            {
+                                "project_id": "770e8400-e29b-41d4-a716-446655440002",
+                                "project_name": "analytics",
+                                "tenant_id": "550e8400-e29b-41d4-a716-446655440000",
+                            }
+                        ],
+                        "Count": 1,
+                    }
+                }
+            },
+        },
+        status.HTTP_404_NOT_FOUND: _TENANT_404,
+    },
+)
 async def list_projects(request: Request, tenant_name: str):
-    """List all projects for a tenant."""
+    """List all active projects belonging to a tenant.
+
+    Retrieves the current SCD Type 2 rows from
+    ``deltashare.projects`` that are linked to the specified tenant.
+    Projects organize share packs and approval workflows under a
+    business line.
+
+    **Example success response (200):**
+
+    .. code-block:: json
+
+        {
+            "Projects": [
+                {
+                    "project_id": "770e8400-e29b-41d4-a716-446655440002",
+                    "project_name": "analytics",
+                    "tenant_id": "550e8400-e29b-41d4-a716-446655440000",
+                    "client": "ACME Corp",
+                    "approver": ["approver1@jll.com"],
+                    "configurator": ["config1@jll.com"],
+                    "description": "Analytics data sharing project",
+                    "requestor_email": "admin@jll.com"
+                },
+                {
+                    "project_id": "880e8400-e29b-41d4-a716-446655440003",
+                    "project_name": "reporting",
+                    "tenant_id": "550e8400-e29b-41d4-a716-446655440000",
+                    "client": "Beta Inc",
+                    "approver": ["approver2@jll.com"],
+                    "configurator": ["config2@jll.com"],
+                    "description": "Reporting data feeds",
+                    "requestor_email": "admin@jll.com"
+                }
+            ],
+            "Count": 2
+        }
+
+    **Example error response (404):**
+
+    .. code-block:: json
+
+        {
+            "detail": "Tenant not found: nonexistent-tenant"
+        }
+
+    Parameters
+    ----------
+    request : Request
+        FastAPI request providing the database pool.
+    tenant_name : str
+        Path parameter identifying the parent tenant.
+
+    Returns
+    -------
+    dict
+        ``{"Projects": [...], "Count": int}`` where each element is a
+        project record dict.
+
+    Raises
+    ------
+    HTTPException (404)
+        When no active tenant matches *tenant_name*.
+    """
     from dbrx_api.workflow.db.repository_project import ProjectRepository
     from dbrx_api.workflow.db.repository_tenant import TenantRepository
 
@@ -271,9 +1030,64 @@ async def list_projects(request: Request, tenant_name: str):
     return {"Projects": projects, "Count": len(projects)}
 
 
-@ROUTER_TENANT.get("/tenants/{tenant_name}/projects/{project_name}")
+@ROUTER_TENANT.get(
+    "/tenants/{tenant_name}/projects/{project_name}",
+    summary="Get project by name",
+    responses={
+        status.HTTP_200_OK: {"description": "Project record"},
+        status.HTTP_404_NOT_FOUND: _PROJECT_404,
+    },
+)
 async def get_project(request: Request, tenant_name: str, project_name: str):
-    """Get a project by tenant and project name."""
+    """Retrieve a single project by name under a tenant.
+
+    Looks up the current (non-expired) SCD Type 2 row in
+    ``deltashare.projects`` matching both the tenant and project name.
+    Returns 404 if either the tenant or the project does not exist.
+
+    **Example success response (200):**
+
+    .. code-block:: json
+
+        {
+            "project_id": "770e8400-e29b-41d4-a716-446655440002",
+            "project_name": "analytics",
+            "tenant_id": "550e8400-e29b-41d4-a716-446655440000",
+            "client": "ACME Corp",
+            "approver": ["approver1@jll.com"],
+            "configurator": ["config1@jll.com"],
+            "description": "Analytics data sharing project",
+            "requestor_email": "admin@jll.com"
+        }
+
+    **Example error response (404):**
+
+    .. code-block:: json
+
+        {
+            "detail": "Project not found: nonexistent-project"
+        }
+
+    Parameters
+    ----------
+    request : Request
+        FastAPI request providing the database pool.
+    tenant_name : str
+        Path parameter identifying the parent tenant.
+    project_name : str
+        Path parameter identifying the project to retrieve.
+
+    Returns
+    -------
+    dict
+        The full project record as stored in the database.
+
+    Raises
+    ------
+    HTTPException (404)
+        When the tenant does not exist or when no active project
+        matches *project_name* under that tenant.
+    """
     from dbrx_api.workflow.db.repository_project import ProjectRepository
     from dbrx_api.workflow.db.repository_tenant import TenantRepository
 
@@ -292,9 +1106,97 @@ async def get_project(request: Request, tenant_name: str, project_name: str):
     return project
 
 
-@ROUTER_TENANT.post("/tenants/{tenant_name}/projects", status_code=status.HTTP_201_CREATED)
+@ROUTER_TENANT.post(
+    "/tenants/{tenant_name}/projects",
+    status_code=status.HTTP_201_CREATED,
+    summary="Create project under tenant",
+    responses={
+        status.HTTP_201_CREATED: {
+            "description": "Created",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "Message": "Project created: analytics",
+                        "ProjectId": "770e8400-e29b-41d4-a716-446655440002",
+                    }
+                }
+            },
+        },
+        status.HTTP_404_NOT_FOUND: _TENANT_404,
+        status.HTTP_409_CONFLICT: {
+            "description": "Duplicate project name",
+            "content": {"application/json": {"example": {"detail": "Project already exists: analytics"}}},
+        },
+    },
+)
 async def create_project(request: Request, tenant_name: str, body: CreateProjectRequest):
-    """Create a new project under a tenant."""
+    """Create a new project under a tenant.
+
+    Inserts a new row into ``deltashare.projects`` linked to the
+    specified tenant.  A UUID is generated server-side for the
+    ``project_id``.  Projects group share packs and approval workflows;
+    they can also be auto-created during share pack upload if not
+    already present.
+
+    **Example request:**
+
+    .. code-block:: json
+
+        {
+            "project_name": "analytics",
+            "client": "ACME Corp",
+            "approver": ["approver1@jll.com"],
+            "configurator": ["config1@jll.com"],
+            "description": "Analytics data sharing project",
+            "requestor_email": "admin@jll.com"
+        }
+
+    **Example success response (201):**
+
+    .. code-block:: json
+
+        {
+            "Message": "Project created: analytics",
+            "ProjectId": "770e8400-e29b-41d4-a716-446655440002"
+        }
+
+    **Example error response (409):**
+
+    .. code-block:: json
+
+        {
+            "detail": "Project already exists: analytics"
+        }
+
+    Parameters
+    ----------
+    request : Request
+        FastAPI request providing the database pool.
+    tenant_name : str
+        Path parameter identifying the parent tenant.
+    body : CreateProjectRequest
+        Project fields including ``project_name``, ``approver``,
+        ``configurator``, ``description``, ``client``, and
+        ``requestor_email``.
+
+    Returns
+    -------
+    dict
+        ``{"Message": "Project created: ...", "ProjectId": "<uuid>"}``
+
+    Raises
+    ------
+    HTTPException (404)
+        When no active tenant matches *tenant_name*.
+    HTTPException (409)
+        When a project with the same name already exists under this
+        tenant.
+
+    Side Effects
+    ------------
+    - Inserts a new SCD2 row into ``deltashare.projects``.
+    - Logs the creation event at INFO level.
+    """
     from dbrx_api.workflow.db.repository_project import ProjectRepository
     from dbrx_api.workflow.db.repository_tenant import TenantRepository
 
@@ -329,9 +1231,83 @@ async def create_project(request: Request, tenant_name: str, body: CreateProject
     return {"Message": f"Project created: {proj_name}", "ProjectId": str(project_id)}
 
 
-@ROUTER_TENANT.put("/tenants/{tenant_name}/projects/{project_name}")
+@ROUTER_TENANT.put(
+    "/tenants/{tenant_name}/projects/{project_name}",
+    summary="Update project fields",
+    responses={
+        status.HTTP_200_OK: {
+            "description": "Updated",
+            "content": {"application/json": {"example": {"Message": "Project updated: analytics"}}},
+        },
+        status.HTTP_404_NOT_FOUND: _PROJECT_404,
+    },
+)
 async def update_project(request: Request, tenant_name: str, project_name: str, body: UpdateProjectRequest):
-    """Update a project's fields."""
+    """Update fields on an existing project using SCD Type 2 versioning.
+
+    Expires the current row in ``deltashare.projects`` and creates a
+    new version with the updated fields.  Only fields present
+    (non-None) in the request body are changed; omitted fields carry
+    forward from the previous version.
+
+    Note that ``client`` is immutable after creation when updated
+    through the tenant onboarding flow; ``approver`` and
+    ``configurator`` follow append-only semantics in that context.
+
+    **Example request:**
+
+    .. code-block:: json
+
+        {
+            "approver": ["approver1@jll.com", "approver2@jll.com"],
+            "configurator": ["config1@jll.com", "config2@jll.com"],
+            "description": "Updated analytics project description"
+        }
+
+    **Example success response (200):**
+
+    .. code-block:: json
+
+        {
+            "Message": "Project updated: analytics"
+        }
+
+    **Example error response (404):**
+
+    .. code-block:: json
+
+        {
+            "detail": "Project not found: nonexistent-project"
+        }
+
+    Parameters
+    ----------
+    request : Request
+        FastAPI request providing the database pool.
+    tenant_name : str
+        Path parameter identifying the parent tenant.
+    project_name : str
+        Path parameter identifying the project to update.
+    body : UpdateProjectRequest
+        Fields to update on the project record.
+
+    Returns
+    -------
+    dict
+        ``{"Message": "Project updated: ..."}``
+
+    Raises
+    ------
+    HTTPException (404)
+        When the tenant does not exist or when no active project
+        matches *project_name* under that tenant.
+
+    Side Effects
+    ------------
+    - Creates a new SCD2 version in ``deltashare.projects``, expiring
+      the previous current row.
+    - Logs the update event at INFO level.
+    """
     from dbrx_api.workflow.db.repository_project import ProjectRepository
     from dbrx_api.workflow.db.repository_tenant import TenantRepository
 
@@ -359,9 +1335,66 @@ async def update_project(request: Request, tenant_name: str, project_name: str, 
     return {"Message": f"Project updated: {project_name}"}
 
 
-@ROUTER_TENANT.delete("/tenants/{tenant_name}/projects/{project_name}")
+@ROUTER_TENANT.delete(
+    "/tenants/{tenant_name}/projects/{project_name}",
+    summary="Soft-delete project",
+    responses={
+        status.HTTP_200_OK: {
+            "description": "Marked deleted",
+            "content": {"application/json": {"example": {"Message": "Project deleted: analytics"}}},
+        },
+        status.HTTP_404_NOT_FOUND: _PROJECT_404,
+    },
+)
 async def delete_project(request: Request, tenant_name: str, project_name: str):
-    """Soft-delete a project."""
+    """Soft-delete a project by expiring its current SCD Type 2 row.
+
+    Marks the project as deleted by setting the ``valid_to`` timestamp
+    on the current row in ``deltashare.projects``.  Historical versions
+    are preserved for audit purposes -- no physical deletion occurs.
+
+    **Example success response (200):**
+
+    .. code-block:: json
+
+        {
+            "Message": "Project deleted: analytics"
+        }
+
+    **Example error response (404):**
+
+    .. code-block:: json
+
+        {
+            "detail": "Project not found: nonexistent-project"
+        }
+
+    Parameters
+    ----------
+    request : Request
+        FastAPI request providing the database pool.
+    tenant_name : str
+        Path parameter identifying the parent tenant.
+    project_name : str
+        Path parameter identifying the project to delete.
+
+    Returns
+    -------
+    dict
+        ``{"Message": "Project deleted: ..."}``
+
+    Raises
+    ------
+    HTTPException (404)
+        When the tenant does not exist or when no active project
+        matches *project_name* under that tenant.
+
+    Side Effects
+    ------------
+    - Expires the current SCD2 row in ``deltashare.projects`` with
+      ``deleted_by='api'`` and a deletion reason.
+    - Logs the soft-delete event at INFO level.
+    """
     from dbrx_api.workflow.db.repository_project import ProjectRepository
     from dbrx_api.workflow.db.repository_tenant import TenantRepository
 
