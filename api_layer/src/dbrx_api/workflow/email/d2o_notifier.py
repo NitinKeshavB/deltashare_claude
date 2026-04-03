@@ -117,4 +117,4 @@ async def notify_d2o_activation(
             )
 
     except Exception as e:
-        logger.warning(f"Failed to send D2O activation email for '{recipient_name}': {e}")
+        logger.opt(exception=True).warning(f"Failed to send D2O activation email for '{recipient_name}': {e}")
