@@ -79,8 +79,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         datadog_api_key_set=bool(settings.dd_api_key),
     )
 
-    # Log startup (workspace URL is per-request via X-Workspace-URL header)
-    BUILD_MARKER = "2026-04-03-A"
+    # Log startup (workspace URL is per-request via X-Workspace-URL header).
+    # Bump this string on each deploy you want to verify; optional override: DELTASHARE_BUILD_MARKER App Setting.
+    _build_default = "2026-04-04-A"
+    BUILD_MARKER = (os.environ.get("DELTASHARE_BUILD_MARKER") or _build_default).strip() or _build_default
 
     # Read version.txt for actual semantic version
     _VERSION = "0.0.1"

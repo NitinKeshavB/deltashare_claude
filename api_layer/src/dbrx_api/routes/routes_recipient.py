@@ -243,10 +243,10 @@ async def _send_d2o_activation_email(
         token_expiry = "Never expires"
         activation_token_id = None
         try:
-            from dbrx_api.workflow.db.repository_activation_token import ActivationTokenRepository
+            from dbrx_api.workflow.db.repository_activation_token import RecipientActivationTokenRepository
 
             pool = request.app.state.domain_db_pool.pool
-            token_repo = ActivationTokenRepository(pool)
+            token_repo = RecipientActivationTokenRepository(pool)
             db_tokens = await token_repo.list_by_recipient_name(recipient_name)
             if db_tokens:
                 activation_token_id = db_tokens[0].get("activation_token_id")
