@@ -65,7 +65,7 @@ function lint:ci {
 
 # execute tests that are not marked as `slow`
 function test:quick {
-    run-tests -m "not slow" ${@:-"$THIS_DIR/tests/"}
+    run-tests "$THIS_DIR/tests/" -m "not slow" "$@"
 }
 
 # execute tests against the installed package; assumes the wheel is already installed
@@ -87,7 +87,10 @@ function run-tests {
 
     # execute the tests from root dir (where pyproject.toml is)
     cd "$ROOT_DIR"
-    python -m pytest ${@:-"$THIS_DIR/tests/"} \
+    if [ $# -eq 0 ]; then
+        set -- "$THIS_DIR/tests/"
+    fi
+    python -m pytest "$@" \
         --cov "${COVERAGE_DIR:-$THIS_DIR/src}" \
         --cov-report html \
         --cov-report term \

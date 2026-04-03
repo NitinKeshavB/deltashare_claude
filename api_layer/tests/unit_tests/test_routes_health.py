@@ -1,10 +1,17 @@
 """Tests for health check endpoints."""
 
 from datetime import datetime
+from pathlib import Path
 from unittest.mock import MagicMock
 from unittest.mock import patch
 
 from tests.consts import API_BASE
+
+
+def _version_from_version_txt() -> str:
+    """Same source as ``create_app`` (``api_layer/version.txt``)."""
+    version_path = Path(__file__).resolve().parent.parent.parent / "version.txt"
+    return version_path.read_text(encoding="utf-8").strip()
 
 
 class TestHealthEndpointsNoAuthRequired:
@@ -34,7 +41,7 @@ def test_health_check(client):
 
     assert data["status"] == "healthy"
     assert data["service"] == "Delta Share API"
-    assert data["version"] == "v1"
+    assert data["version"] == _version_from_version_txt()
     assert "timestamp" in data
     assert "workspace_url" in data
 

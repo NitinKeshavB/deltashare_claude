@@ -34,7 +34,9 @@ from typing import Tuple
 from uuid import UUID
 from uuid import uuid4
 
-from loguru import logger
+from dbrx_api.monitoring.structured_log import get_module_logger
+
+logger = get_module_logger(__name__)
 
 # Default batch size for parallel job initial runs
 JOB_BATCH_SIZE = 5

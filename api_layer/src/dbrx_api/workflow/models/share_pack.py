@@ -6,11 +6,13 @@ These models are used for both YAML and Excel parsing.
 """
 
 from typing import Any
+from typing import ClassVar
 from typing import Dict
 from typing import List
 from typing import Optional
 from typing import Union
 
+from dbrx_api.monitoring.structured_log import get_class_logger
 from pydantic import BaseModel
 from pydantic import Field
 from pydantic import field_validator
@@ -351,6 +353,8 @@ class CronSchedule(BaseModel):
 class PipelineConfig(BaseModel):
     """Pipeline configuration for a share."""
 
+    _cls_logger: ClassVar[Any] = get_class_logger(__name__, "PipelineConfig")
+
     name_prefix: str  # Pipeline name = {prefix}_{asset_name}
     source_asset: Optional[
         str
@@ -516,9 +520,7 @@ class PipelineConfig(BaseModel):
                         # {asset_name: {cron: "...", timezone: "..."}}
                         self.schedule = schedule_value
 
-                    from loguru import logger
-
-                    logger.warning(
+                    self.__class__._cls_logger.warning(
                         f"[MIGRATION] Pipeline '{self.name_prefix}': Migrated v1.0 schedule format. "
                         f"Extracted source_asset='{self.source_asset}' from schedule. "
                         f"Please update to v2.0 format (explicit source_asset field)."

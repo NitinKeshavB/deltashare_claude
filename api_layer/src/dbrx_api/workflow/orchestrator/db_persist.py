@@ -16,7 +16,9 @@ from typing import List
 from typing import Optional
 from uuid import UUID
 
-from loguru import logger
+from dbrx_api.monitoring.structured_log import get_module_logger
+
+logger = get_module_logger(__name__)
 
 
 def _format_token_expiry_for_email(expiry_dt: Optional[datetime]) -> str:

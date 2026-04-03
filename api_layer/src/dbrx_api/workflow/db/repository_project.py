@@ -12,9 +12,9 @@ from uuid import UUID
 from uuid import uuid4
 
 import asyncpg
+from dbrx_api.monitoring.structured_log import get_class_logger
 from dbrx_api.workflow.db.repository_base import BaseRepository
 from dbrx_api.workflow.db.scd2 import _normalize_row
-from loguru import logger
 
 
 def _ensure_list(val):
@@ -36,6 +36,8 @@ def _ensure_list(val):
 
 class ProjectRepository(BaseRepository):
     """Project repository with domain-specific queries."""
+
+    logger = get_class_logger(__name__, "ProjectRepository")
 
     def __init__(self, pool: asyncpg.Pool):
         super().__init__(pool, "projects", "project_id")
@@ -198,7 +200,7 @@ class ProjectRepository(BaseRepository):
 
         if deleted_row:
             project_id = UUID(str(deleted_row["project_id"]))
-            logger.info(f"Reusing soft-deleted project_id {project_id} for '{project_name}'")
+            self.logger.info(f"Reusing soft-deleted project_id {project_id} for '{project_name}'")
         else:
             project_id = uuid4()
 

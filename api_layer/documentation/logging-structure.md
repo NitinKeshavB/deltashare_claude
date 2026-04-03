@@ -47,3 +47,21 @@ Application traces and request logs use the canonical schema (e.g. `jll-request-
 
 - **Application traces** on stdout / Splunk: the **canonical application fields** above are emitted first (in that order). Any other structured attributes (for example `client_ip`, `request_path`, `error` from middleware or `logger.info(..., key=value)`) are emitted as **additional top-level keys** after the canonical block (sorted alphabetically) so Splunk can extract fields without a nested `details` object. The **`method`** field is the Loguru call-site function name (not the stdlib bridge).
 - **Request logs** (one line per HTTP request from `RequestContextMiddleware`) use **only** the canonical request fields; they are emitted with `request_log_schema_only=True` so they are not mixed with application-trace fields.
+
+### Per-class loggers (EDP SDK pattern)
+
+Use `get_class_logger(__name__, "ClassName")` as a **class attribute** named `logger` so the JSON `logger` field is `module.path.ClassName` (filterable in Splunk / APM). The adapter accepts keyword arguments like Loguru (`self.logger.info("msg", key=value)`) and merges request context from middleware when available.
+
+```python
+from dbrx_api.monitoring.structured_log import get_class_logger
+
+class TokenManager:
+    logger = get_class_logger(__name__, "TokenManager")
+
+    def get_token(self):
+        self.logger.debug("Reusing cached token", expires_in_seconds=120)
+```
+
+For Pydantic models, use a `typing.ClassVar` (see `PipelineConfig._cls_logger` in `workflow/models/share_pack.py`).
+
+For **module-level** functions (routes, orchestrator functions), use `logger = get_module_logger(__name__)` so the JSON `logger` field is the module path while keeping Loguru-style keyword arguments.

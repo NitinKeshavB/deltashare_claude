@@ -40,7 +40,9 @@ from dbrx_api.jobs.dbrx_schedule import update_timezone_for_schedule
 from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
 from dbrx_api.workflow.orchestrator.share_flow import _assets_to_objects_dict
 from dbrx_api.workflow.orchestrator.share_flow import classify_single_asset_for_share_add
-from loguru import logger
+from dbrx_api.monitoring.structured_log import get_module_logger
+
+logger = get_module_logger(__name__)
 
 
 def _sanitize_cluster_config(cfg: Optional[dict]) -> Optional[dict]:

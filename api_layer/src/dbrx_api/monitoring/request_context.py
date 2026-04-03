@@ -7,9 +7,10 @@ from typing import Optional
 
 from dbrx_api.monitoring.request_id_context import get_request_id
 from dbrx_api.monitoring.request_id_context import set_request_id
+from dbrx_api.monitoring.structured_log import get_class_logger
 from fastapi import Request
 from fastapi import Response
-from loguru import logger
+from loguru import logger as loguru_logger
 from starlette.middleware.base import BaseHTTPMiddleware
 
 # Context variables to store request-specific data (request ID: request_id_context)
@@ -24,6 +25,8 @@ MAX_BODY_LOG_SIZE = 10000  # 10KB limit
 
 class RequestContextMiddleware(BaseHTTPMiddleware):
     """Middleware to capture and log request context information."""
+
+    logger = get_class_logger(__name__, "RequestContextMiddleware")
 
     async def dispatch(self, request: Request, call_next: Callable) -> Any:
         """
@@ -69,7 +72,7 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
             request.state.request_body = request_body
 
         # Loguru context: enriches application traces with ``details`` (see StructuredFormatter)
-        with logger.contextualize(
+        with loguru_logger.contextualize(
             request_id=request_id,
             client_ip=client_ip,
             user_identity=user_identity,
@@ -99,7 +102,7 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
             )
 
             # Canonical request log (documentation/logging-structure.md); hyphen key via mapping unpack
-            logger.info(
+            self.logger.info(
                 f"{request.method} {request.url.path} - {response.status_code}",
                 **{
                     "request_log_schema_only": True,

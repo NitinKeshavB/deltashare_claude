@@ -335,6 +335,22 @@ class TestLoggerConfiguration:
         assert mock_logger.add.call_count >= 2
 
 
+class TestGetClassLogger:
+    def test_get_class_logger_underlying_name(self):
+        from dbrx_api.monitoring.structured_log import get_class_logger
+
+        log = get_class_logger("my.service", "MyClass")
+        assert log.logger.name == "my.service.MyClass"
+
+
+class TestGetModuleLogger:
+    def test_get_module_logger_underlying_name(self):
+        from dbrx_api.monitoring.structured_log import get_module_logger
+
+        log = get_module_logger("my.service.routes")
+        assert log.logger.name == "my.service.routes"
+
+
 class TestStdlibSinkMethod:
     """Loguru → stdlib bridge must preserve call-site function as ``method``."""
 

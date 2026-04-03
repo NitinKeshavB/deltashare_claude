@@ -31,7 +31,9 @@ from dbrx_api.jobs.dbrx_pipelines import validate_and_prepare_source_table
 from dbrx_api.jobs.dbrx_pipelines import validate_and_prepare_target_schema
 from dbrx_api.jobs.dbrx_pipelines import validate_pipeline_keys
 from dbrx_api.jobs.dbrx_pipelines import validate_sequence_by_column
-from dbrx_api.monitoring.logger import logger
+from dbrx_api.monitoring.structured_log import get_module_logger
+
+logger = get_module_logger(__name__)
 
 MERGE_PATTERN_PYTHON_FILE = "/Workspace/Shared/dltshr/dbrx_patterns/files/src/merge_pattern_load.py"
 

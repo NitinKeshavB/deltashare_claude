@@ -14,7 +14,9 @@ from typing import Set
 from uuid import UUID
 
 import asyncpg
-from loguru import logger
+from dbrx_api.monitoring.structured_log import get_module_logger
+
+logger = get_module_logger(__name__)
 
 
 def _normalize_row(row_dict: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:

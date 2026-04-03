@@ -35,7 +35,9 @@ from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
 from dbrx_api.workflow.db.repository_recipient import RecipientRepository
 from dbrx_api.workflow.db.repository_share import ShareRepository
 from dbrx_api.workflow.orchestrator.status_tracker import StatusTracker
-from loguru import logger
+from dbrx_api.monitoring.structured_log import get_module_logger
+
+logger = get_module_logger(__name__)
 
 # Type alias for deferred soft-delete entries: (repo, entity_id, reason)
 _SoftDelete = Tuple[Any, UUID, str]

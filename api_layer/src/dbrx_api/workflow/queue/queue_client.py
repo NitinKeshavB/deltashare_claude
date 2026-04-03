@@ -6,10 +6,11 @@ Wraps Azure Storage Queue for enqueuing and dequeuing share pack provisioning ta
 
 import asyncio
 import json
+import logging
 from functools import partial
 from typing import Optional
 
-from loguru import logger
+from dbrx_api.monitoring.structured_log import get_class_logger
 
 try:
     from azure.core.exceptions import ResourceExistsError
@@ -17,7 +18,7 @@ try:
 
     AZURE_QUEUE_AVAILABLE = True
 except ImportError:
-    logger.warning("azure-storage-queue not installed - workflow queue will not work")
+    logging.getLogger(__name__).warning("azure-storage-queue not installed - workflow queue will not work")
     AZURE_QUEUE_AVAILABLE = False
     QueueClient = None
     ResourceExistsError = None
@@ -29,6 +30,8 @@ class SharePackQueueClient:
 
     Wraps Azure Storage Queue for enqueuing share packs and providing message operations.
     """
+
+    logger = get_class_logger(__name__, "SharePackQueueClient")
 
     def __init__(self, connection_string: str, queue_name: str):
         """
@@ -55,13 +58,13 @@ class SharePackQueueClient:
         # Create queue (idempotent - no error if already exists)
         try:
             self.client.create_queue()
-            logger.info(f"Queue '{self.queue_name}' ready")
+            self.logger.info(f"Queue '{self.queue_name}' ready")
         except ResourceExistsError:
             # Queue already exists - this is expected and OK
-            logger.debug("Queue exists")
+            self.logger.debug("Queue exists")
         except Exception as e:
             # Other error during queue creation
-            logger.debug(f"Queue creation message: {e}")
+            self.logger.debug(f"Queue creation message: {e}")
 
     def enqueue_sharepack(self, share_pack_id: str, share_pack_name: str) -> None:
         """
@@ -82,9 +85,9 @@ class SharePackQueueClient:
 
         try:
             self.client.send_message(json.dumps(message))
-            logger.info(f"Enqueued share pack for provisioning: {share_pack_id}")
+            self.logger.info(f"Enqueued share pack for provisioning: {share_pack_id}")
         except Exception as e:
-            logger.error(f"Failed to enqueue share pack {share_pack_id}: {e}")
+            self.logger.error(f"Failed to enqueue share pack {share_pack_id}: {e}")
             raise
 
     async def enqueue_sharepack_async(self, share_pack_id: str, share_pack_name: str) -> None:
@@ -101,9 +104,9 @@ class SharePackQueueClient:
         }
         try:
             self.client.send_message(json.dumps(message))
-            logger.info(f"Enqueued tenant pack for onboarding: {tenant_pack_id} ({tenant_name})")
+            self.logger.info(f"Enqueued tenant pack for onboarding: {tenant_pack_id} ({tenant_name})")
         except Exception as e:
-            logger.error(f"Failed to enqueue tenant pack {tenant_pack_id}: {e}")
+            self.logger.error(f"Failed to enqueue tenant pack {tenant_pack_id}: {e}")
             raise
 
     async def enqueue_tenant_pack_async(self, tenant_pack_id: str, tenant_name: str) -> None:
@@ -135,7 +138,7 @@ class SharePackQueueClient:
             messages = self.client.receive_messages(max_messages=max_messages, visibility_timeout=visibility_timeout)
             return list(messages)  # Convert generator to list
         except Exception as e:
-            logger.error(f"Failed to receive messages from queue: {e}")
+            self.logger.error(f"Failed to receive messages from queue: {e}")
             raise
 
     async def receive_messages_async(
@@ -166,9 +169,9 @@ class SharePackQueueClient:
         """
         try:
             self.client.delete_message(message)
-            logger.debug(f"Deleted message from queue")
+            self.logger.debug(f"Deleted message from queue")
         except Exception as e:
-            logger.error(f"Failed to delete message: {e}")
+            self.logger.error(f"Failed to delete message: {e}")
             raise
 
     async def delete_message_async(self, message) -> None:
@@ -187,5 +190,5 @@ class SharePackQueueClient:
             properties = self.client.get_queue_properties()
             return properties.approximate_message_count
         except Exception as e:
-            logger.error(f"Failed to get queue length: {e}")
+            self.logger.error(f"Failed to get queue length: {e}")
             return 0
