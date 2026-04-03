@@ -288,6 +288,28 @@ async def close_splunk_logger() -> None:
         logger_instance._session = None
 
 
+def resolve_splunk_hec_source(
+    explicit_source: str | None,
+    *,
+    hec_token: str | None,
+    dd_service: str,
+    environment: str,
+) -> str | None:
+    """Splunk HEC ``source``: use ``SPLUNK_SOURCE`` when set; else ``{dd_service}-{ENVIRONMENT}`` if HEC is on.
+
+    When ``splunk_hec_token`` is unset, returns the explicit source only (typically unused).
+    ``ENVIRONMENT`` falls back to ``local`` when empty so local dev still gets a stable source name.
+    """
+    explicit = (explicit_source or "").strip()
+    if explicit:
+        return explicit
+    if not (hec_token or "").strip():
+        return None
+    env_label = (environment or "").strip() or "local"
+    svc = (dd_service or "").strip() or "deltashare-api"
+    return f"{svc}-{env_label}"
+
+
 def initialize_splunk_logger(
     hec_token: str,
     host: str,
@@ -299,7 +321,8 @@ def initialize_splunk_logger(
     src = (source or "").strip()
     if not src:
         raise ValueError(
-            "Splunk HEC requires a non-empty source; set splunk_source / SPLUNK_SOURCE (not derived from other products)."
+            "Splunk HEC requires a non-empty source; set SPLUNK_SOURCE or ENVIRONMENT + dd_service "
+            "(default source is {dd_service}-{ENVIRONMENT})."
         )
     if SplunkLogger._instance is not None:
         return SplunkLogger._instance

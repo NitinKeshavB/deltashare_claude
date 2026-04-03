@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 import sys
 import traceback
 from typing import Any
@@ -142,7 +143,11 @@ def configure_logger(
     splunk_sourcetype: str = "edp-api-sdk",
     splunk_ssl_verify: bool = False,
 ) -> None:
-    """Wire Loguru to stdlib JSON stdout, optional Splunk HEC, Azure/PostgreSQL sinks."""
+    """Wire Loguru to stdlib JSON stdout, optional Splunk HEC, Azure/PostgreSQL sinks.
+
+    When ``splunk_hec_token`` is set and ``splunk_source`` is unset, HEC source defaults to
+    ``{dd_service}-{ENVIRONMENT}`` (see ``splunk.resolve_splunk_hec_source``).
+    """
     global _azure_blob_handler, _postgresql_handler
 
     logging.getLogger("azure").setLevel(logging.WARNING)
@@ -158,12 +163,18 @@ def configure_logger(
     if token_ok:
         try:
             from dbrx_api.monitoring.forwarding import install_splunk_forwarder
-            from dbrx_api.monitoring.splunk import initialize_splunk_logger
+            from dbrx_api.monitoring.splunk import initialize_splunk_logger, resolve_splunk_hec_source
 
+            _hec_source = resolve_splunk_hec_source(
+                splunk_source,
+                hec_token=splunk_hec_token,
+                dd_service=dd_service,
+                environment=os.getenv("ENVIRONMENT", ""),
+            )
             initialize_splunk_logger(
                 hec_token=splunk_hec_token.strip(),
                 host=splunk_host,
-                source=splunk_source or "",
+                source=_hec_source or "",
                 sourcetype=splunk_sourcetype,
                 ssl_verify=splunk_ssl_verify,
             )
@@ -171,7 +182,7 @@ def configure_logger(
             splunk_log.info(
                 "Splunk HEC forwarding initialized (host=%s, source=%s, sourcetype=%s)",
                 splunk_host,
-                (splunk_source or "").strip(),
+                (_hec_source or "").strip(),
                 splunk_sourcetype,
             )
         except ValueError as e:

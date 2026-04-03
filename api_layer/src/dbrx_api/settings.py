@@ -120,16 +120,16 @@ class Settings(BaseSettings):
     """Splunk HTTP Event Collector token; when set, logs are forwarded to Splunk in addition to stdout."""
 
     splunk_host: str = "https://http-inputs-jll.splunkcloud.com"
-    """Splunk HEC base URL."""
+    """Splunk HEC base URL (JLL Splunk Cloud default). Override only for a different HEC endpoint."""
 
     splunk_source: Optional[str] = None
-    """Splunk HEC ``source`` (required when ``splunk_hec_token`` is set); not derived from Datadog settings."""
+    """Splunk HEC ``source``. If unset while ``splunk_hec_token`` is set, defaults to ``{dd_service}-{ENVIRONMENT}``."""
 
     splunk_sourcetype: str = "edp-api-sdk"
-    """Splunk sourcetype for forwarded events."""
+    """Splunk sourcetype for forwarded events. Override only if Splunk onboarding requires a different value."""
 
     splunk_ssl_verify: bool = False
-    """Whether to verify TLS for Splunk HEC (common to disable for corporate proxies)."""
+    """TLS certificate verification for Splunk HEC. Prefer ``true`` in UAT/prod (``SPLUNK_SSL_VERIFY=true``)."""
 
     # Workflow System Configuration
     enable_workflow: bool = False
