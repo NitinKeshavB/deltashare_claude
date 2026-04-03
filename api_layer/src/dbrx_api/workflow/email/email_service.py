@@ -8,12 +8,14 @@ Three email types:
 """
 
 import base64
+import html as html_module
 from datetime import datetime
 from datetime import timezone
 from typing import Any
 from typing import Dict
 from typing import List
 from typing import Optional
+from typing import Tuple
 from uuid import UUID
 from uuid import uuid4
 
@@ -342,9 +344,11 @@ def _build_tenant_onboarding_html(
         ("Requestor", result_data.get("requestor", "—")),
         (
             "Projects",
-            ", ".join(f"<strong>{p}</strong>" for p in result_data.get("projects", []))
-            if result_data.get("projects")
-            else "—",
+            (
+                ", ".join(f"<strong>{p}</strong>" for p in result_data.get("projects", []))
+                if result_data.get("projects")
+                else "—"
+            ),
         ),
         ("Clients", ", ".join(result_data.get("clients", [])) if result_data.get("clients") else "—"),
         ("Regions Created", result_data.get("RegionsCreated") or result_data.get("regions_created", 0)),
@@ -521,6 +525,44 @@ def _build_sharepack_html(
     return subject, html
 
 
+# Default 5-tuple for D2O event badge (must match ``event_labels["UPDATED"]`` shape).
+_D2O_EVENT_STYLE_FALLBACK: Tuple[str, str, str, str, str] = (
+    "Recipient Updated",
+    "&#128295; UPDATED",
+    "#7c3aed",
+    "#f5f3ff",
+    "#ddd6fe",
+)
+
+
+def _resolve_d2o_event_style(
+    event_type: Optional[str],
+    event_labels: Dict[str, Tuple[str, str, str, str, str]],
+) -> Tuple[str, str, str, str, str]:
+    """Resolve badge style tuple for ``build_d2o_activation_email``.
+
+    Normalizes ``event_type``, validates arity (5), and never raises —
+    mismatches log and return a safe fallback (common with mixed deployments).
+    """
+    fallback = event_labels.get("UPDATED", _D2O_EVENT_STYLE_FALLBACK)
+    if not isinstance(fallback, tuple) or len(fallback) != 5:
+        logger.error(f"D2O event_labels['UPDATED'] invalid ({fallback!r}); using module fallback")
+        fallback = _D2O_EVENT_STYLE_FALLBACK
+
+    key = (event_type or "").strip().upper()
+    if not key or key not in event_labels:
+        picked: Tuple[str, str, str, str, str] = fallback
+    else:
+        raw = event_labels[key]
+        if isinstance(raw, tuple) and len(raw) == 5:
+            picked = raw
+        else:
+            logger.error(f"D2O event_labels[{key!r}] has wrong shape ({raw!r}); using UPDATED fallback")
+            picked = fallback
+
+    return picked
+
+
 def build_d2o_activation_email(
     recipient_name: str,
     activation_url: str,
@@ -537,18 +579,64 @@ def build_d2o_activation_email(
                     "EXTENDED" (expiry extended), "UPDATED" (other change)
 
     Returns:
-        (subject, html_content) tuple
+        (subject, html_content) tuple. On unexpected build failures, returns a
+        minimal HTML body so callers can still send via SendGrid without crashing.
     """
-    timestamp = datetime.now(timezone.utc).strftime("%B %d, %Y at %H:%M UTC")
-
-    event_labels = {
+    event_labels: Dict[str, Tuple[str, str, str, str, str]] = {
         "NEW": ("New Recipient Created", "&#127381; NEW", "#16a34a", "#f0fdf4", "#bbf7d0"),
         "ROTATED": ("Token Rotated", "&#128260; ROTATED", "#d97706", "#fffbeb", "#fde68a"),
         "EXTENDED": ("Token Expiry Extended", "&#9200; EXTENDED", "#2563eb", "#eff6ff", "#bfdbfe"),
         "UPDATED": ("Recipient Updated", "&#128295; UPDATED", "#7c3aed", "#f5f3ff", "#ddd6fe"),
     }
-    event_desc, event_badge_text, event_color, event_bg, event_border = event_labels.get(
-        event_type, event_labels["UPDATED"]
+
+    try:
+        return _build_d2o_activation_email_body(
+            recipient_name=recipient_name,
+            activation_url=activation_url,
+            token_expiry=token_expiry,
+            shares=shares,
+            share_assets=share_assets,
+            requestor=requestor,
+            event_type=event_type,
+            event_labels=event_labels,
+        )
+    except Exception as build_err:
+        logger.opt(exception=True).error(f"D2O activation email HTML build failed for '{recipient_name}': {build_err}")
+        safe_recipient = html_module.escape(str(recipient_name), quote=True)
+        safe_url = html_module.escape(str(activation_url), quote=True)
+        safe_expiry = html_module.escape(str(token_expiry or "Never expires"), quote=True)
+        safe_requestor = html_module.escape(str(requestor or ""), quote=True)
+        subj = f"[SECURE] D2O activation — {recipient_name}"
+        html_min = (
+            '<!DOCTYPE html><html><body style="font-family: Arial, sans-serif;">'
+            "<h2>JLL Delta Share — D2O activation</h2>"
+            f"<p><strong>Recipient:</strong> {safe_recipient}</p>"
+            f"<p><strong>Activation URL:</strong><br/>{safe_url}</p>"
+            f"<p><strong>Token expiry:</strong> {safe_expiry}</p>"
+            f"<p><strong>Requested by:</strong> {safe_requestor}</p>"
+            '<p style="color:#666;font-size:12px;">'
+            "Full template could not be rendered; use the activation URL above.</p>"
+            "</body></html>"
+        )
+        return subj, html_min
+
+
+def _build_d2o_activation_email_body(
+    recipient_name: str,
+    activation_url: str,
+    token_expiry: Optional[str],
+    shares: List[str],
+    share_assets: List[str],
+    requestor: str,
+    event_type: str,
+    event_labels: Dict[str, Tuple[str, str, str, str, str]],
+) -> Tuple[str, str]:
+    """Inner implementation for :func:`build_d2o_activation_email` (may raise)."""
+    timestamp = datetime.now(timezone.utc).strftime("%B %d, %Y at %H:%M UTC")
+
+    event_desc, event_badge_text, event_color, event_bg, event_border = _resolve_d2o_event_style(
+        event_type,
+        event_labels,
     )
 
     subject = f"[SECURE] D2O {event_desc} — {recipient_name}"
