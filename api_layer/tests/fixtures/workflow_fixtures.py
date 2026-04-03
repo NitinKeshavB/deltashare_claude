@@ -48,6 +48,7 @@ def mock_queue_client():
     client.get_queue_length = MagicMock(return_value=0)
     client.send_message = MagicMock(return_value=None)
     client.enqueue_sharepack = MagicMock(return_value=None)
+    client.enqueue_sharepack_async = AsyncMock(return_value=None)
     return client
 
 
