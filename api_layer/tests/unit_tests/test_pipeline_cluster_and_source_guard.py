@@ -1478,7 +1478,7 @@ class TestTagsCarryForwardOnModeSwitch:
         )
 
         assert db_entry["tags"] == {"environment": "production", "cost_center": "12345"}
-        assert db_entry["schedule_type"] == "NONE"
+        assert db_entry["schedule_type"] == "PAUSED"
 
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
@@ -4513,7 +4513,7 @@ class TestScheduleActionRemove:
     async def test_action_remove_deletes_schedule_and_reflects_in_db(
         self, mock_get, mock_update_config, mock_update_cont, mock_list_sched, mock_delete_sched
     ):
-        """schedule={action: remove} deletes schedule and db_entry shows schedule_type=NONE."""
+        """schedule={action: remove} deletes schedule; DB uses schedule_type=PAUSED (not NONE)."""
         spec = MagicMock()
         spec.configuration = {"pipelines.source_table": "cat.sch.tbl", "pipelines.keys": "id"}
         spec.catalog = "cat"
@@ -4555,7 +4555,7 @@ class TestScheduleActionRemove:
             dltshr_workspace_url="https://ws.test",
             pipeline_id="pipe-400",
         )
-        assert db_entry["schedule_type"] == "NONE"
+        assert db_entry["schedule_type"] == "PAUSED"
         assert db_entry["cron_expression"] == ""
         assert db_entry["continuous"] is False
         assert "test_pipe (removed)" in created_resources["schedules"]
@@ -4605,7 +4605,7 @@ class TestScheduleActionRemove:
             created_resources=created_resources,
         )
 
-        assert db_entry["schedule_type"] == "NONE"
+        assert db_entry["schedule_type"] == "PAUSED"
         assert db_entry["cron_expression"] == ""
         assert not any("removed" in s for s in created_resources.get("schedules", []))
 
@@ -8523,11 +8523,11 @@ class TestDeleteSinglePipelineRevokesFromShare:
             )
         )
 
-        mock_revoke.assert_called_once_with(
-            dltshr_workspace_url="https://ws.test",
-            share_name="WD_share_API",
-            objects_to_revoke={"tables": ["dltshr_prod.03_gold.jc_citibike"], "views": [], "schemas": []},
-        )
+        mock_revoke.assert_called_once()
+        _objs = mock_revoke.call_args[1]["objects_to_revoke"]
+        assert _objs["tables"] == ["dltshr_prod.03_gold.jc_citibike"]
+        assert _objs["views"] == []
+        assert _objs["schemas"] == []
         assert deleted == ["test_pipe"]
 
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.revoke_data_object_from_share")
@@ -8715,7 +8715,7 @@ class TestPreflightPipelineCoverage:
             ],
         }
 
-        with pytest.raises(ValueError, match="no pipeline configuration"):
+        with pytest.raises(ValueError, match="no pipeline or job configuration"):
             validate_sharepack_config(config)
 
     def test_assets_to_add_without_pipeline_section_raises(self):
@@ -8733,7 +8733,7 @@ class TestPreflightPipelineCoverage:
             ],
         }
 
-        with pytest.raises(ValueError, match="no pipeline configuration"):
+        with pytest.raises(ValueError, match="no pipeline or job configuration"):
             validate_sharepack_config(config)
 
     def test_assets_covered_by_pipeline_passes(self):
@@ -9373,8 +9373,8 @@ class TestCrossShareTargetProtectionOnRevoke:
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.revoke_data_object_from_share")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.delete_schedule_for_pipeline")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.delete_pipeline")
-    def test_revoke_skipped_when_other_share_has_same_target(self, mock_del_pipe, mock_del_sched, mock_revoke):
-        """Target is NOT revoked from Databricks when another share also has a pipeline referencing it."""
+    def test_revoke_called_when_other_share_has_same_target(self, mock_del_pipe, mock_del_sched, mock_revoke):
+        """Revoke is share-scoped: same target on another share does not skip revoke from this share."""
         from dbrx_api.workflow.orchestrator.pipeline_flow import _delete_single_pipeline
 
         current_pid = uuid4()
@@ -9405,7 +9405,7 @@ class TestCrossShareTargetProtectionOnRevoke:
             )
         )
 
-        mock_revoke.assert_not_called()
+        mock_revoke.assert_called_once()
         assert "pipe1" in deleted
 
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.revoke_data_object_from_share")

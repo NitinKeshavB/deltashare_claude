@@ -7,7 +7,9 @@ Background task that polls the queue and triggers provisioning.
 import asyncio
 import json
 
-from loguru import logger
+from dbrx_api.monitoring.structured_log import get_module_logger
+
+logger = get_module_logger(__name__)
 
 
 def is_retryable_error(error: Exception) -> bool:

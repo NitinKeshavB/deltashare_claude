@@ -39,9 +39,13 @@ async def main():
         postgresql_connection_string=settings.postgresql_connection_string,
         postgresql_table=settings.postgresql_log_table,
         postgresql_min_level=settings.postgresql_min_log_level,
-        enable_datadog_logging=settings.enable_datadog_logging,
-        dd_api_key=settings.dd_api_key,
-        dd_env=os.getenv("ENVIRONMENT"),
+        dd_env=os.getenv("ENVIRONMENT", "").strip() or None,
+        log_level=os.getenv("LOG_LEVEL", "INFO"),
+        splunk_hec_token=settings.splunk_hec_token,
+        splunk_host=settings.splunk_host,
+        splunk_source=settings.splunk_source,
+        splunk_sourcetype=settings.splunk_sourcetype,
+        splunk_ssl_verify=settings.splunk_ssl_verify,
     )
 
     logger.info("Queue worker starting", pid=os.getpid())

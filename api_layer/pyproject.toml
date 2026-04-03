@@ -10,7 +10,8 @@ readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }
 dependencies = [
-    "fastapi",
+    "fastapi>=0.115.0",
+    "starlette>=0.49.1",
     "pydantic",
     "pydantic_settings",
     "python-dotenv",
@@ -34,14 +35,15 @@ where = ["api_layer/src"]
 
 # optional dependencies can be installed with square brackets, e.g. `pip install my-package[test,static-code-qa]`
 [project.optional-dependencies]
-dbrx = ["databricks-sdk"]
+dbrx = ["databricks-sdk", "protobuf>=6.33.5,<7"]
 api = ["uvicorn"]
 azure = [
     "azure-storage-blob",
     "azure-identity",
     "asyncpg",
+    "cryptography>=46.0.6",
 ]
-datadog = ["aiohttp"]
+datadog = ["aiohttp>=3.13.4", "ddtrace>=2.0"]
 workflow = [
     "pyyaml>=6.0",
     "openpyxl>=3.1",
@@ -68,6 +70,7 @@ static-code-qa = [
     "flake8",
     "flake8-docstrings",
     "Flake8-pyproject",
+    "pygments>=2.20.0",
     "radon",
     "mypy",
     "types-requests",

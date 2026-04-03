@@ -27,7 +27,9 @@ from dbrx_api.dltshr.recipient import rotate_recipient_token
 from dbrx_api.dltshr.recipient import update_recipient_description
 from dbrx_api.dltshr.recipient import update_recipient_expiration_time
 from dbrx_api.dltshr.recipient import update_recipient_expiration_time_seconds
-from loguru import logger
+from dbrx_api.monitoring.structured_log import get_module_logger
+
+logger = get_module_logger(__name__)
 
 # Databricks tokens created without an explicit expiry never expire.
 # Use a far-future sentinel so the DB reflects this accurately.

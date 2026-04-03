@@ -520,7 +520,8 @@ class TestVerifyPipelineAgainstDatabricks:
 
         mock_spec = MagicMock()
         mock_spec.serverless = False
-        mock_spec.configuration = {"pipelines.target_table": "ext.sch.tbl"}
+        # Databricks stores the 1-tier object name in pipelines.target_table; DB holds 3-tier FQN.
+        mock_spec.configuration = {"pipelines.target_table": "tbl"}
         mock_full = MagicMock()
         mock_full.spec = mock_spec
 
@@ -566,7 +567,7 @@ class TestVerifyPipelineAgainstDatabricks:
 
         mock_spec = MagicMock()
         mock_spec.serverless = True
-        mock_spec.configuration = {"pipelines.target_table": "ext.sch.tbl"}
+        mock_spec.configuration = {"pipelines.target_table": "tbl"}
         mock_full = MagicMock()
         mock_full.spec = mock_spec
 
@@ -622,15 +623,9 @@ class TestVerifyPipelineAgainstDatabricks:
 class TestValidateJobTargetCollisions:
     """Preflight: block new jobs when a pipeline/job already uses same source + target name."""
 
-    def test_uc_table_short_name_last_segment_lower(self):
-        from dbrx_api.workflow.orchestrator.provisioning import _uc_table_short_name
-
-        assert _uc_table_short_name("a.b.MyTable") == "mytable"
-        assert _uc_table_short_name("only") == "only"
-
     @pytest.mark.asyncio
     async def test_job_vs_pipeline_same_source_short_target_collision_raises(self):
-        """Different full FQNs but same final table name + same source → ValueError."""
+        """Job and pipeline that resolve to the same full target FQN → ValueError (Step A2)."""
         from dbrx_api.workflow.orchestrator.provisioning import validate_job_target_collisions
 
         src = "dltshr_dev.02_silver.category_data_3"
@@ -646,7 +641,7 @@ class TestValidateJobTargetCollisions:
                         {
                             "name_prefix": "wd_pipeline_3",
                             "source_asset": src,
-                            "target_table": "demo_catalog.demo_schema.wd_pipeline3_category_data_3",
+                            "target_asset": "wd_pipeline3_category_data_3",
                         }
                     ],
                     "jobs": [
@@ -682,8 +677,8 @@ class TestValidateJobTargetCollisions:
         assert "wd_pipeline_3" in msg
 
     @pytest.mark.asyncio
-    async def test_job_vs_job_same_source_short_target_collision_raises(self):
-        """Existing job with different catalog/schema but same table name as new job → ValueError."""
+    async def test_job_vs_job_same_source_different_full_target_allowed(self):
+        """Same source and matching final segment but different full FQN → allowed (full FQN is canonical)."""
         from dbrx_api.workflow.orchestrator.provisioning import validate_job_target_collisions
 
         src = "dltshr_dev.02_silver.category_data_3"
@@ -716,11 +711,7 @@ class TestValidateJobTargetCollisions:
             {"job_name": "other_share_job", "target_asset": "other_cat.other_sch.shared_tbl"}
         ]
 
-        with pytest.raises(ValueError) as exc_info:
-            await validate_job_target_collisions(config, "", job_repo=job_repo, pipeline_repo=pipeline_repo)
-
-        assert "job_new" in str(exc_info.value)
-        assert "other_share_job" in str(exc_info.value)
+        await validate_job_target_collisions(config, "", job_repo=job_repo, pipeline_repo=pipeline_repo)
 
     @pytest.mark.asyncio
     async def test_job_in_place_update_same_full_target_no_job_job_error(self):

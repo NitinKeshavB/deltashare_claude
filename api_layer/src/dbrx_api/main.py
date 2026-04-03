@@ -10,6 +10,7 @@ from dbrx_api.errors import DatabricksError
 from dbrx_api.errors import handle_broad_exceptions
 from dbrx_api.errors import handle_databricks_errors
 from dbrx_api.errors import handle_pydantic_validation_errors
+from dbrx_api.monitoring.apm import enable_datadog_apm
 from dbrx_api.monitoring.logger import configure_logger
 from dbrx_api.monitoring.request_context import RequestContextMiddleware
 from dbrx_api.routes.routes_catalog import ROUTER_CATALOG
@@ -26,7 +27,9 @@ from fastapi import FastAPI
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import HTMLResponse
 from fastapi.routing import APIRoute
-from loguru import logger
+from dbrx_api.monitoring.structured_log import get_module_logger
+
+logger = get_module_logger(__name__)
 
 
 def _detect_environment() -> str:
@@ -51,7 +54,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Initialize settings from environment variables
     settings = settings or Settings()
 
-    # Configure logger with Azure/PostgreSQL/Datadog logging if enabled in settings
+    _deployment_env = os.getenv("ENVIRONMENT", "").strip() or None
+
+    if settings.enable_datadog_apm:
+        enable_datadog_apm(
+            dd_service=settings.dd_service,
+            dd_api_key=settings.dd_api_key or "",
+        )
+
     configure_logger(
         dd_service=settings.dd_service,
         enable_blob_logging=settings.enable_blob_logging,
@@ -63,19 +73,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         postgresql_connection_string=settings.postgresql_connection_string,
         postgresql_table=settings.postgresql_log_table,
         postgresql_min_level=settings.postgresql_min_log_level,
-        enable_datadog_logging=settings.enable_datadog_logging,
-        dd_api_key=settings.dd_api_key,
-        dd_env=os.getenv("ENVIRONMENT"),
+        dd_env=_deployment_env,
+        log_level=os.getenv("LOG_LEVEL", "INFO"),
+        splunk_hec_token=settings.splunk_hec_token,
+        splunk_host=settings.splunk_host,
+        splunk_source=settings.splunk_source,
+        splunk_sourcetype=settings.splunk_sourcetype,
+        splunk_ssl_verify=settings.splunk_ssl_verify,
     )
 
-    # Log configuration after logger is configured (so it appears in Datadog)
     logger.info(
         "Configuration loaded successfully",
         client_id_set=bool(settings.client_id),
         account_id_set=bool(settings.account_id),
         blob_logging=settings.enable_blob_logging,
         postgresql_logging=settings.enable_postgresql_logging,
-        datadog_logging=settings.enable_datadog_logging and bool(settings.dd_api_key),
+        datadog_apm_enabled=settings.enable_datadog_apm,
         datadog_api_key_set=bool(settings.dd_api_key),
     )
 
@@ -312,6 +325,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     app.middleware("http")(handle_broad_exceptions)
+
+    @app.on_event("shutdown")
+    async def shutdown_splunk_hec():
+        from dbrx_api.monitoring.splunk import close_splunk_logger
+
+        await close_splunk_logger()
 
     # Override OpenAPI schema generation to produce 3.0.3 compatible spec
     app.openapi = lambda: custom_openapi_schema(app)

@@ -19,22 +19,22 @@ FastAPI backend service for the DeltaShare Enterprise Application. Enables data 
 ### Installation
 
 ```bash
-# Navigate to api_layer
-cd api_layer
-
-# Install dev dependencies
-make install
-
-# Or manually with pip (from repo root)
+# Install editable package + dev extras — run from repository root (JLLT-EDP-DeltaShare/), not api_layer/
 pip install -e ".[dev]"
 
-# Create .env file (see Configuration section)
-# Run development server
+# Or from api_layer/: make install (uses repo root via run.sh)
+cd api_layer
+make install
+
+# Create .env under api_layer/ (see Configuration). Run dev server:
 make run-dev
 
-# API available at http://localhost:8000
-# Swagger docs at http://localhost:8000/
+# API: http://localhost:8000  ·  Swagger: http://localhost:8000/
 ```
+
+### Structured logging (no EDP Python SDK)
+
+JSON log lines and `jll-request-id` context are implemented in-repo under `dbrx_api/monitoring/` (`structured_log.py`, `request_id_context.py`). There is **no** dependency on `jllt-edp-api-sdk-python`.
 
 ## Project Structure
 
@@ -70,11 +70,15 @@ api_layer/
 │   │   ├── token_gen.py         # Token generation
 │   │   └── token_manager.py     # Token caching and management
 │   ├── monitoring/              # Logging and observability
-│   │   ├── logger.py            # Loguru configuration with sinks
+│   │   ├── logger.py            # Loguru + stdlib JSON stdout
+│   │   ├── request_id_context.py  # jll-request-id (contextvars)
+│   │   ├── structured_log.py    # StructuredFormatter (Splunk-compatible JSON)
 │   │   ├── request_context.py   # Request context middleware
 │   │   ├── azure_blob_handler.py    # Azure Blob Storage log handler
 │   │   ├── postgresql_handler.py    # PostgreSQL log handler
-│   │   └── datadog_handler.py       # Datadog log handler
+│   │   ├── splunk.py                # Splunk HEC forwarding
+│   │   ├── forwarding.py            # Structured log → Splunk
+│   │   └── apm.py                   # Datadog APM (ddtrace)
 │   ├── metrics/                 # Metrics collection
 │   │   └── dbrx_job_metrics.py  # Job metrics extraction
 │   └── workflow/                # Workflow provisioning system

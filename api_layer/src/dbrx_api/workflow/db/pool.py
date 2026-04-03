@@ -23,7 +23,7 @@ import os
 from typing import Optional
 
 import asyncpg
-from loguru import logger
+from dbrx_api.monitoring.structured_log import get_class_logger
 
 
 async def _init_connection(conn: asyncpg.Connection) -> None:
@@ -39,6 +39,8 @@ async def _init_connection(conn: asyncpg.Connection) -> None:
 
 class DomainDBPool:
     """Workflow domain database connection pool manager."""
+
+    logger = get_class_logger(__name__, "DomainDBPool")
 
     # Expected tables in deltashare schema (MVP v1.0)
     # Update this set when schema evolves (add/remove/rename tables)
@@ -87,7 +89,7 @@ class DomainDBPool:
         pool creation is retried up to 3 times with escalating backoff.
         """
         if self._pool_initialized and self.pool is not None:
-            logger.debug("Domain DB pool already initialized")
+            self.logger.debug("Domain DB pool already initialized")
             return
 
         # Use longer timeout on Azure Web Apps (cold start + DNS resolution)
@@ -98,7 +100,7 @@ class DomainDBPool:
 
         for attempt in range(1, self._MAX_RETRIES + 1):
             try:
-                logger.info(
+                self.logger.info(
                     "Initializing workflow domain database pool (attempt {}/{}, timeout={}s)",
                     attempt,
                     self._MAX_RETRIES,
@@ -117,7 +119,7 @@ class DomainDBPool:
                     init=_init_connection,  # Register JSONB codec on every connection
                 )
 
-                logger.info("Domain DB pool created successfully")
+                self.logger.info("Domain DB pool created successfully")
 
                 # Validate pool connection
                 async with self.pool.acquire() as conn:
@@ -125,13 +127,13 @@ class DomainDBPool:
                     if result != 1:
                         raise Exception("Pool validation query failed")
 
-                logger.info("Domain DB pool validated")
+                self.logger.info("Domain DB pool validated")
 
                 # Run migrations
                 await self._run_migrations()
 
                 self._pool_initialized = True
-                logger.success("Workflow domain database initialized successfully")
+                self.logger.success("Workflow domain database initialized successfully")
                 return
 
             except (TimeoutError, asyncio.TimeoutError, OSError) as e:
@@ -142,7 +144,7 @@ class DomainDBPool:
 
                 if attempt < self._MAX_RETRIES:
                     delay = self._RETRY_DELAYS[attempt - 1]
-                    logger.warning(
+                    self.logger.warning(
                         "Domain DB pool connection failed (attempt {}/{}): {} — retrying in {}s",
                         attempt,
                         self._MAX_RETRIES,
@@ -151,7 +153,7 @@ class DomainDBPool:
                     )
                     await asyncio.sleep(delay)
                 else:
-                    logger.opt(exception=True).error(
+                    self.logger.opt(exception=True).error(
                         "Domain DB pool connection failed after {} attempts: {}",
                         self._MAX_RETRIES,
                         str(e),
@@ -159,7 +161,7 @@ class DomainDBPool:
 
             except Exception as e:
                 # Non-retryable error (bad credentials, etc.)
-                logger.opt(exception=True).error("Failed to initialize domain DB pool: {}", str(e))
+                self.logger.opt(exception=True).error("Failed to initialize domain DB pool: {}", str(e))
                 if self.pool:
                     await self.pool.close()
                     self.pool = None
@@ -198,7 +200,7 @@ class DomainDBPool:
 
                     # Check if all expected tables exist
                     if existing_tables == self.EXPECTED_TABLES:
-                        logger.info(
+                        self.logger.info(
                             "Deltashare schema and all {} expected tables exist "
                             "- running incremental migrations only",
                             table_count,
@@ -217,7 +219,7 @@ class DomainDBPool:
                     extra_tables = existing_tables - self.EXPECTED_TABLES
 
                     if extra_tables and not missing_tables:
-                        logger.warning(
+                        self.logger.warning(
                             "Deltashare schema has {} extra table(s) not in EXPECTED_TABLES: {}. "
                             "Running incremental migrations and continuing.",
                             len(extra_tables),
@@ -234,16 +236,16 @@ class DomainDBPool:
                         return
 
                     if missing_tables:
-                        logger.warning(
+                        self.logger.warning(
                             "Deltashare schema exists but {} table(s) are missing: {}. "
                             "Running full schema.sql to create them (CREATE IF NOT EXISTS is safe).",
                             len(missing_tables),
                             sorted(missing_tables),
                         )
                     elif table_count == 0:
-                        logger.warning("Deltashare schema exists but no tables found - running migrations")
+                        self.logger.warning("Deltashare schema exists but no tables found - running migrations")
                 else:
-                    logger.info("Deltashare schema not found - running migrations")
+                    self.logger.info("Deltashare schema not found - running migrations")
 
                 # Step 1: Ensure schema exists (safety for fresh DBs)
                 await conn.execute("CREATE SCHEMA IF NOT EXISTS deltashare")
@@ -275,12 +277,12 @@ class DomainDBPool:
                         applied += 1
                     except Exception as stmt_err:
                         failed += 1
-                        logger.warning("Schema statement skipped: {} — {}", stmt[:100], str(stmt_err))
+                        self.logger.warning("Schema statement skipped: {} — {}", stmt[:100], str(stmt_err))
 
                 if failed:
-                    logger.warning("Schema execution: {} applied, {} skipped", applied, failed)
+                    self.logger.warning("Schema execution: {} applied, {} skipped", applied, failed)
                 else:
-                    logger.success("Schema execution: all {} statements applied", applied)
+                    self.logger.success("Schema execution: all {} statements applied", applied)
 
                 # Step 4: Run automated schema diff to catch any remaining drift
                 from dbrx_api.workflow.db.schema_diff import auto_migrate
@@ -299,11 +301,11 @@ class DomainDBPool:
                 existing_tables = {row["table_name"] for row in existing_tables_result}
                 table_count = len(existing_tables)
 
-                logger.info("Verification: {} tables created in deltashare schema", table_count)
+                self.logger.info("Verification: {} tables created in deltashare schema", table_count)
 
                 still_missing = self.EXPECTED_TABLES - existing_tables
                 if still_missing:
-                    logger.error(
+                    self.logger.error(
                         "Migration completed but {} table(s) still missing: {}",
                         len(still_missing),
                         sorted(still_missing),
@@ -312,20 +314,20 @@ class DomainDBPool:
                         f"Migration incomplete: tables still missing after schema.sql: {sorted(still_missing)}"
                     )
 
-                logger.success("All {} workflow tables verified successfully", expected_count)
+                self.logger.success("All {} workflow tables verified successfully", expected_count)
 
         except Exception as e:
-            logger.opt(exception=True).error("Migration failed: {}", str(e))
+            self.logger.opt(exception=True).error("Migration failed: {}", str(e))
             raise
 
     async def close(self) -> None:
         """Close the connection pool gracefully."""
         if self.pool:
-            logger.info("Closing workflow domain database pool")
+            self.logger.info("Closing workflow domain database pool")
             await self.pool.close()
             self.pool = None
             self._pool_initialized = False
-            logger.info("Domain DB pool closed")
+            self.logger.info("Domain DB pool closed")
 
     def acquire(self):
         """
@@ -356,7 +358,7 @@ class DomainDBPool:
                 result = await conn.fetchval("SELECT 1")
                 return result == 1
         except Exception as e:
-            logger.error(f"Domain DB health check failed: {e}")
+            self.logger.error(f"Domain DB health check failed: {e}")
             return False
 
     async def get_table_counts(self) -> dict:

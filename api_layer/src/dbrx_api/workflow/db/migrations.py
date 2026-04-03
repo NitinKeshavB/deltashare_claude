@@ -13,7 +13,9 @@ import re
 from pathlib import Path
 
 import asyncpg
-from loguru import logger
+from dbrx_api.monitoring.structured_log import get_module_logger
+
+logger = get_module_logger(__name__)
 
 
 def _split_sql_statements(sql: str) -> list[str]:

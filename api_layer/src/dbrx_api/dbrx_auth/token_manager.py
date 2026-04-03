@@ -19,7 +19,7 @@ from typing import Optional
 from typing import Tuple
 
 from dbrx_api.dbrx_auth.token_gen import get_auth_token
-from loguru import logger
+from dbrx_api.monitoring.structured_log import get_class_logger
 
 
 class TokenManager:
@@ -39,6 +39,8 @@ class TokenManager:
     _lock : threading.Lock
         Lock for thread-safe token access
     """
+
+    logger = get_class_logger(__name__, "TokenManager")
 
     def __init__(
         self,
@@ -72,7 +74,7 @@ class TokenManager:
         self._expires_at: Optional[datetime] = None
         self._lock = threading.Lock()
 
-        logger.info("TokenManager initialized (in-memory caching, no external storage)")
+        self.logger.info("TokenManager initialized (in-memory caching, no external storage)")
 
     def get_token(self) -> Tuple[str, datetime]:
         """
@@ -99,26 +101,26 @@ class TokenManager:
 
                 # Reuse token if it expires in more than 5 minutes (300 seconds)
                 if time_until_expiry > 300:
-                    logger.debug(
+                    self.logger.debug(
                         "Reusing cached token",
                         expires_in_seconds=int(time_until_expiry),
                     )
                     return self._token, self._expires_at
 
-                logger.info(
+                self.logger.info(
                     "Cached token expires soon, generating new token",
                     expires_in_seconds=int(time_until_expiry),
                 )
 
             # Generate new token
-            logger.info("Generating new authentication token")
+            self.logger.info("Generating new authentication token")
             token, expires_at = get_auth_token(now_utc)
 
             # Cache the new token
             self._token = token
             self._expires_at = expires_at
 
-            logger.info(
+            self.logger.info(
                 "New token cached successfully",
                 expires_at=expires_at.isoformat(),
             )
@@ -159,6 +161,6 @@ class TokenManager:
         Useful for error recovery or manual token refresh.
         """
         with self._lock:
-            logger.info("Token invalidated manually")
+            self.logger.info("Token invalidated manually")
             self._token = None
             self._expires_at = None
