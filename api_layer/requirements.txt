@@ -90,7 +90,7 @@ protobuf==6.33.5
 psutil==7.2.1
 ptyprocess==0.7.0
 pure_eval==0.2.3
-pyasn1==0.6.2
+pyasn1==0.6.3
 pyasn1_modules==0.4.2
 pycodestyle==2.14.0
 pycparser==2.23
@@ -127,7 +127,7 @@ snowballstemmer==3.0.1
 stack-data==0.6.3
 starlette==0.50.0
 tomlkit==0.13.3
-tornado==6.5.4
+tornado==6.5.5
 traitlets==5.14.3
 twine==6.2.0
 types-requests==2.32.4.20260107

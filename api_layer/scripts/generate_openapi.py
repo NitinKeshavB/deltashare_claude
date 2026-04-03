@@ -18,6 +18,7 @@ Usage:
 
 import argparse
 import json
+import secrets
 import sys
 from pathlib import Path
 from typing import Any
@@ -249,9 +250,12 @@ def generate_openapi_spec(env: str = "dev", skip_auth: bool = False) -> dict[str
     # Load settings from environment variables or .env file
     # This ensures we use real credentials for proper app initialization
     if skip_auth:
-        print("⚠️  Using minimal credentials for testing (skip-auth-validation enabled)")
+        # Ephemeral placeholders only (Snyk CWE-547 — never hardcode secrets in source).
+        print("⚠️  Using ephemeral placeholder credentials (skip-auth-validation enabled)")
         settings = Settings(
-            client_id="test-client-id", client_secret="test-client-secret", account_id="test-account-id"
+            client_id=f"openapi-gen-{secrets.token_hex(4)}",
+            client_secret=secrets.token_urlsafe(32),
+            account_id=f"openapi-gen-{secrets.token_hex(8)}",
         )
     else:
         try:
@@ -304,7 +308,7 @@ def main() -> None:
     parser.add_argument(
         "--skip-auth-validation",
         action="store_true",
-        help="Skip authentication validation (for testing - uses minimal dummy credentials)",
+        help="Skip authentication validation (for testing - uses ephemeral placeholder credentials)",
     )
 
     args = parser.parse_args()
