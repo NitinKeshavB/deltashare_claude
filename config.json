@@ -2,7 +2,7 @@
     "orgName": "jll",
     "projectName": "dltshr",
     "udpVersion": "1.8.6",
-    "aceVersion" : "2.0.5",
+    "aceVersion": "2.0.5",
     "appVersion": "0.0.2",
     "appAdGroupId": "43767cd9-4841-471f-a8ad-423d8c336ca3",
     "projectInformation": {
@@ -16,18 +16,18 @@
         "OwnerEmail": "NitinKeshav.Bolla@jll.com"
     },
     "PostgresSQL": {
-    "postgresqlAdminAadGroupId": "43767cd9-4841-471f-a8ad-423d8c336ca3",
-    "postgresqlAdminAadGroup": "EDP_Deltashare",
-    "sku": "GP_Standard_D2s_v3",
-    "storage": {
-      "storageSizeGB": 50
-    },
-    "databases": [
-      {
-        "name": "test",
-        "collation": "en_US.utf8",
-        "charset": "UTF8"
-      }
-    ]
-  }
+        "postgresqlAdminAadGroupId": "43767cd9-4841-471f-a8ad-423d8c336ca3",
+        "postgresqlAdminAadGroup": "EDP_Deltashare",
+        "sku": "GP_Standard_D2s_v3",
+        "storage": {
+            "storageSizeGB": 50
+        },
+        "databases": [
+            {
+                "name": "test",
+                "collation": "en_US.utf8",
+                "charset": "UTF8"
+            }
+        ]
+    }
 }

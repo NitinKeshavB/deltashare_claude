@@ -23,6 +23,7 @@ from dbrx_api.routes.routes_schedule import ROUTER_DBRX_SCHEDULE
 from dbrx_api.routes.routes_share import ROUTER_SHARE
 from dbrx_api.routes.routes_tenant import ROUTER_TENANT
 from dbrx_api.settings import Settings
+from dbrx_api.version_info import read_app_version
 from fastapi import FastAPI
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import HTMLResponse
@@ -92,19 +93,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         datadog_api_key_set=bool(settings.dd_api_key),
     )
 
-    # Log startup (workspace URL is per-request via X-Workspace-URL header).
-    # Bump this string on each deploy you want to verify; optional override: DELTASHARE_BUILD_MARKER App Setting.
-    _build_default = "2026-04-04-A"
-    BUILD_MARKER = (os.environ.get("DELTASHARE_BUILD_MARKER") or _build_default).strip() or _build_default
+    # Deploy fingerprint for logs/health: override with App Setting DELTASHARE_BUILD_MARKER, else bump default below.
+    _BUILD_MARKER_DEFAULT = "2026-04-04-A"
+    BUILD_MARKER = os.environ.get("DELTASHARE_BUILD_MARKER", "").strip() or _BUILD_MARKER_DEFAULT
 
-    # Read version.txt for actual semantic version
-    _VERSION = "0.0.1"
-    try:
-        _version_path = Path(__file__).resolve().parent.parent.parent / "version.txt"
-        if _version_path.exists():
-            _VERSION = _version_path.read_text().strip()
-    except Exception:
-        pass
+    # App version: EDP ``config.json`` ``appVersion`` (see ``dbrx_api.version_info``).
+    _VERSION = read_app_version()
 
     # Read git commit SHA if available (set by CI/CD or as Azure App Setting)
     _GIT_SHA = os.environ.get("GIT_SHA", "unknown")
