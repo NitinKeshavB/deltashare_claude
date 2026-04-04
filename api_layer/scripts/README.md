@@ -201,7 +201,7 @@ python scripts/generate_openapi.py
 
 ### Missing Version
 
-OpenAPI metadata uses `dbrx_api.version_info.read_app_version()` (`config.json` `appVersion`; fallback `0.0.1`).
+OpenAPI metadata uses `dbrx_api.version_info.read_app_version()` (`api_layer/version.txt` only; fallback `0.0.1`).
 
 ### Environment-Specific Issues
 
