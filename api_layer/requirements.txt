@@ -25,6 +25,7 @@ comm==0.2.3
 coverage==7.13.1
 cryptography==46.0.6
 databricks-sdk==0.77.0
+ddtrace==4.6.5
 debugpy==1.8.19
 decorator==5.2.1
 dill==0.4.0
