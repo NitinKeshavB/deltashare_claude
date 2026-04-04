@@ -34,13 +34,22 @@ fi
 
 echo "=========================================="
 
+# Datadog: ddtrace-run loads the tracer before app imports (complements patch_all() in create_app).
+# Use ASGI (app:app), not a Django WSGI module. Honors ENABLE_DATADOG_APM; tracing can still be off via DD_TRACE_ENABLED=false.
+_ENABLE_DATADOG_APM="$(printf '%s' "${ENABLE_DATADOG_APM:-false}" | tr '[:upper:]' '[:lower:]')"
+if [ "$_ENABLE_DATADOG_APM" = "true" ] || [ "$_ENABLE_DATADOG_APM" = "1" ]; then
+  DDTRACE_RUN=(ddtrace-run)
+else
+  DDTRACE_RUN=()
+fi
+
 # Start queue worker in background
-python -m dbrx_api.worker &
+"${DDTRACE_RUN[@]}" python -m dbrx_api.worker &
 WORKER_PID=$!
 echo "Queue worker started (PID $WORKER_PID)"
 
 # Start uvicorn in background
-uvicorn app:app --host 0.0.0.0 --port 8000 --workers 3 --timeout-keep-alive 12 --log-level info &
+"${DDTRACE_RUN[@]}" uvicorn app:app --host 0.0.0.0 --port 8000 --workers 3 --timeout-keep-alive 12 --log-level info &
 UVICORN_PID=$!
 echo "Uvicorn started (PID $UVICORN_PID)"
 

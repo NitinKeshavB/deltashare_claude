@@ -4,7 +4,7 @@ Azure Web App looks for an 'app' variable in the application module.
 This module provides the FastAPI application instance.
 
 Usage:
-    - Azure: uvicorn app:app --host 0.0.0.0 --port 8000
+    - Azure: ``startup.sh`` (``ddtrace-run uvicorn ...`` when ENABLE_DATADOG_APM=true) or plain uvicorn
     - Local: uvicorn app:app --reload
 """
 

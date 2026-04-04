@@ -59,7 +59,6 @@ def enable_datadog_apm(
         return True
     except ImportError:
         logger.warning(
-            "ddtrace is not installed; Datadog APM disabled. "
-            "Install the [datadog] optional dependency (ddtrace) in the container image."
+            "ddtrace import failed; Datadog APM disabled. Rebuild/reinstall the application package (ddtrace is a declared dependency)."
         )
         return False

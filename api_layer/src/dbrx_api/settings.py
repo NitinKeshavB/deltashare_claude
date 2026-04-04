@@ -110,7 +110,7 @@ class Settings(BaseSettings):
     """Service name for Datadog APM (ddtrace) and Splunk source default; not used for log HTTP intake."""
 
     enable_datadog_apm: bool = False
-    """When True and dd_service is set, call ddtrace.patch_all() at startup (requires [datadog] extra: ddtrace).
+    """When True and dd_service is set, call ddtrace.patch_all() at startup (``ddtrace`` is a core package dependency).
 
     Trace ``env`` is taken from the ``ENVIRONMENT`` process variable only (see ``monitoring/apm.py``), not ``DD_ENV``.
     """

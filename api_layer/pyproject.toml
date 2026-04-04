@@ -18,6 +18,8 @@ dependencies = [
     "typing-extensions",
     "loguru",
     "python-multipart",
+    # APM: required in deploy images so ``enable_datadog_apm`` can call ``ddtrace.patch_all()`` without ``[datadog]`` extra.
+    "ddtrace>=2.0",
 ]
 classifiers = ["Programming Language :: Python :: 3"]
 keywords = ["deltashare", "databricks", "api"]
