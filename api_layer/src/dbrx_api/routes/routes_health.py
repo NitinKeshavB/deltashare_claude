@@ -26,7 +26,7 @@ ROUTER_HEALTH = APIRouter(tags=["Health"])
                         "status": "healthy",
                         "timestamp": "2026-01-05T12:00:00+00:00",
                         "service": "Delta Share API",
-                        "version": "v1",
+                        "version": "0.0.2",
                         "build_marker": "2026-04-04-A",
                         "git_sha": "abc123def",
                         "workspace_url": "https://adb-0000000000000000.0.azuredatabricks.net",
@@ -39,9 +39,9 @@ ROUTER_HEALTH = APIRouter(tags=["Health"])
 async def health_check(request: Request):
     """Check application health.
 
-    Returns version, build marker, git SHA, status, timestamp,
-    and the configured reference workspace URL. No database or
-    Databricks calls are made.
+    Returns API version (same as OpenAPI ``info.version``, from ``version.txt``),
+    build marker, git SHA, status, timestamp, and the configured reference
+    workspace URL. No database or Databricks calls are made.
     """
     settings = request.app.state.settings
 
@@ -49,7 +49,7 @@ async def health_check(request: Request):
         "status": "healthy",
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "service": "Delta Share API",
-        "version": getattr(request.app.state, "version", "v1"),
+        "version": request.app.version,
         "build_marker": getattr(request.app.state, "build_marker", "unknown"),
         "git_sha": getattr(request.app.state, "git_sha", "unknown"),
         "workspace_url": settings.dltshr_workspace_url,

@@ -97,7 +97,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     _BUILD_MARKER_DEFAULT = "2026-04-04-A"
     BUILD_MARKER = os.environ.get("DELTASHARE_BUILD_MARKER", "").strip() or _BUILD_MARKER_DEFAULT
 
-    # App version: EDP ``config.json`` ``appVersion`` (see ``dbrx_api.version_info``).
+    # App version: ``api_layer/version.txt`` (see ``dbrx_api.version_info``).
     _VERSION = read_app_version()
 
     # Read git commit SHA if available (set by CI/CD or as Azure App Setting)
@@ -139,7 +139,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     app.state.build_marker = BUILD_MARKER
-    app.state.version = _VERSION
     app.state.git_sha = _GIT_SHA
 
     # Initialize TokenManager for in-memory token caching (thread-safe)

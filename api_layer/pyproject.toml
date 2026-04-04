@@ -22,12 +22,12 @@ dependencies = [
 classifiers = ["Programming Language :: Python :: 3"]
 keywords = ["deltashare", "databricks", "api"]
 
-# version from repo config.json appVersion (see dbrx_api.version_info)
+# version read from api_layer/version.txt
 dynamic = ["version"]
 
 # docs: https://setuptools.pypa.io/en/latest/userguide/pyproject_config.html#dynamic-metadata
 [tool.setuptools.dynamic]
-version = { attr = "dbrx_api.version_info.VERSION" }
+version = { file = "version.txt" }
 
 # Package discovery for src/ layout
 [tool.setuptools.packages.find]
