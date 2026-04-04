@@ -92,19 +92,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         datadog_api_key_set=bool(settings.dd_api_key),
     )
 
-    # Log startup (workspace URL is per-request via X-Workspace-URL header).
-    # Bump this string on each deploy you want to verify; optional override: DELTASHARE_BUILD_MARKER App Setting.
-    _build_default = "2026-04-04-A"
-    BUILD_MARKER = (os.environ.get("DELTASHARE_BUILD_MARKER") or _build_default).strip() or _build_default
+    # Deploy fingerprint for logs/health: override with App Setting DELTASHARE_BUILD_MARKER, else bump default below.
+    _BUILD_MARKER_DEFAULT = "2026-04-04-A"
+    BUILD_MARKER = os.environ.get("DELTASHARE_BUILD_MARKER", "").strip() or _BUILD_MARKER_DEFAULT
 
-    # Read version.txt for actual semantic version
-    _VERSION = "0.0.1"
+    # App version: single source of truth — api_layer/version.txt (next to src/). Fallback if missing/empty.
+    _version_path = Path(__file__).resolve().parent.parent.parent / "version.txt"
     try:
-        _version_path = Path(__file__).resolve().parent.parent.parent / "version.txt"
-        if _version_path.exists():
-            _VERSION = _version_path.read_text().strip()
+        _raw_version = _version_path.read_text(encoding="utf-8").strip() if _version_path.is_file() else ""
     except Exception:
-        pass
+        _raw_version = ""
+    _VERSION = _raw_version or "0.0.1"
 
     # Read git commit SHA if available (set by CI/CD or as Azure App Setting)
     _GIT_SHA = os.environ.get("GIT_SHA", "unknown")
