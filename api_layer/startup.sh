@@ -40,11 +40,17 @@ fi
 
 echo "=========================================="
 
-# Datadog: ddtrace-run loads the tracer before app imports (complements patch_all() in create_app).
-# Use ASGI (app:app), not a Django WSGI module. Honors ENABLE_DATADOG_APM; tracing can still be off via DD_TRACE_ENABLED=false.
+# Prefer Oryx venv interpreter so ``python -m`` matches site-packages (same as ``antenv/bin/uvicorn``).
+PYTHON_CMD="python"
+if [ -x "${SCRIPT_DIR}/antenv/bin/python" ]; then
+  PYTHON_CMD="${SCRIPT_DIR}/antenv/bin/python"
+fi
+
+# Datadog: same behavior as ``ddtrace-run``, but ``python -m`` works when setuptools omits the
+# ``ddtrace-run`` entrypoint under ``antenv/bin`` (package can still be installed).
 _ENABLE_DATADOG_APM="$(printf '%s' "${ENABLE_DATADOG_APM:-false}" | tr '[:upper:]' '[:lower:]')"
 if [ "$_ENABLE_DATADOG_APM" = "true" ] || [ "$_ENABLE_DATADOG_APM" = "1" ]; then
-  DDTRACE_RUN=(ddtrace-run)
+  DDTRACE_RUN=("$PYTHON_CMD" -m ddtrace.commands.ddtrace_run)
 else
   DDTRACE_RUN=()
 fi
