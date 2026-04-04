@@ -21,6 +21,12 @@ cd "$SCRIPT_DIR"
 # Add src directory to PYTHONPATH for proper package imports
 export PYTHONPATH="${SCRIPT_DIR}/src:${PYTHONPATH}"
 
+# Oryx (Azure) lays out the virtualenv at ./antenv. Only site-packages is added to PYTHONPATH by
+# the platform; antenv/bin (ddtrace-run, uvicorn, etc.) is often not on PATH for `bash startup.sh`.
+if [ -d "${SCRIPT_DIR}/antenv/bin" ]; then
+  export PATH="${SCRIPT_DIR}/antenv/bin:${PATH}"
+fi
+
 echo "Working directory: $(pwd)"
 echo "PYTHONPATH: $PYTHONPATH"
 echo "Python version: $(python --version 2>&1)"
