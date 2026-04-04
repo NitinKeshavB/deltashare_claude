@@ -78,8 +78,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         splunk_ssl_verify=settings.splunk_ssl_verify,
     )
 
+    datadog_ddtrace_patched: bool | None = None
     if settings.enable_datadog_apm:
-        enable_datadog_apm(
+        datadog_ddtrace_patched = enable_datadog_apm(
             dd_service=settings.dd_service,
             dd_api_key=settings.dd_api_key or "",
         )
@@ -92,6 +93,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         postgresql_logging=settings.enable_postgresql_logging,
         datadog_apm_enabled=settings.enable_datadog_apm,
         datadog_api_key_set=bool(settings.dd_api_key),
+        datadog_ddtrace_patched=datadog_ddtrace_patched,
     )
 
     # Deploy fingerprint for logs/health: override with App Setting DELTASHARE_BUILD_MARKER, else bump default below.
