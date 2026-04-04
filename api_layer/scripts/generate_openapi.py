@@ -32,6 +32,7 @@ sys.path.insert(0, str(src_path))
 try:
     from dbrx_api.main import create_app
     from dbrx_api.settings import Settings
+    from dbrx_api.version_info import read_app_version
 except ImportError as e:
     print(f"❌ Import error: {e}")
     print("Make sure you're running this script from the api_layer directory")
@@ -159,7 +160,7 @@ API calls are subject to Azure APIM rate limiting policies.
 
 For API support and documentation, refer to the project documentation.
         """.strip(),
-            "version": _get_api_version(),
+            "version": read_app_version(),
             "contact": {
                 "name": "Data Engineering Team",
                 "url": "https://jlldigitalproductengineering.atlassian.net/wiki/spaces/DP/pages/20491567149/Enterprise+Delta+Share+Application",
@@ -182,17 +183,6 @@ For API support and documentation, refer to the project documentation.
     ]
 
     return openapi_spec
-
-
-def _get_api_version() -> str:
-    """Get API version from version.txt file."""
-    try:
-        version_file = Path(__file__).parent.parent / "version.txt"
-        if version_file.exists():
-            return version_file.read_text().strip()
-    except Exception:
-        pass
-    return "1.0.0"
 
 
 def clean_openapi_spec(openapi_spec: dict[str, Any]) -> dict[str, Any]:
