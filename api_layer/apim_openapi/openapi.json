@@ -3,7 +3,7 @@
   "info": {
     "title": "DeltaShare Enterprise API",
     "description": "# DeltaShare Enterprise API\n\nEnterprise API for Databricks Delta Sharing operations. Enables data engineering teams to share Databricks assets (tables, views, streaming tables, materialized views, and notebooks) with internal and external clients.\n\n## Features\n\n- **Share Management**: Create and manage Delta shares with data objects\n- **Recipient Management**: Handle D2D (Databricks-to-Databricks) and D2O (Databricks-to-Open) recipients\n- **Pipeline Management**: DLT pipeline operations and monitoring\n- **Schedule Management**: Job scheduling and automation\n- **Metrics**: Pipeline execution metrics and monitoring\n\n## Authentication\n\nAll requests require:\n1. **Azure APIM Subscription Key**: `Ocp-Apim-Subscription-Key` header\n2. **Databricks Workspace URL**: `X-Workspace-URL` header\n\n## Environments\n\n- **Development**: Testing and development\n- **UAT**: User acceptance testing\n- **Production**: Live environment\n\n## Core Concepts\n\n- **Share**: A named collection of Databricks data objects that can be shared with recipients\n- **Recipient**: An entity (internal or external) that receives access to shared data\n  - **D2D**: Recipients with Databricks infrastructure using DATABRICKS authentication\n  - **D2O**: Recipients without Databricks using TOKEN authentication\n- **Data Objects**: Tables, views, streaming tables, materialized views that can be added to shares\n\n## Rate Limits\n\nAPI calls are subject to Azure APIM rate limiting policies.\n\n## Support\n\nFor API support and documentation, refer to the project documentation.",
-    "version": "0.0.1",
+    "version": "0.0.2",
     "contact": {
       "name": "Data Engineering Team",
       "url": "https://jlldigitalproductengineering.atlassian.net/wiki/spaces/DP/pages/20491567149/Enterprise+Delta+Share+Application"
@@ -20,7 +20,7 @@
           "Health"
         ],
         "summary": "Return application health and build metadata",
-        "description": "Lightweight liveness probe: no database or Databricks calls. Use with load balancers, Azure Web App health checks, or Kubernetes probes.",
+        "description": "Check application health.\n\nReturns version, build marker, git SHA, status, timestamp,\nand the configured reference workspace URL. No database or\nDatabricks calls are made.",
         "operationId": "Health-health_check",
         "responses": {
           "200": {
@@ -33,7 +33,7 @@
                   "timestamp": "2026-01-05T12:00:00+00:00",
                   "service": "Delta Share API",
                   "version": "v1",
-                  "build_marker": "2026-01-01",
+                  "build_marker": "2026-04-04-A",
                   "git_sha": "abc123def",
                   "workspace_url": "https://adb-0000000000000000.0.azuredatabricks.net"
                 }
@@ -55,7 +55,7 @@
           "Health"
         ],
         "summary": "Upload a test log blob",
-        "description": "Verifies Azure Blob logging when enabled (SAS, connection string, or managed identity). Returns 503 if the blob handler is not initialized.",
+        "description": "Test the Azure Blob Storage logging sink.\n\nReturns the upload result including blob name on success.\nResponds with 503 if the blob handler is not initialized,\nor 500 if the test upload fails.",
         "operationId": "Health-test_blob_logging",
         "responses": {
           "200": {
@@ -125,7 +125,7 @@
           "Catalogs"
         ],
         "summary": "Create Unity Catalog and grant SP privileges",
-        "description": "Creates the catalog (default UC storage), grants ALL PRIVILEGES to the service principal. Requires a SQL warehouse and CREATE CATALOG. Call before pipelines reference this catalog.",
+        "description": "Create a Unity Catalog and grant service principal privileges.\n\nCreates a new catalog in the Databricks workspace using the Unity Catalog API,\nthen grants ALL PRIVILEGES (including USE CATALOG and USE SCHEMA) to the\nauthenticated service principal. The catalog uses default UC managed storage\nunless an external storage location is provided in the request body.\n\nThe catalog name is validated for leading/trailing whitespace before creation.\nIf the catalog already exists, a 409 Conflict is returned. A SQL warehouse\nmust be available in the target workspace for the CREATE CATALOG statement\nto execute.\n\nParameters:\n    request: The incoming FastAPI request object.\n    response: The FastAPI response object (status code set to 201 on success).\n    catalog_name: Name of the catalog to create (path parameter, non-empty).\n        Must not contain leading or trailing whitespace.\n    workspace_url: Databricks workspace URL resolved from the X-Workspace-URL\n        header via the get_workspace_url dependency.\n    create_request: Optional request body with ``comment`` (catalog description)\n        and ``external_location`` (external storage path). Defaults to a\n        standard comment if not provided.\n\nReturns:\n    JSONResponse with fields:\n        - message (str): Human-readable success description.\n        - catalog_name (str): The name of the created catalog.\n        - created (bool): True if the catalog was newly created.\n\nRaises:\n    HTTPException 400: Catalog name has whitespace issues, no SQL warehouse\n        available, or other creation failure.\n    HTTPException 403: Service principal lacks CREATE CATALOG privilege.\n    HTTPException 409: Catalog with this name already exists.\n    HTTPException 500: Unexpected SDK or server error.",
         "operationId": "Catalogs-create_catalog",
         "parameters": [
           {
@@ -256,7 +256,7 @@
           "Catalogs"
         ],
         "summary": "Get catalog existence and owner",
-        "description": "Returns whether the catalog exists and the owner when present.",
+        "description": "Check whether a Unity Catalog exists and retrieve its owner.\n\nQueries the Databricks workspace to determine if the specified catalog\nexists in the Unity Catalog metastore. When found, returns the catalog\nname, existence flag, and the owner principal. This is useful as a\npre-flight check before provisioning shares or pipelines that reference\na specific catalog in the 3-tier namespace (catalog.schema.table).\n\nParameters:\n    request: The incoming FastAPI request object.\n    catalog_name: Name of the catalog to look up (path parameter, non-empty).\n    workspace_url: Databricks workspace URL resolved from the X-Workspace-URL\n        header via the get_workspace_url dependency.\n\nReturns:\n    JSONResponse with fields:\n        - catalog_name (str): The queried catalog name.\n        - exists (bool): True if the catalog was found.\n        - owner (str or None): The owner of the catalog, if available.\n\nRaises:\n    HTTPException 404: Catalog does not exist in the workspace.\n    HTTPException 500: Unexpected error from the SDK or server.",
         "operationId": "Catalogs-get_catalog",
         "parameters": [
           {
@@ -332,7 +332,7 @@
           "Catalogs"
         ],
         "summary": "List catalogs visible to the service principal",
-        "description": "All Unity Catalogs the credential can see in the workspace.",
+        "description": "List all Unity Catalogs visible to the service principal.\n\nEnumerates every catalog that the authenticated service principal has\npermission to see in the target Databricks workspace. The result includes\neach catalog's name and owner. This endpoint is useful for discovering\navailable catalogs before creating shares, pipelines, or jobs that\nreference specific catalogs in the 3-tier namespace.\n\nParameters:\n    request: The incoming FastAPI request object.\n    workspace_url: Databricks workspace URL resolved from the X-Workspace-URL\n        header via the get_workspace_url dependency.\n\nReturns:\n    JSONResponse with fields:\n        - catalogs (list[dict]): Array of catalog objects, each containing\n          ``name`` and ``owner`` fields.\n        - count (int): Total number of catalogs returned.",
         "operationId": "Catalogs-list_catalogs",
         "parameters": [
           {
@@ -394,7 +394,7 @@
           "Catalogs"
         ],
         "summary": "Diagnose catalog and optional schema access from workspace",
-        "description": "Uses the API workspace credential to verify catalog visibility, optional schema access, and lists accessible catalogs. 403 when catalog exists but is not accessible (binding).",
+        "description": "Diagnose catalog accessibility and optional schema access from the current workspace.\n\nPerforms a multi-step diagnostic check to determine whether the specified\ncatalog is visible and accessible from the workspace identified by the\nX-Workspace-URL header. Optionally checks schema-level access within\nthe catalog when the ``schema_name`` query parameter is provided.\n\nThe check distinguishes between a catalog that does not exist and one that\nexists but is not accessible due to workspace binding or ACL restrictions.\nIt also returns the full list of catalogs the service principal can see,\nwhich aids in troubleshooting binding issues with ISOLATED catalogs.\n\nParameters:\n    request: The incoming FastAPI request object.\n    catalog_name: Name of the catalog to check (path parameter, non-empty).\n    schema_name: Optional schema name within the catalog to verify access\n        (e.g., ``02_silver``). When provided, the response includes whether\n        the schema is accessible.\n    workspace_url: Databricks workspace URL resolved from the X-Workspace-URL\n        header via the get_workspace_url dependency.\n\nReturns:\n    JSONResponse with fields:\n        - bound (bool): True if the catalog is accessible from this workspace.\n        - catalog_name (str): The queried catalog name.\n        - catalog_exists (bool): True if the catalog exists in the metastore.\n        - schema_name (str or None): The schema checked, if provided.\n        - schema_accessible (bool or None): Whether the schema is accessible,\n          or None if no schema was requested.\n        - accessible_catalogs (list[str]): All catalog names visible to the\n          service principal in this workspace.\n        - diagnosis (str): Human-readable explanation of the check result.\n\nRaises:\n    HTTPException 403: Catalog exists but is not accessible from this\n        workspace, likely due to an ISOLATED isolation mode without an\n        explicit workspace binding.\n    HTTPException 404: Catalog was not found or is not bound to this\n        workspace.",
         "operationId": "Catalogs-check_catalog_binding",
         "parameters": [
           {
@@ -516,7 +516,7 @@
           "Catalogs"
         ],
         "summary": "Check catalog isolation and binding to a target workspace",
-        "description": "Query param `workspace` is a workspace URL or numeric ID. OPEN catalogs report bound=true; ISOLATED catalogs require an explicit binding. Metastore admin or catalog owner may be required.",
+        "description": "Check catalog isolation mode and workspace binding for a target workspace.\n\nDetermines whether the specified catalog is bound to a particular target\nworkspace by inspecting the catalog's isolation mode and explicit workspace\nbindings. The target workspace can be specified as a full Databricks URL\n(e.g., ``https://adb-123456789.19.azuredatabricks.net``) or a numeric\nworkspace ID.\n\nCatalogs with OPEN isolation mode are accessible from all workspaces and\nalways report ``bound=True``. Catalogs with ISOLATED isolation mode require\nan explicit binding entry (BINDING_TYPE_READ_WRITE or BINDING_TYPE_READ_ONLY)\nfor the target workspace. Reading bindings may require metastore admin or\ncatalog owner privileges.\n\nParameters:\n    request: The incoming FastAPI request object.\n    catalog_name: Name of the catalog to check (path parameter, non-empty).\n    workspace: Target workspace identifier (query parameter, required).\n        Accepts a Databricks workspace URL or a numeric workspace ID.\n    workspace_url: Databricks workspace URL resolved from the X-Workspace-URL\n        header via the get_workspace_url dependency. Used for SDK\n        authentication (the API call is made against this workspace).\n\nReturns:\n    JSONResponse with fields:\n        - bound (bool): True if the catalog is accessible from the target\n          workspace.\n        - binding_type (str or None): The binding type if ISOLATED\n          (e.g., ``READ_WRITE``, ``READ_ONLY``), or None for OPEN catalogs.\n        - isolation_mode (str): The catalog's isolation mode\n          (``OPEN`` or ``ISOLATED``).\n        - catalog_name (str): The queried catalog name.\n        - workspace_id (int or None): The resolved numeric workspace ID.\n        - message (str): Human-readable description of the binding status.\n\nRaises:\n    HTTPException 400: The workspace parameter could not be parsed as a\n        valid URL or numeric ID.\n    HTTPException 403: Insufficient privileges to read catalog bindings\n        (metastore admin or catalog owner required).\n    HTTPException 404: Catalog does not exist in the metastore.\n    HTTPException 500: Unexpected SDK error.\n    HTTPException 503: Databricks SDK is not available.",
         "operationId": "Catalogs-check_workspace_binding",
         "parameters": [
           {
@@ -647,7 +647,7 @@
           "Recipients"
         ],
         "summary": "Get recipient by name",
-        "description": "Returns Databricks RecipientInfo.",
+        "description": "Retrieve a Databricks recipient by exact name.\n\nReturns the full ``RecipientInfo`` object from Databricks including authentication type,\nowner, tokens (D2O), IP access list, sharing code, and creation metadata.\n\n**Path parameter:**\n- ``recipient_name``: Exact recipient name (case-sensitive)\n\n**Response fields (key):**\n- ``name``: Recipient name\n- ``authentication_type``: ``DATABRICKS`` (D2D) or ``TOKEN`` (D2O)\n- ``owner``: Service principal or user who created the recipient\n- ``tokens``: Activation tokens (D2O only)\n- ``ip_access_list``: Allowed IP addresses (D2O only)\n\n**Example request:**\n```\nGET /api/recipients/acme_client\n```\n\n**Example success response (200):**\n```json\n{\n  \"name\": \"acme_client\",\n  \"authentication_type\": \"DATABRICKS\",\n  \"data_recipient_global_metastore_id\": \"azure:westus:12345678-abcd-efgh-ijkl-123456789abc\",\n  \"owner\": \"service-principal-uuid\",\n  \"comment\": \"Acme Corp production recipient\",\n  \"created_at\": 1700000000000,\n  \"updated_at\": 1700000000000\n}\n```",
         "operationId": "Recipients-get_recipients",
         "parameters": [
           {
@@ -715,7 +715,7 @@
           "Recipients"
         ],
         "summary": "Delete recipient",
-        "description": "Databricks delete; soft-delete workflow rows and revoke D2O tokens when DB configured.",
+        "description": "Delete a recipient from Databricks.\n\nPermanently removes the recipient from Databricks. When a workflow database is\nconfigured, also performs:\n- SCD2 soft-delete of all recipient records in ``deltashare.recipients``\n- Marks active D2O activation tokens as ``REVOKED`` in ``deltashare.recipient_activation_tokens``\n\n**Path parameter:**\n- ``recipient_name``: Exact recipient name to delete (case-sensitive)\n\n**Note:** Recipients managed by a share pack should be removed via the share pack\nDELETE strategy, not via this endpoint.\n\n**Example request:**\n```\nDELETE /api/recipients/acme_client\n```\n\n**Example success response (200):**\n```json\n{\n  \"message\": \"Deleted Recipient successfully!\"\n}\n```\n\n**Example error response (404):**\n```json\n{\n  \"detail\": \"Recipient not found: acme_client\"\n}\n```",
         "operationId": "Recipients-delete_recipient_by_name",
         "parameters": [
           {
@@ -796,7 +796,7 @@
           "Recipients"
         ],
         "summary": "List recipients",
-        "description": "prefix and page_size optional. Empty result returns 200 with detail (not 204).",
+        "description": "List all recipients with optional prefix filtering.\n\nReturns recipients from the Databricks workspace. Supports optional name prefix\nfiltering and pagination.\n\n**Query parameters:**\n- ``prefix`` (optional): Filter recipients by name prefix\n- ``page_size`` (optional, default 100): Maximum number of recipients to return\n\n**Example request:**\n```\nGET /api/recipients?prefix=acme&page_size=50\n```\n\n**Example success response (200):**\n```json\n{\n  \"Message\": \"Fetched 2 recipients!\",\n  \"Recipient\": [\n    {\n      \"name\": \"acme_client\",\n      \"authentication_type\": \"DATABRICKS\",\n      \"data_recipient_global_metastore_id\": \"azure:westus:12345678-abcd-efgh-ijkl-123456789abc\",\n      \"owner\": \"service-principal-uuid\"\n    },\n    {\n      \"name\": \"acme_external\",\n      \"authentication_type\": \"TOKEN\",\n      \"owner\": \"service-principal-uuid\",\n      \"tokens\": [{\"activation_url\": \"https://...\"}],\n      \"ip_access_list\": {\"allowed_ip_addresses\": [\"10.0.0.0/24\"]}\n    }\n  ]\n}\n```\n\n**Example empty response (200):**\n```json\n{\n  \"detail\": \"No recipients found for search criteria.\"\n}\n```",
         "operationId": "Recipients-list_recipients_all",
         "parameters": [
           {
@@ -887,7 +887,7 @@
           "Recipients"
         ],
         "summary": "Create D2D recipient",
-        "description": "Query: recipient_identifier (global metastore id), description, optional sharing_code.",
+        "description": "Create a Databricks-to-Databricks (D2D) recipient.\n\nD2D recipients use ``DATABRICKS`` authentication and require a global metastore ID\nto establish cross-workspace sharing. They do **not** support IP access lists.\n\n**Query parameters:**\n- ``recipient_identifier`` (required): Global metastore ID in format ``cloud:region:uuid``\n  (e.g., ``azure:westus:12345678-abcd-efgh-ijkl-123456789abc``)\n- ``description`` (required): Human-readable description of the recipient\n- ``sharing_code`` (optional): One-time sharing code for recipient activation\n\n**Side effects:** When workflow DB is configured, creates a record in ``deltashare.recipients``.\n\n**Example request:**\n```\nPOST /api/recipients/d2d/acme_client?recipient_identifier=azure:westus:12345678-abcd-efgh-ijkl-123456789abc&description=Acme%20Corp%20Production\n```\n\n**Example success response (201):**\n```json\n{\n  \"name\": \"acme_client\",\n  \"authentication_type\": \"DATABRICKS\",\n  \"data_recipient_global_metastore_id\": \"azure:westus:12345678-abcd-efgh-ijkl-123456789abc\",\n  \"comment\": \"Acme Corp Production\",\n  \"owner\": \"service-principal-uuid\",\n  \"created_at\": 1700000000000,\n  \"updated_at\": 1700000000000\n}\n```\n\n**Example error response (409):**\n```json\n{\n  \"detail\": \"Recipient already exists: acme_client\"\n}\n```",
         "operationId": "Recipients-create_recipient_databricks_to_databricks",
         "parameters": [
           {
@@ -1007,7 +1007,7 @@
           "Recipients"
         ],
         "summary": "Create D2O recipient",
-        "description": "TOKEN auth; optional ip_access_list (comma-separated). Activates token sync and optional email.",
+        "description": "Create a Databricks-to-Open (D2O) recipient.\n\nD2O recipients use ``TOKEN`` authentication for sharing data with external parties\nthat do not have Databricks infrastructure. On creation:\n1. A recipient is created in Databricks with TOKEN auth\n2. An activation token is generated and tracked in the workflow DB\n3. An activation URL email is sent to configurators (when SendGrid is configured)\n\n**Query parameters:**\n- ``description`` (required): Human-readable description of the recipient\n- ``ip_access_list`` (optional): Comma-separated IP addresses or CIDR blocks\n  (e.g., ``192.168.1.1,10.0.0.0/24``)\n\n**Response:** Returns ``RecipientInfo`` with activation ``tokens`` array containing\nthe ``activation_url`` that the external recipient uses to activate their share.\n\n**Side effects:**\n- Creates recipient record in ``deltashare.recipients``\n- Creates activation token record in ``deltashare.recipient_activation_tokens``\n- Sends D2O activation email to configurators (when ``enable_notifications=true``)\n\n**Example request:**\n```\nPOST /api/recipients/d2o/external_client?description=External%20Partner&ip_access_list=10.0.0.0/24,172.16.0.0/12\n```\n\n**Example success response (201):**\n```json\n{\n  \"name\": \"external_client\",\n  \"authentication_type\": \"TOKEN\",\n  \"owner\": \"service-principal-uuid\",\n  \"comment\": \"External Partner\",\n  \"tokens\": [\n    {\n      \"id\": \"token-id-uuid\",\n      \"activation_url\": \"https://adb-1234567890.azuredatabricks.net/activation/abcdef123456\",\n      \"created_at\": 1700000000000,\n      \"expiration_time\": null\n    }\n  ],\n  \"ip_access_list\": {\n    \"allowed_ip_addresses\": [\"10.0.0.0/24\", \"172.16.0.0/12\"]\n  },\n  \"created_at\": 1700000000000,\n  \"updated_at\": 1700000000000\n}\n```\n\n**Example error response (400):**\n```json\n{\n  \"detail\": \"Invalid IP addresses or CIDR blocks: bad-ip\"\n}\n```",
         "operationId": "Recipients-create_recipient_databricks_to_opensharing",
         "parameters": [
           {
@@ -1120,7 +1120,7 @@
           "Recipients"
         ],
         "summary": "Rotate D2O activation token",
-        "description": "Query expire_in_seconds (>=0) for old token lifetime. X-DB-Sync-Status if recipient sync fails.",
+        "description": "Rotate the activation token for a D2O recipient.\n\nGenerates a new activation token and optionally expires the old one after a\nspecified number of seconds. The new token always starts with no expiry (never expires).\n\n**Path parameter:**\n- ``recipient_name``: Name of the D2O recipient\n\n**Query parameter:**\n- ``expire_in_seconds`` (default 0): Seconds until the old token expires.\n  ``0`` = old token expires immediately. Must be >= 0.\n\n**Token lifecycle:**\n1. Old token is marked as ``ROTATED`` in the DB with calculated expiry\n2. New token is created with ``ACTIVE`` status and no expiry\n3. Activation URL email is sent to configurators (when configured)\n\n**Restrictions:**\n- Only works for TOKEN (D2O) recipients — D2D recipients return 400\n- Maximum active tokens limit enforced by Databricks\n\n**Side effects:** Syncs recipient state and activation token to workflow DB.\nSets ``X-DB-Sync-Status: failed`` header if DB sync fails.\n\n**Example request:**\n```\nPUT /api/recipients/external_client/tokens/rotate?expire_in_seconds=3600\n```\n\n**Example success response (200):**\n```json\n{\n  \"name\": \"external_client\",\n  \"authentication_type\": \"TOKEN\",\n  \"owner\": \"service-principal-uuid\",\n  \"tokens\": [\n    {\n      \"id\": \"old-token-id\",\n      \"created_at\": 1700000000000,\n      \"expiration_time\": 1700003600000\n    },\n    {\n      \"id\": \"new-token-id\",\n      \"activation_url\": \"https://adb-1234567890.azuredatabricks.net/activation/newtoken123\",\n      \"created_at\": 1700001000000,\n      \"expiration_time\": null\n    }\n  ]\n}\n```\n\n**Example error response (400):**\n```json\n{\n  \"detail\": \"expire_in_seconds must be a non-negative integer\"\n}\n```",
         "operationId": "Recipients-rotate_recipient_tokens",
         "parameters": [
           {
@@ -1220,7 +1220,7 @@
           "Recipients"
         ],
         "summary": "Add IPs to D2O allow list",
-        "description": "Comma-separated CIDR or IPs in query ip_access_list. D2D recipients rejected.",
+        "description": "Add IP addresses to a D2O recipient's allow list.\n\nMerges new IP addresses or CIDR blocks into the recipient's existing IP access list.\nOnly works for TOKEN (D2O) recipients — D2D recipients are rejected.\n\n**Path parameter:**\n- ``recipient_name``: Name of the D2O recipient\n\n**Query parameter:**\n- ``ip_access_list`` (required): Comma-separated IP addresses or CIDR blocks\n  (e.g., ``192.168.1.1,10.0.0.0/24,172.16.0.0/12``)\n\n**Validation:**\n- Each entry must be a valid IPv4/IPv6 address or CIDR block\n- D2D (DATABRICKS auth) recipients are rejected with 400\n\n**Side effects:** Syncs updated IP list to workflow DB. Sets ``X-DB-Sync-Status: failed``\nheader if DB sync fails.\n\n**Example request:**\n```\nPUT /api/recipients/external_client/ipaddress/add?ip_access_list=192.168.1.1,10.0.0.0/24\n```\n\n**Example success response (200):**\n```json\n{\n  \"name\": \"external_client\",\n  \"authentication_type\": \"TOKEN\",\n  \"owner\": \"service-principal-uuid\",\n  \"ip_access_list\": {\n    \"allowed_ip_addresses\": [\"10.0.0.0/8\", \"192.168.1.1\", \"10.0.0.0/24\"]\n  }\n}\n```\n\n**Example error response (400 - D2D recipient):**\n```json\n{\n  \"detail\": \"Cannot add IP addresses for DATABRICKS to DATABRICKS type recipient. IP access lists only work with TOKEN authentication.\"\n}\n```",
         "operationId": "Recipients-add_client_ip_to_databricks_opensharing",
         "parameters": [
           {
@@ -1319,7 +1319,7 @@
           "Recipients"
         ],
         "summary": "Remove IPs from D2O allow list",
-        "description": "IPs must exist on recipient or 404. D2D rejected.",
+        "description": "Remove IP addresses from a D2O recipient's allow list.\n\nRemoves specified IP addresses or CIDR blocks from the recipient's existing\nIP access list. All specified IPs must currently exist on the recipient's\nallow list — otherwise returns 404 listing the missing IPs.\n\n**Path parameter:**\n- ``recipient_name``: Name of the D2O recipient\n\n**Query parameter:**\n- ``ip_access_list`` (required): Comma-separated IP addresses or CIDR blocks to remove\n\n**Validation:**\n- Each entry must be a valid IPv4/IPv6 address or CIDR block\n- All IPs must exist in the recipient's current allow list (404 if not)\n- D2D (DATABRICKS auth) recipients are rejected with 400\n\n**Side effects:** Syncs updated IP list to workflow DB.\n\n**Example request:**\n```\nPUT /api/recipients/external_client/ipaddress/revoke?ip_access_list=192.168.1.1\n```\n\n**Example success response (200):**\n```json\n{\n  \"name\": \"external_client\",\n  \"authentication_type\": \"TOKEN\",\n  \"owner\": \"service-principal-uuid\",\n  \"ip_access_list\": {\n    \"allowed_ip_addresses\": [\"10.0.0.0/24\"]\n  }\n}\n```\n\n**Example error response (404 - IP not on list):**\n```json\n{\n  \"detail\": \"The following IP addresses are not present in the recipient's IP access list and cannot be revoked: 192.168.1.1\"\n}\n```",
         "operationId": "Recipients-revoke_client_ip_from_databricks_opensharing",
         "parameters": [
           {
@@ -1420,7 +1420,7 @@
           "Recipients"
         ],
         "summary": "Update recipient comment",
-        "description": "Query parameter description must contain non-whitespace text.",
+        "description": "Update a recipient's description (comment field).\n\nSets the human-readable description/comment on a Databricks recipient.\nWorks for both D2D and D2O recipients.\n\n**Path parameter:**\n- ``recipient_name``: Name of the recipient to update\n\n**Query parameter:**\n- ``description`` (required): New description text. Must contain non-whitespace content.\n\n**Side effects:** Syncs updated description to workflow DB.\n\n**Example request:**\n```\nPUT /api/recipients/acme_client/description/update?description=Acme%20Corp%20-%20Production\n```\n\n**Example success response (200):**\n```json\n{\n  \"name\": \"acme_client\",\n  \"authentication_type\": \"DATABRICKS\",\n  \"data_recipient_global_metastore_id\": \"azure:westus:12345678-abcd-efgh-ijkl-123456789abc\",\n  \"comment\": \"Acme Corp - Production\",\n  \"owner\": \"service-principal-uuid\"\n}\n```\n\n**Example error response (400):**\n```json\n{\n  \"detail\": \"Description cannot be empty or contain only spaces, quotes, or a combination thereof\"\n}\n```",
         "operationId": "Recipients-update_recipients_description",
         "parameters": [
           {
@@ -1519,7 +1519,7 @@
           "Recipients"
         ],
         "summary": "Extend D2O token expiry",
-        "description": "Query expiration_time_in_days (positive). D2D rejected. May email EXTENDED; X-DB-Sync-Status if sync fails.",
+        "description": "Extend the activation token expiry for a D2O recipient.\n\nUpdates the token expiration time by setting a new duration in days from now.\nOnly works for TOKEN (D2O) recipients — D2D recipients are rejected.\n\n**Path parameter:**\n- ``recipient_name``: Name of the D2O recipient\n\n**Query parameter:**\n- ``expiration_time_in_days`` (required): Number of days from now until token expires.\n  Must be a positive integer.\n\n**Side effects:**\n- Syncs updated expiry to ``deltashare.recipients`` and ``deltashare.recipient_activation_tokens``\n- Sends D2O activation email with updated expiry to configurators (when configured)\n- Sets ``X-DB-Sync-Status: failed`` header if DB sync fails\n\n**Example request:**\n```\nPUT /api/recipients/external_client/expiration_time/update?expiration_time_in_days=90\n```\n\n**Example success response (200):**\n```json\n{\n  \"name\": \"external_client\",\n  \"authentication_type\": \"TOKEN\",\n  \"owner\": \"service-principal-uuid\",\n  \"tokens\": [\n    {\n      \"id\": \"token-id-uuid\",\n      \"activation_url\": \"https://adb-1234567890.azuredatabricks.net/activation/abcdef123456\",\n      \"created_at\": 1700000000000,\n      \"expiration_time\": 1707776000000\n    }\n  ]\n}\n```\n\n**Example error response (400 - D2D recipient):**\n```json\n{\n  \"detail\": \"Cannot update expiration time for DATABRICKS to DATABRICKS type recipient. Expiration time only works with TOKEN authentication.\"\n}\n```\n\n**Example error response (400 - invalid days):**\n```json\n{\n  \"detail\": \"Expiration time in days cannot be negative or empty\"\n}\n```",
         "operationId": "Recipients-update_recipients_expiration_time",
         "parameters": [
           {
@@ -1629,7 +1629,7 @@
           "Shares"
         ],
         "summary": "Get share by name",
-        "description": "Returns Databricks ShareInfo for the named Delta Sharing share.",
+        "description": "Retrieve a Databricks Delta Sharing share by name.\n\nLooks up the share in the Databricks workspace specified by the\nX-Workspace-URL header and returns the full ShareInfo object from\nthe Databricks SDK, including owner, comment, and creation timestamp.\n\n**Example request:**\n```\nGET /api/shares/finance_share\nX-Workspace-URL: https://adb-123456789.azuredatabricks.net\nOcp-Apim-Subscription-Key: <subscription-key>\n```\n\n**Example success response (200):**\n```json\n{\n    \"name\": \"finance_share\",\n    \"owner\": \"6f3c22a1-b8e4-4d5a-9c7f-abc123def456\",\n    \"full_name\": \"finance_share\",\n    \"comment\": \"Monthly finance data for downstream consumers\",\n    \"created_at\": 1700000000000,\n    \"created_by\": \"6f3c22a1-b8e4-4d5a-9c7f-abc123def456\"\n}\n```\n\n**Example error response (404):**\n```json\n{\"detail\": \"Share not found: finance_share\"}\n```",
         "operationId": "Shares-get_shares_by_name",
         "parameters": [
           {
@@ -1697,7 +1697,7 @@
           "Shares"
         ],
         "summary": "Delete share",
-        "description": "Databricks delete plus soft-delete workflow DB rows when configured. Response body uses lowercase message.",
+        "description": "Delete a Delta Sharing share by name.\n\nPerforms a hard delete of the share in the Databricks workspace. If a\nworkflow database pool is configured, all matching share records are\nsoft-deleted in the domain database after the Databricks deletion\nsucceeds. The Databricks deletion is the authoritative operation; a\nDB soft-delete failure is logged but does not change the HTTP response.\n\n**Example request:**\n```\nDELETE /api/shares/finance_share\nX-Workspace-URL: https://adb-123456789.azuredatabricks.net\nOcp-Apim-Subscription-Key: <subscription-key>\n```\n\n**Example success response (200):**\n```json\n{\"message\": \"Deleted Share successfully!\"}\n```\n\n**Example error response (404):**\n```json\n{\"detail\": \"Share not found: finance_share\"}\n```\n\n**Example error response (403):**\n```json\n{\"detail\": \"Permission denied to delete share as user is not the owner: finance_share\"}\n```",
         "operationId": "Shares-delete_share_by_name",
         "parameters": [
           {
@@ -1776,7 +1776,7 @@
           "Shares"
         ],
         "summary": "Create share",
-        "description": "Query: description (required), optional storage_root. Returns ShareInfo; X-DB-Sync-Status on workflow sync failure.",
+        "description": "Create a new Delta Sharing share in the Databricks workspace.\n\nValidates the share name format (alphanumeric, underscores, hyphens\nonly), checks for name conflicts, then creates the share via the\nDatabricks SDK. On success, syncs the new share state to the workflow\ndatabase via _sync_share_to_db(). If the DB sync fails after the\nDatabricks share is created, an X-DB-Sync-Status: failed header is\nset on the response.\n\n**Example request:**\n```\nPOST /api/shares/finance_share?description=Monthly+finance+data+for+downstream+consumers\nX-Workspace-URL: https://adb-123456789.azuredatabricks.net\nOcp-Apim-Subscription-Key: <subscription-key>\n```\n\n**Example request (with storage root):**\n```\nPOST /api/shares/finance_share?description=Finance+data&storage_root=abfss://container@account.dfs.core.windows.net/shares\nX-Workspace-URL: https://adb-123456789.azuredatabricks.net\nOcp-Apim-Subscription-Key: <subscription-key>\n```\n\n**Example success response (201):**\n```json\n{\n    \"name\": \"finance_share\",\n    \"owner\": \"6f3c22a1-b8e4-4d5a-9c7f-abc123def456\",\n    \"full_name\": \"finance_share\",\n    \"comment\": \"Monthly finance data for downstream consumers\",\n    \"created_at\": 1700000000000,\n    \"created_by\": \"6f3c22a1-b8e4-4d5a-9c7f-abc123def456\"\n}\n```\n\n**Example error response (409):**\n```json\n{\"detail\": \"Share already exists: finance_share\"}\n```\n\n**Example error response (400):**\n```json\n{\"detail\": \"Share name must be provided and cannot be empty.\"}\n```",
         "operationId": "Shares-create_share",
         "parameters": [
           {
@@ -1890,7 +1890,7 @@
           "Shares"
         ],
         "summary": "List shares",
-        "description": "Optional prefix and page_size query params; empty result yields 204 with detail body.",
+        "description": "List all Delta Sharing shares, optionally filtered by name prefix.\n\nReturns a GetSharesResponse containing a message with the count and\na list of ShareInfo objects. When no shares match, returns 204 No\nContent with a detail body explaining the empty result.\n\n**Example request (all shares):**\n```\nGET /api/shares\nX-Workspace-URL: https://adb-123456789.azuredatabricks.net\nOcp-Apim-Subscription-Key: <subscription-key>\n```\n\n**Example request (filtered by prefix):**\n```\nGET /api/shares?prefix=finance&page_size=10\nX-Workspace-URL: https://adb-123456789.azuredatabricks.net\nOcp-Apim-Subscription-Key: <subscription-key>\n```\n\n**Example success response (200):**\n```json\n{\n    \"Message\": \"Fetched 2 shares!\",\n    \"Share\": [\n        {\n            \"name\": \"finance_share\",\n            \"owner\": \"6f3c22a1-b8e4-4d5a-9c7f-abc123def456\",\n            \"full_name\": \"finance_share\"\n        },\n        {\n            \"name\": \"finance_share_emea\",\n            \"owner\": \"6f3c22a1-b8e4-4d5a-9c7f-abc123def456\",\n            \"full_name\": \"finance_share_emea\"\n        }\n    ]\n}\n```\n\n**Example empty response (204):**\n```json\n{\"detail\": \"No shares found for search criteria.\"}\n```",
         "operationId": "Shares-list_shares_all_or_with_prefix",
         "parameters": [
           {
@@ -1980,7 +1980,7 @@
           "Shares"
         ],
         "summary": "Add tables, views, or schemas to share",
-        "description": "Body: AddDataObjectsRequest. Updates ShareInfo; X-DB-Sync-Status if domain sync fails.",
+        "description": "Add data objects (tables, views, or schemas) to an existing share.\n\nAccepts a JSON body listing fully-qualified names (3-tier: catalog.schema.object\nfor tables/views, 2-tier: catalog.schema for schemas) to attach to the share.\nEach object is added via the Databricks SDK using SharedDataObjectUpdateAction.ADD.\nObject types (TABLE, VIEW, SCHEMA) are inferred from the request field names.\nIf the DB sync fails after the Databricks operation succeeds, an\nX-DB-Sync-Status: failed header is set on the response.\n\n**Example request:**\n```\nPUT /api/shares/finance_share/dataobject/add\nX-Workspace-URL: https://adb-123456789.azuredatabricks.net\nOcp-Apim-Subscription-Key: <subscription-key>\nContent-Type: application/json\n\n{\n    \"tables\": [\"prod_catalog.sales.orders\", \"prod_catalog.sales.invoices\"],\n    \"views\": [\"prod_catalog.sales.revenue_summary\"],\n    \"schemas\": [\"prod_catalog.marketing\"]\n}\n```\n\n**Example success response (200):**\n```json\n{\n    \"name\": \"finance_share\",\n    \"owner\": \"6f3c22a1-b8e4-4d5a-9c7f-abc123def456\",\n    \"objects\": [\n        {\"name\": \"prod_catalog.sales.orders\", \"data_object_type\": \"TABLE\"},\n        {\"name\": \"prod_catalog.sales.invoices\", \"data_object_type\": \"TABLE\"},\n        {\"name\": \"prod_catalog.sales.revenue_summary\", \"data_object_type\": \"VIEW\"},\n        {\"name\": \"prod_catalog.marketing\", \"data_object_type\": \"SCHEMA\"}\n    ]\n}\n```\n\n**Example error response (404):**\n```json\n{\"detail\": \"Share not found: finance_share\"}\n```\n\n**Example error response (409):**\n```json\n{\"detail\": \"Data object already exists in share\"}\n```\n\n**Example error response (400):**\n```json\n{\"detail\": \"No data objects provided in request\"}\n```",
         "operationId": "Shares-add_data_objects_to_share",
         "parameters": [
           {
@@ -2102,7 +2102,7 @@
           "Shares"
         ],
         "summary": "Revoke tables, views, or schemas from share",
-        "description": "Same body shape as add. X-DB-Sync-Status if domain sync fails.",
+        "description": "Revoke (remove) data objects from an existing share.\n\nAccepts the same JSON body shape as the add endpoint, listing\nfully-qualified names for tables, views, and schemas to remove.\nEach object is removed via the Databricks SDK using\nSharedDataObjectUpdateAction.REMOVE. If the DB sync fails after the\nDatabricks operation succeeds, an X-DB-Sync-Status: failed header is\nset on the response.\n\n**Example request:**\n```\nPUT /api/shares/finance_share/dataobject/revoke\nX-Workspace-URL: https://adb-123456789.azuredatabricks.net\nOcp-Apim-Subscription-Key: <subscription-key>\nContent-Type: application/json\n\n{\n    \"tables\": [\"prod_catalog.sales.orders\"],\n    \"views\": [\"prod_catalog.sales.revenue_summary\"],\n    \"schemas\": []\n}\n```\n\n**Example success response (200):**\n```json\n{\n    \"name\": \"finance_share\",\n    \"owner\": \"6f3c22a1-b8e4-4d5a-9c7f-abc123def456\",\n    \"objects\": [\n        {\"name\": \"prod_catalog.sales.invoices\", \"data_object_type\": \"TABLE\"}\n    ]\n}\n```\n\n**Example error response (404):**\n```json\n{\"detail\": \"Share not found: finance_share\"}\n```\n\n**Example error response (403):**\n```json\n{\"detail\": \"Permission denied\"}\n```\n\n**Example error response (400):**\n```json\n{\"detail\": \"No data objects provided in request\"}\n```",
         "operationId": "Shares-revoke_data_objects_from_share",
         "parameters": [
           {
@@ -2214,7 +2214,7 @@
           "Shares"
         ],
         "summary": "Grant recipient access to share",
-        "description": "Query recipient_name. Returns UpdateSharePermissionsResponse; X-DB-Sync-Status on sync failure.",
+        "description": "Grant a recipient SELECT access to a share.\n\nAdds the named recipient to the share's permission list in Databricks\nby granting the SELECT privilege. The recipient must already exist as\na Databricks sharing recipient (D2D or D2O). If the DB sync fails\nafter the Databricks operation succeeds, an X-DB-Sync-Status: failed\nheader is set on the response.\n\n**Example request:**\n```\nPUT /api/shares/finance_share/recipients/add?recipient_name=acme_corp_recipient\nX-Workspace-URL: https://adb-123456789.azuredatabricks.net\nOcp-Apim-Subscription-Key: <subscription-key>\n```\n\n**Example success response (200):**\n```json\n{\n    \"privilege_assignments\": []\n}\n```\n\n**Example error response (404):**\n```json\n{\"detail\": \"Recipient not found\"}\n```\n\n**Example error response (409):**\n```json\n{\"detail\": \"Recipient already has access\"}\n```\n\n**Example error response (403):**\n```json\n{\"detail\": \"Permission denied\"}\n```",
         "operationId": "Shares-add_recipient_to_share",
         "parameters": [
           {
@@ -2326,7 +2326,7 @@
           "Shares"
         ],
         "summary": "Revoke recipient access to share",
-        "description": "Query recipient_name. X-DB-Sync-Status if workflow sync fails.",
+        "description": "Revoke a recipient's SELECT access from a share.\n\nRemoves the named recipient from the share's permission list in\nDatabricks by revoking the SELECT privilege. After revocation the\nrecipient can no longer query any data objects in the share. If the\nDB sync fails after the Databricks operation succeeds, an\nX-DB-Sync-Status: failed header is set on the response.\n\n**Example request:**\n```\nPUT /api/shares/finance_share/recipients/remove?recipient_name=acme_corp_recipient\nX-Workspace-URL: https://adb-123456789.azuredatabricks.net\nOcp-Apim-Subscription-Key: <subscription-key>\n```\n\n**Example success response (200):**\n```json\n{\n    \"privilege_assignments\": []\n}\n```\n\n**Example error response (404):**\n```json\n{\"detail\": \"Recipient does not have access\"}\n```\n\n**Example error response (403):**\n```json\n{\"detail\": \"Permission denied\"}\n```\n\n**Example error response (400):**\n```json\n{\"detail\": \"Failed to remove recipient\"}\n```",
         "operationId": "Shares-remove_recipients_from_share",
         "parameters": [
           {
@@ -2428,7 +2428,7 @@
           "Pipelines"
         ],
         "summary": "Get DLT pipeline by name",
-        "description": "Returns Databricks GetPipelineResponse (spec, state, libraries, tags).",
+        "description": "Retrieve a DLT pipeline by its exact name.\n\nLooks up the pipeline in the target Databricks workspace and returns the full\n``GetPipelineResponse`` object — including spec, current state, libraries, tags,\ncluster settings, notifications, and recent update history.\n\n**Headers required:**\n- ``X-Workspace-URL``: Target Databricks workspace (e.g. ``https://adb-123.azuredatabricks.net``)\n- ``Ocp-Apim-Subscription-Key``: APIM subscription key\n\n**Response fields of interest:**\n- ``pipeline_id`` — UUID assigned by Databricks\n- ``name`` — display name\n- ``state`` — ``IDLE``, ``RUNNING``, ``STARTING``, ``STOPPING``, or ``DELETED``\n- ``spec.configuration`` — the ``pipelines.*`` key-value map\n- ``spec.notifications`` — email alert configuration (``on_success``, ``on_failure``)\n- ``spec.tags`` — key-value tags\n- ``latest_updates`` — most recent pipeline runs with timestamps and states\n\n**Example request:**\n```\nGET /api/pipelines/my_scd2_pipeline\nX-Workspace-URL: https://adb-123456.azuredatabricks.net\n```\n\n**Example success response (200):**\n```json\n{\n  \"pipeline_id\": \"01234567-89ab-cdef-0123-456789abcdef\",\n  \"name\": \"my_scd2_pipeline\",\n  \"state\": \"IDLE\",\n  \"spec\": {\n    \"configuration\": {\n      \"pipelines.source_table\": \"catalog.bronze.orders\",\n      \"pipelines.keys\": \"order_id\",\n      \"pipelines.target_table\": \"orders_scd2\",\n      \"pipelines.scd_type\": \"2\"\n    },\n    \"catalog\": \"ext_catalog\",\n    \"target\": \"ext_schema\"\n  }\n}\n```",
         "operationId": "Pipelines-get_pipeline_by_name",
         "parameters": [
           {
@@ -2509,7 +2509,7 @@
           "Pipelines"
         ],
         "summary": "Create DLT pipeline",
-        "description": "Serverless or cluster per body. Target collision check when workflow DB is configured. X-DB-Sync-Status=failed if domain upsert fails after Databricks create.",
+        "description": "Create a new DLT pipeline for SCD Type 1 or Type 2 change-data-capture.\n\nProvisions a Databricks Delta Live Tables pipeline that reads from a source table\n(with CDF enabled) and writes to a target table in a Unity Catalog schema.\n\n**Required body fields:**\n\n| Field | Description | Example |\n|-------|-------------|---------|\n| ``target_catalog_name`` | UC catalog that owns the target | ``\"dltshr_prod\"`` |\n| ``target_schema_name`` | Schema inside that catalog | ``\"02_silver\"`` |\n| ``configuration.pipelines.source_table`` | Fully-qualified source (catalog.schema.table) | ``\"dltshr_prod.01_bronze.orders\"`` |\n| ``configuration.pipelines.keys`` | Primary key column(s), comma-separated | ``\"order_id\"`` or ``\"id,ts\"`` |\n| ``configuration.pipelines.target_table`` | Target table **name only** (no catalog/schema) | ``\"orders_scd2\"`` |\n| ``configuration.pipelines.scd_type`` | ``\"1\"`` (upsert) or ``\"2\"`` (full history) | ``\"2\"`` |\n\n**Optional body fields:**\n\n| Field | Default | Description |\n|-------|---------|-------------|\n| ``notifications_list`` | ``[]`` | Emails / AD groups to alert |\n| ``notification_type`` | ``[\"on_success\",\"on_failure\",\"on_start\"]`` | Which events to alert on |\n| ``tags`` | ``{}`` | Key-value tags for cost-tracking / filtering |\n| ``serverless`` | ``true`` | Use serverless compute |\n| ``continuous`` | ``false`` | Streaming mode (serverless only) |\n| ``cluster_config`` | auto-defaults | Node type + autoscale (only when ``serverless=false``) |\n\n**Example request — serverless SCD2 pipeline with notifications:**\n```json\n{\n  \"target_catalog_name\": \"dltshr_prod\",\n  \"target_schema_name\": \"02_silver\",\n  \"configuration\": {\n    \"pipelines.source_table\": \"dltshr_prod.01_bronze.jc_citibike_01\",\n    \"pipelines.keys\": \"ride_id\",\n    \"pipelines.target_table\": \"jc_citibike_01_type2\",\n    \"pipelines.scd_type\": \"2\"\n  },\n  \"notifications_list\": [\"admin@company.com\", \"data-engineering-team\"],\n  \"notification_type\": [\"on_failure\", \"on_success\"],\n  \"tags\": {\"env\": \"prod\", \"team\": \"data-engineering\"},\n  \"serverless\": true\n}\n```\n\n**Example request — cluster-based SCD1 pipeline:**\n```json\n{\n  \"target_catalog_name\": \"dltshr_prod\",\n  \"target_schema_name\": \"02_silver\",\n  \"configuration\": {\n    \"pipelines.source_table\": \"dltshr_prod.01_bronze.orders\",\n    \"pipelines.keys\": \"order_id\",\n    \"pipelines.target_table\": \"orders_scd1\",\n    \"pipelines.scd_type\": \"1\"\n  },\n  \"serverless\": false,\n  \"cluster_config\": {\n    \"node_type_id\": \"Standard_D4s_v3\",\n    \"autoscale\": {\"min_workers\": 2, \"max_workers\": 10, \"mode\": \"ENHANCED\"}\n  }\n}\n```\n\n**Behaviour notes:**\n- If a pipeline with the same name already exists → **409 Conflict**.\n- If the workflow DB is configured and another pipeline already writes to the\n  same ``target_table`` FQN → **409 Conflict** (target collision).\n- The initial row is written to ``deltashare.pipelines`` when the workflow DB is\n  available; if that write fails the Databricks pipeline still exists and the\n  response carries ``X-DB-Sync-Status: failed``.",
         "operationId": "Pipelines-create_dlt_pipeline",
         "parameters": [
           {
@@ -2641,7 +2641,7 @@
           "Pipelines"
         ],
         "summary": "Delete DLT pipeline",
-        "description": "Removes pipeline in Databricks; soft-deletes workflow row when DB configured. Share-pack pipelines should use workflow DELETE.",
+        "description": "Delete a DLT pipeline by name.\n\nPermanently removes the pipeline from Databricks. If the workflow database is\nconfigured, every matching record in ``deltashare.pipelines`` is SCD2-soft-deleted\n(row expired, not physically removed) so the audit trail is preserved.\n\n**Example request:**\n```\nDELETE /api/pipelines/my_scd2_pipeline\nX-Workspace-URL: https://adb-123456.azuredatabricks.net\n```\n\n**Example success response (200):**\n```json\n{\"message\": \"Pipeline 'my_scd2_pipeline' deleted successfully\"}\n```\n\n**Error responses:**\n- **404** — pipeline not found in the workspace\n- **403** — the service principal is not the pipeline owner\n\n**Note:** Pipelines provisioned via a share pack should be removed through the\nworkflow DELETE strategy, not this endpoint.",
         "operationId": "Pipelines-delete_pipeline_by_name",
         "parameters": [
           {
@@ -2735,7 +2735,7 @@
           "Pipelines"
         ],
         "summary": "List DLT pipelines",
-        "description": "Optional search_string filter and page_size. Empty result is 200 with detail (not 204).",
+        "description": "List all DLT pipelines in the workspace, with optional search filtering.\n\nReturns an array of pipeline summaries from the Databricks workspace.\nUse ``search_string`` to filter by name pattern and ``page_size`` to cap results.\n\n**Query parameters:**\n- ``search_string`` (optional) — filter expression for pipeline names\n  (e.g. ``\"scd2\"`` returns only pipelines whose name contains \"scd2\")\n- ``page_size`` (optional, default ``100``) — max pipelines returned (min 1)\n\n**Example request:**\n```\nGET /api/pipelines?search_string=citibike&page_size=10\n```\n\n**Example success response (200):**\n```json\n{\n  \"Message\": \"Fetched 3 pipelines!\",\n  \"Pipeline\": [\n    {\n      \"pipeline_id\": \"aaa-bbb-ccc\",\n      \"name\": \"citibike_scd2_pipeline\",\n      \"state\": \"IDLE\"\n    },\n    {\n      \"pipeline_id\": \"ddd-eee-fff\",\n      \"name\": \"citibike_scd1_pipeline\",\n      \"state\": \"RUNNING\"\n    }\n  ]\n}\n```\n\n**Empty result (200):**\n```json\n{\"detail\": \"No pipelines found for search criteria.\"}\n```",
         "operationId": "Pipelines-list_pipelines_all",
         "parameters": [
           {
@@ -2826,7 +2826,7 @@
           "Pipelines"
         ],
         "summary": "Update pipeline keys or target table",
-        "description": "Partial config: pipelines.keys and/or pipelines.target_table only. Validates keys against source; 409 if UC target FQN collides. X-DB-Sync-Status on sync failure.",
+        "description": "Update DLT pipeline configuration (partial update — keys and/or target_table only).\n\nMerges the provided fields into the existing configuration while keeping\n``source_table`` and ``scd_type`` immutable. At least one of the two\nupdatable fields must be present in the body.\n\n**Updatable fields:**\n\n| Body key | What it changes | Example |\n|----------|----------------|---------|\n| ``pipelines.keys`` | Primary-key column(s) | ``\"ride_id,trip_id\"`` |\n| ``pipelines.target_table`` | Target table name (no catalog/schema) | ``\"orders_v2\"`` |\n\n**Auto-set fields** (always overwritten regardless of body):\n- ``pipelines.sequence_by`` → ``\"_commit_version\"``\n- ``pipelines.delete_expr`` → ``\"_change_type = 'delete'\"``\n\n**Immutable fields** (cannot be changed after pipeline creation):\n- ``pipelines.source_table``\n- ``pipelines.scd_type``\n\n**Key validation:** When updating ``pipelines.keys``, the API reads the source\ntable's columns from Databricks and validates every key exists (case-insensitive).\nInvalid keys cause a **400** with a list of the offending column names.\n\n**Target collision check:** When ``pipelines.target_table`` is present and the\nworkflow DB is configured, the API resolves the full 3-tier FQN\n(``spec.catalog.spec.target.new_table``) and checks for conflicts with other\nactive pipelines or jobs → **409 Conflict** if a collision is found.\n\n**Example — update keys only:**\n```json\n{\"pipelines.keys\": \"order_id,updated_at\"}\n```\n\n**Example — update target table only:**\n```json\n{\"pipelines.target_table\": \"orders_v2\"}\n```\n\n**Example — update both:**\n```json\n{\n  \"pipelines.keys\": \"order_id,updated_at\",\n  \"pipelines.target_table\": \"orders_v2\"\n}\n```",
         "operationId": "Pipelines-update_pipeline_parameters",
         "parameters": [
           {
@@ -2953,7 +2953,7 @@
           "Pipelines"
         ],
         "summary": "Update pipeline notebook library",
-        "description": "At least one of library_path or root_path. Preserves catalog, config, notifications, compute.",
+        "description": "Update the DLT pipeline notebook library and/or root folder path.\n\nReplaces the pipeline's ``FileLibrary`` path and/or development ``root_path``\nwhile preserving every other setting (configuration, catalog, target schema,\nnotifications, tags, cluster, serverless flag).\n\nAt least one of the two fields must be provided.\n\n**Body fields:**\n\n| Field | Rules | Example |\n|-------|-------|---------|\n| ``library_path`` | Must start with ``/Workspace/`` or ``/Repos/`` and end with ``.py`` | ``\"/Workspace/Shared/dltshr/pipelines_pattern_load.py\"`` |\n| ``root_path`` | Must start with ``/Workspace/`` or ``/Repos/``; must be a directory (no ``.py``) | ``\"/Workspace/Shared/dltshr/dbrx_patterns/prod/files/src\"`` |\n\n**Example — update library only:**\n```json\n{\"library_path\": \"/Workspace/Shared/dltshr/dbrx_patterns/prod/files/src/pipelines_pattern_load.py\"}\n```\n\n**Example — update both:**\n```json\n{\n  \"library_path\": \"/Workspace/Shared/dltshr/dbrx_patterns/prod/files/src/pipelines_pattern_load.py\",\n  \"root_path\": \"/Workspace/Shared/dltshr/dbrx_patterns/prod/files/src\"\n}\n```\n\n**Example success response (200):**\n```json\n{\n  \"message\": \"Pipeline 'my_pipeline' libraries updated successfully\",\n  \"library_path\": \"/Workspace/Shared/dltshr/.../pipelines_pattern_load.py\",\n  \"root_path\": \"/Workspace/Shared/dltshr/.../src\"\n}\n```",
         "operationId": "Pipelines-update_pipeline_libraries",
         "parameters": [
           {
@@ -3067,7 +3067,7 @@
           "Pipelines"
         ],
         "summary": "Add pipeline notification recipients",
-        "description": "Appends emails/groups to structured lists; merges schedule job list when a pipeline schedule exists. Omit notification_type → on_success + on_failure. X-DB-Sync-Status if workflow sync fails.",
+        "description": "Add notification recipients to a DLT pipeline (append-only).\n\nMerges new email addresses and/or Azure AD group names into the pipeline's\nexisting notification list. Duplicates are silently ignored — existing\nrecipients stay untouched. If the pipeline also has a schedule job, the\nsame recipients are added to the job's email list too.\n\n**Notification type schema** — controls which event buckets receive the new\nrecipients:\n\n| ``notification_type`` value | Meaning |\n|-----------------------------|---------|\n| ``\"on_success\"`` | Pipeline update completed successfully |\n| ``\"on_failure\"`` | Pipeline update failed |\n| ``\"on_start\"`` | Pipeline/job started (DB + job email only; DLT has no native start alert) |\n\nWhen ``notification_type`` is **omitted / null**, recipients are added to\n``on_success`` and ``on_failure`` only (the two native DLT alert channels).\nInclude ``\"on_start\"`` explicitly if you want start alerts on the schedule job.\n\n**Example — add to all default channels (success + failure):**\n```json\n{\n  \"notifications_list\": [\"admin@company.com\", \"data-engineering-team\"]\n}\n```\n\n**Example — add to failure channel only:**\n```json\n{\n  \"notifications_list\": [\"oncall@company.com\", \"pager-duty-team\"],\n  \"notification_type\": [\"on_failure\"]\n}\n```\n\n**Example — add to success, failure, and start:**\n```json\n{\n  \"notifications_list\": [\"full-alerts@company.com\"],\n  \"notification_type\": [\"on_success\", \"on_failure\", \"on_start\"]\n}\n```\n\n**Example success response (200):**\n```json\n{\n  \"message\": \"Pipeline 'my_pipeline' notifications added successfully\",\n  \"notifications\": {\n    \"on_success\": [\"admin@company.com\", \"data-engineering-team\"],\n    \"on_failure\": [\"admin@company.com\", \"oncall@company.com\", \"data-engineering-team\"],\n    \"on_start\": [\"admin@company.com\"]\n  }\n}\n```\n\n**Share-pack guard:** Pipelines managed by a share pack return **409 Conflict** —\nupdate the share pack YAML instead.",
         "operationId": "Pipelines-update_pipeline_notifications_add",
         "parameters": [
           {
@@ -3203,7 +3203,7 @@
           "Pipelines"
         ],
         "summary": "Remove pipeline notification recipients",
-        "description": "Cannot clear all on_success and on_failure. Default removes from success+failure; include on_start in notification_type to drop start list.",
+        "description": "Remove notification recipients from a DLT pipeline.\n\nDrops specified email addresses / AD group names from the pipeline's\nnotification lists. If the pipeline also has a schedule job, the same\nrecipients are removed from the job's email list too.\n\n**Notification type schema** — controls which event buckets are affected:\n\n| ``notification_type`` value | Meaning |\n|-----------------------------|---------|\n| ``\"on_success\"`` | Pipeline update completed successfully |\n| ``\"on_failure\"`` | Pipeline update failed |\n| ``\"on_start\"`` | Pipeline/job started (DB + job email only) |\n\nWhen ``notification_type`` is **omitted / null**, recipients are removed from\n``on_success`` and ``on_failure`` only. Include ``\"on_start\"`` explicitly to\nremove from start lists.\n\n**Constraint:** At least one recipient must remain across ``on_success`` and\n``on_failure`` combined. If removal would empty both → **400 Bad Request**.\n\n**Example — remove from all default channels:**\n```json\n{\n  \"notifications_list\": [\"old-user@company.com\", \"deprecated-team\"]\n}\n```\n\n**Example — remove from failure only (keep in success):**\n```json\n{\n  \"notifications_list\": [\"noisy-alerts@company.com\"],\n  \"notification_type\": [\"on_failure\"]\n}\n```\n\n**Example success response (200):**\n```json\n{\n  \"message\": \"Pipeline 'my_pipeline' notifications removed successfully\",\n  \"notifications\": {\n    \"on_success\": [\"admin@company.com\"],\n    \"on_failure\": [\"admin@company.com\", \"oncall@company.com\"],\n    \"on_start\": []\n  }\n}\n```\n\n**Share-pack guard:** Pipelines managed by a share pack return **409** —\nupdate the share pack YAML instead.",
         "operationId": "Pipelines-update_pipeline_notifications_remove",
         "parameters": [
           {
@@ -3356,7 +3356,7 @@
           "Pipelines"
         ],
         "summary": "Toggle DLT continuous mode",
-        "description": "Requires workflow DB (snapshot). Enable may pause schedule and merge notifications; disable needs prior enable via this API. X-DB-Sync-Status if post-sync fails.",
+        "description": "Toggle the continuous (streaming) mode of a DLT pipeline.\n\nSwitches the pipeline between **continuous** (always-on streaming) and\n**triggered** (batch / scheduled) processing modes.\n\n| ``continuous`` | Mode | Best for | Cost |\n|----------------|------|----------|------|\n| ``true`` | Streaming | Real-time ingestion, low-latency | Higher (always running) |\n| ``false`` | Triggered | Scheduled / on-demand batch loads | Lower (runs then stops) |\n\n**What happens on enable (``true``):**\n1. Current compute model (serverless / cluster config) is snapshot-saved in the\n   workflow DB so it can be restored later.\n2. Pipeline is switched to serverless (required for continuous).\n3. Pipeline is flipped to continuous mode.\n\n**What happens on disable (``false``):**\n1. Pipeline is switched back to triggered mode.\n2. The snapshot-saved compute model is restored (serverless or original cluster).\n\n**Example — enable continuous:**\n```json\n{\"continuous\": true}\n```\n\n**Example — disable continuous:**\n```json\n{\"continuous\": false}\n```\n\n**Example success response (200):**\n```json\n{\n  \"message\": \"Pipeline 'my_pipeline' continuous mode updated successfully\",\n  \"pipeline_name\": \"my_pipeline\",\n  \"continuous\": true,\n  \"mode\": \"continuous\"\n}\n```\n\n**Prerequisites:**\n- A workflow DB row must exist for this pipeline (the compute snapshot is stored there).\n- Share-pack-managed pipelines return **409** — update via share pack YAML instead.",
         "operationId": "Pipelines-update_pipeline_continuous_mode",
         "parameters": [
           {
@@ -3515,7 +3515,7 @@
           "Pipelines"
         ],
         "summary": "Start DLT full refresh",
-        "description": "Stops running pipeline if needed (wait up to 10m). May merge schedule emails onto pipeline temporarily for monitoring; restores after run completes.",
+        "description": "Trigger a full refresh of a DLT pipeline (destructive rebuild).\n\nForces the pipeline to recompute **all** target tables from scratch:\nexisting data in target tables is dropped and rebuilt from the source.\nNo request body is needed — all pipeline configurations are preserved.\n\n**Pipeline state handling:**\n- **IDLE / STOPPED** → full refresh starts immediately\n- **RUNNING / STARTING / STOPPING** → pipeline is stopped first (up to 10 min\n  wait), then full refresh starts\n- If the pipeline does not stop within 600 seconds → **408 Request Timeout**\n\n**When to use:**\n- Schema changes in the source that require a full rebuild\n- Data-quality incidents requiring complete reprocessing\n- Testing with a clean target slate\n- Recovering from a corrupted pipeline state\n\n**Example request:**\n```\nPOST /api/pipelines/my_scd2_pipeline/full-refresh\nX-Workspace-URL: https://adb-123456.azuredatabricks.net\n```\n\n**Example success response (200):**\n```json\n{\n  \"message\": \"Full refresh started successfully for pipeline 'my_scd2_pipeline'\",\n  \"pipeline_name\": \"my_scd2_pipeline\",\n  \"action\": \"full_refresh\",\n  \"status\": \"started\"\n}\n```\n\n**Warning:** This operation **deletes all existing data** in the pipeline's target\ntables. It can take significant time depending on data volume, and the pipeline\nis unavailable for normal updates during the refresh.",
         "operationId": "Pipelines-pipeline_full_refresh_endpoint",
         "parameters": [
           {
@@ -3936,7 +3936,7 @@
           "Jobs"
         ],
         "summary": "Add Job Notifications",
-        "description": "Append email / AD group notifications to an existing job.\n\nAdds the provided recipients to the specified event-type lists.\nDuplicates are silently skipped — existing recipients and their current\nevent-type subscriptions are **never** removed. Use the DELETE endpoint\nto remove recipients explicitly.\n\n**Default event types:** ``failure``, ``start``\n\n**Validations performed:**\n1. Job exists in the workspace\n2. AD group recipients exist in the workspace (emails accepted without lookup)\n\n**Request body:**\n- `email_notifications` — list of email addresses and/or AD group names to add\n- `email_notification_type` — list of event types: `success`, `start`,\n  `failure` (default: `[\"failure\", \"start\"]`)",
+        "description": "Append email / AD group notifications to an existing job.\n\nAdds the provided recipients to the specified event-type lists.\nDuplicates are silently skipped — existing recipients and their current\nevent-type subscriptions are **never** removed. Use the DELETE endpoint\nto remove recipients explicitly.\n\n**Default event types:** ``on_success``, ``on_failure``, ``on_start``\n\n**Validations performed:**\n1. Job exists in the workspace\n2. AD group recipients exist in the workspace (emails accepted without lookup)\n\n**Request body:**\n- `email_notifications` — list of email addresses and/or AD group names to add\n- `email_notification_type` — list of event types: ``on_success``, ``on_start``,\n  ``on_failure`` (default: all three)",
         "operationId": "Jobs-add_notifications_to_job",
         "parameters": [
           {
@@ -4039,7 +4039,7 @@
           "Jobs"
         ],
         "summary": "Remove Job Notifications",
-        "description": "Remove email or AD group notifications from an existing job.\n\nWhen ``email_notification_type`` is provided, the recipients are removed\nonly from the specified event-type lists. When omitted, the recipients\nare removed from **all** event-type lists (on_start, on_success,\non_failure). Matching is case-insensitive; recipients not currently\nconfigured are silently skipped.\n\n**Validations performed:**\n1. Job exists in the workspace\n\n**Request body:**\n- `email_notifications` — list of email addresses and/or AD group names to remove\n- `email_notification_type` *(optional)* — list of event types to remove from:\n  `success`, `start`, `failure`. Omit to remove from all types.",
+        "description": "Remove email or AD group notifications from an existing job.\n\nRecipients are removed from the lists named by ``email_notification_type``.\nWhen the field is omitted from the body, the default is **all** lists\n(``on_success``, ``on_failure``, ``on_start``). Matching is case-insensitive;\nrecipients not currently configured are silently skipped.\n\n**Validations performed:**\n1. Job exists in the workspace\n\n**Request body:**\n- `email_notifications` — list of email addresses and/or AD group names to remove\n- `email_notification_type` *(optional)* — list: ``on_success``, ``on_start``,\n  ``on_failure``. Omit to use the default (all three).",
         "operationId": "Jobs-remove_notifications_from_job",
         "parameters": [
           {
@@ -4551,7 +4551,7 @@
           "Schedule"
         ],
         "summary": "List all schedules",
-        "description": "Jobs API listing with optional pipeline name filter query; total + schedules array.",
+        "description": "List all pipeline schedules across the workspace.\n\nRetrieves every DLT pipeline schedule job visible in the Databricks workspace.\nWhen the optional ``pipeline_name_search_string`` query parameter is provided,\nonly schedules belonging to pipelines whose names match the search string are\nreturned. The search first resolves matching pipeline IDs via the Pipelines API,\nthen filters the Jobs API listing to those IDs. If no pipelines match, an empty\nresult set is returned immediately.\n\n**Example request:**\n```\nGET /api/schedules?pipeline_name_search_string=daily_etl\nX-Workspace-URL: https://adb-1234567890.azuredatabricks.net\n```\n\n**Example success response (200):**\n```json\n{\n  \"total\": 2,\n  \"schedules\": [\n    {\n      \"job_id\": \"112233445566\",\n      \"job_name\": \"daily_etl_schedule\",\n      \"cron_schedule\": {\n        \"cron_expression\": \"0 0 8 * * ?\",\n        \"timezone\": \"America/New_York\",\n        \"pause_status\": \"UNPAUSED\"\n      },\n      \"notifications\": {\n        \"email_notifications\": {\n          \"on_success\": [\"team@company.com\"],\n          \"on_failure\": [\"oncall@company.com\"],\n          \"on_start\": []\n        }\n      },\n      \"tags\": {\"env\": \"prod\", \"team\": \"data-engineering\"}\n    },\n    {\n      \"job_id\": \"998877665544\",\n      \"job_name\": \"daily_etl_v2_schedule\",\n      \"cron_schedule\": {\n        \"cron_expression\": \"0 30 9 ? * MON-FRI\",\n        \"timezone\": \"UTC\",\n        \"pause_status\": \"UNPAUSED\"\n      },\n      \"notifications\": {\"email_notifications\": {}},\n      \"tags\": {}\n    }\n  ]\n}\n```",
         "operationId": "Schedule-list_schedules_all",
         "parameters": [
           {
@@ -4629,7 +4629,7 @@
           "Schedule"
         ],
         "summary": "List schedules for one pipeline",
-        "description": "Resolves pipeline by name; 404 if missing. Response includes pipeline_id and schedules.",
+        "description": "List all schedules for a specific pipeline.\n\nResolves the pipeline by name via the Databricks Pipelines API. If the pipeline\ndoes not exist, raises 404. Otherwise queries the Jobs API for schedule jobs\nlinked to that pipeline's ID and returns them along with the pipeline metadata.\n\n**Example request:**\n```\nGET /api/schedules/pipeline/daily_etl_pipeline\nX-Workspace-URL: https://adb-1234567890.azuredatabricks.net\n```\n\n**Example success response (200):**\n```json\n{\n  \"pipeline_name\": \"daily_etl_pipeline\",\n  \"pipeline_id\": \"01234567-89ab-cdef-0123-456789abcdef\",\n  \"total\": 1,\n  \"schedules\": [\n    {\n      \"job_id\": \"112233445566\",\n      \"job_name\": \"daily_etl_schedule\",\n      \"cron_schedule\": {\n        \"cron_expression\": \"0 0 8 * * ?\",\n        \"timezone\": \"America/New_York\",\n        \"pause_status\": \"UNPAUSED\"\n      },\n      \"notifications\": {\n        \"email_notifications\": {\n          \"on_success\": [\"team@company.com\"],\n          \"on_failure\": [\"oncall@company.com\"],\n          \"on_start\": []\n        }\n      },\n      \"tags\": {\"env\": \"prod\"}\n    }\n  ]\n}\n```\n\n**Example error response (404):**\n```json\n{\n  \"detail\": \"Pipeline not found: daily_etl_pipeline\"\n}\n```",
         "operationId": "Schedule-list_schedules_for_pipeline",
         "parameters": [
           {
@@ -4712,7 +4712,7 @@
           "Schedule"
         ],
         "summary": "Create pipeline schedule job",
-        "description": "One schedule per pipeline. Share-pack managed → 409. Merges DLT notifications onto job then clears pipeline alerts.",
+        "description": "Create a cron-based schedule job for a DLT pipeline.\n\nCreates a single Databricks job that triggers the pipeline on a Quartz cron\nschedule. Only one schedule per pipeline is allowed; attempting to create a\nsecond returns 409 Conflict. Pipelines managed by a share pack also return\n409 -- schedule changes for those must go through the workflow YAML.\n\nOn creation, existing DLT pipeline-level notification recipients are merged\nonto the new job's email notification channels (on_success, on_failure,\non_start). After the schedule job is created, the pipeline-level DLT alerts\nare cleared so that notifications flow exclusively through the schedule job.\n\n**Example request:**\n```\nPOST /api/pipelines/daily_etl_pipeline/schedules\nX-Workspace-URL: https://adb-1234567890.azuredatabricks.net\nContent-Type: application/json\n\n{\n  \"job_name\": \"daily_etl_schedule\",\n  \"cron_expression\": \"0 0 8 * * ?\",\n  \"time_zone\": \"America/New_York\",\n  \"paused\": false,\n  \"email_notifications\": [\"oncall@company.com\", \"data-engineering-team\"],\n  \"tags\": {\"env\": \"prod\", \"team\": \"data-engineering\"},\n  \"notification_type\": [\"on_failure\", \"on_start\"]\n}\n```\n\n**Example success response (201):**\n```json\n{\n  \"message\": \"Schedule created successfully\",\n  \"pipeline_name\": \"daily_etl_pipeline\",\n  \"pipeline_id\": \"01234567-89ab-cdef-0123-456789abcdef\",\n  \"job_name\": \"daily_etl_schedule\",\n  \"cron_expression\": \"0 0 8 * * ?\",\n  \"time_zone\": \"America/New_York\",\n  \"paused\": false\n}\n```\n\n**Example error response (409 -- duplicate schedule):**\n```json\n{\n  \"detail\": \"Pipeline 'daily_etl_pipeline' already has a schedule. Only one schedule per pipeline is allowed.\"\n}\n```\n\n**Example error response (409 -- share-pack managed):**\n```json\n{\n  \"detail\": \"This pipeline is managed by a share pack. Create schedules by uploading an updated share pack YAML via the workflow API, not via this endpoint.\"\n}\n```",
         "operationId": "Schedule-create_schedule_for_pipeline",
         "parameters": [
           {
@@ -4835,7 +4835,7 @@
           "Schedule"
         ],
         "summary": "Delete all schedules for pipeline",
-        "description": "Passes through SDK result message when string; else generic success.",
+        "description": "Delete all schedule jobs for a pipeline.\n\nRemoves every Databricks schedule job associated with the given pipeline.\nThis is a bulk-delete operation that passes ``job_name=None`` to the SDK,\nwhich iterates and deletes all matching jobs. The SDK result message is\nforwarded in the response when it returns a string; otherwise a generic\nsuccess message is used.\n\n**Example request:**\n```\nDELETE /api/pipelines/daily_etl_pipeline/schedules\nX-Workspace-URL: https://adb-1234567890.azuredatabricks.net\n```\n\n**Example success response (200):**\n```json\n{\n  \"message\": \"Schedules deleted successfully\",\n  \"pipeline_name\": \"daily_etl_pipeline\",\n  \"pipeline_id\": \"01234567-89ab-cdef-0123-456789abcdef\"\n}\n```\n\n**Example error response (404):**\n```json\n{\n  \"detail\": \"Pipeline not found: daily_etl_pipeline\"\n}\n```",
         "operationId": "Schedule-delete_all_schedules_for_pipeline",
         "parameters": [
           {
@@ -4912,7 +4912,7 @@
           "Schedule"
         ],
         "summary": "Update schedule cron expression",
-        "description": "Query param cron_expression (Quartz). 409 if unchanged.",
+        "description": "Update the cron expression for a pipeline's schedule job.\n\nChanges the Quartz cron expression on an existing schedule job identified by\n``job_name`` under the given pipeline. The cron expression is validated for\nQuartz format (6-7 fields: seconds minutes hours dayOfMonth month dayOfWeek\n[year]). Returns 409 Conflict if the new expression is identical to the current\none, preventing no-op updates.\n\n**Example request:**\n```\nPATCH /api/pipelines/daily_etl_pipeline/schedules/daily_etl_schedule/cron?cron_expression=0 30 9 ? * MON-FRI\nX-Workspace-URL: https://adb-1234567890.azuredatabricks.net\n```\n\n**Example success response (200):**\n```json\n{\n  \"message\": \"Cron expression updated successfully\",\n  \"pipeline_name\": \"daily_etl_pipeline\",\n  \"job_name\": \"daily_etl_schedule\",\n  \"job_id\": \"112233445566\",\n  \"cron_expression\": \"0 30 9 ? * MON-FRI\"\n}\n```\n\n**Example error response (409 -- unchanged):**\n```json\n{\n  \"detail\": \"Schedule 'daily_etl_schedule' already has cron expression: 0 30 9 ? * MON-FRI\"\n}\n```",
         "operationId": "Schedule-update_cron_expression_for_schedule",
         "parameters": [
           {
@@ -5041,7 +5041,7 @@
           "Schedule"
         ],
         "summary": "Update schedule timezone",
-        "description": "Query time_zone (IANA). 409 if same as current.",
+        "description": "Update the timezone for a pipeline's schedule job.\n\nChanges the IANA timezone on an existing schedule job identified by\n``job_name`` under the given pipeline. The timezone controls when the cron\nexpression fires (e.g. ``\"America/New_York\"``, ``\"Europe/London\"``, ``\"UTC\"``).\nReturns 409 Conflict if the new timezone matches the current one.\n\n**Example request:**\n```\nPATCH /api/pipelines/daily_etl_pipeline/schedules/daily_etl_schedule/timezone?time_zone=Australia/Sydney\nX-Workspace-URL: https://adb-1234567890.azuredatabricks.net\n```\n\n**Example success response (200):**\n```json\n{\n  \"message\": \"Timezone updated successfully\",\n  \"pipeline_name\": \"daily_etl_pipeline\",\n  \"job_name\": \"daily_etl_schedule\",\n  \"job_id\": \"112233445566\",\n  \"time_zone\": \"Australia/Sydney\"\n}\n```\n\n**Example error response (409 -- unchanged):**\n```json\n{\n  \"detail\": \"Schedule 'daily_etl_schedule' already has timezone: Australia/Sydney\"\n}\n```",
         "operationId": "Schedule-update_timezone_for_schedule",
         "parameters": [
           {
@@ -5171,7 +5171,7 @@
           "Schedule"
         ],
         "summary": "Delete one schedule job",
-        "description": "Deletes job by name for this pipeline; updates workflow DB schedule snapshot.",
+        "description": "Delete a specific schedule job by name from a pipeline.\n\nRemoves the Databricks job identified by ``job_name`` that is linked to the\ngiven pipeline. The endpoint first validates that the pipeline exists and that\nthe named job is actually associated with it before issuing the delete.\n\n**Example request:**\n```\nDELETE /api/pipelines/daily_etl_pipeline/schedules/daily_etl_schedule\nX-Workspace-URL: https://adb-1234567890.azuredatabricks.net\n```\n\n**Example success response (200):**\n```json\n{\n  \"message\": \"Schedule 'daily_etl_schedule' deleted successfully\",\n  \"pipeline_name\": \"daily_etl_pipeline\",\n  \"pipeline_id\": \"01234567-89ab-cdef-0123-456789abcdef\",\n  \"job_name\": \"daily_etl_schedule\"\n}\n```\n\n**Example error response (404):**\n```json\n{\n  \"detail\": \"Schedule 'daily_etl_schedule' is not associated with pipeline 'daily_etl_pipeline'\"\n}\n```",
         "operationId": "Schedule-delete_schedule_by_job_name",
         "parameters": [
           {
@@ -5268,7 +5268,7 @@
           "Schedule"
         ],
         "summary": "Add schedule notification recipients",
-        "description": "Append-only merge on job emails; validates AD groups when applicable. 409 if share-pack managed.",
+        "description": "Add notification recipients to a pipeline's schedule job.\n\nAppends email addresses and/or Azure AD group names to the schedule job's\nnotification channels using an append-only merge. Existing recipients on each\nchannel are preserved; new ones are added. If ``email_notification_type`` is\nomitted in the request body, recipients are added to all three channels\n(on_success, on_failure, on_start). Pipelines managed by a share pack return\n409 Conflict -- notification changes for those must go through the workflow YAML.\n\n**Example request:**\n```\nPUT /api/pipelines/daily_etl_pipeline/schedules/daily_etl_schedule/notifications\nX-Workspace-URL: https://adb-1234567890.azuredatabricks.net\nContent-Type: application/json\n\n{\n  \"email_notifications\": [\"oncall@company.com\", \"data-engineering-team\"],\n  \"email_notification_type\": [\"on_failure\", \"on_start\"]\n}\n```\n\n**Example success response (200):**\n```json\n{\n  \"message\": \"Notifications added successfully\",\n  \"pipeline_name\": \"daily_etl_pipeline\",\n  \"job_id\": \"112233445566\",\n  \"job_name\": \"daily_etl_schedule\",\n  \"on_start\": [\"oncall@company.com\", \"data-engineering-team\"],\n  \"on_success\": [\"team@company.com\"],\n  \"on_failure\": [\"oncall@company.com\", \"data-engineering-team\", \"team@company.com\"]\n}\n```\n\n**Example error response (409 -- share-pack managed):**\n```json\n{\n  \"detail\": \"This pipeline is managed by a share pack. Change schedule notifications by uploading an updated share pack YAML via the workflow API, not via this endpoint.\"\n}\n```",
         "operationId": "Schedule-add_schedule_notifications_route",
         "parameters": [
           {
@@ -5393,7 +5393,7 @@
           "Schedule"
         ],
         "summary": "Remove schedule notification recipients",
-        "description": "Omit email_notification_type to strip from all channels. 409 if share-pack managed.",
+        "description": "Remove notification recipients from a pipeline's schedule job.\n\nRemoves the specified email addresses and/or Azure AD group names from the\nschedule job's notification channels. If ``email_notification_type`` is omitted\nin the request body, the recipients are removed from all three channels\n(on_success, on_failure, on_start). Pipelines managed by a share pack return\n409 Conflict -- notification changes for those must go through the workflow YAML.\n\n**Example request:**\n```\nDELETE /api/pipelines/daily_etl_pipeline/schedules/daily_etl_schedule/notifications\nX-Workspace-URL: https://adb-1234567890.azuredatabricks.net\nContent-Type: application/json\n\n{\n  \"email_notifications\": [\"oncall@company.com\"],\n  \"email_notification_type\": [\"on_failure\"]\n}\n```\n\n**Example success response (200):**\n```json\n{\n  \"message\": \"Notifications removed successfully\",\n  \"pipeline_name\": \"daily_etl_pipeline\",\n  \"job_id\": \"112233445566\",\n  \"job_name\": \"daily_etl_schedule\",\n  \"on_start\": [\"data-engineering-team\"],\n  \"on_success\": [\"team@company.com\"],\n  \"on_failure\": [\"team@company.com\"]\n}\n```\n\n**Example error response (404):**\n```json\n{\n  \"detail\": \"Schedule not found: daily_etl_schedule for pipeline daily_etl_pipeline\"\n}\n```",
         "operationId": "Schedule-remove_schedule_notifications_route",
         "parameters": [
           {
@@ -5505,7 +5505,7 @@
           "Schedule"
         ],
         "summary": "Pause or unpause pipeline schedule",
-        "description": "Body paused true/false. 409 if already in target state. Persists PAUSED vs CRON to workflow DB.",
+        "description": "Pause or unpause a pipeline's schedule job.\n\nToggles the pause status of an existing cron-based schedule job. A paused\nschedule retains its cron expression and timezone but does not trigger pipeline\nruns. Returns 409 Conflict if the schedule is already in the requested state\n(e.g. pausing an already-paused schedule). Returns 400 if the schedule has no\ncron expression (e.g. a continuous-mode pipeline).\n\n**Example request (pause):**\n```\nPATCH /api/pipelines/daily_etl_pipeline/schedules/daily_etl_schedule/pause\nX-Workspace-URL: https://adb-1234567890.azuredatabricks.net\nContent-Type: application/json\n\n{\n  \"paused\": true\n}\n```\n\n**Example success response (200):**\n```json\n{\n  \"message\": \"Schedule paused successfully\",\n  \"pipeline_name\": \"daily_etl_pipeline\",\n  \"job_id\": \"112233445566\",\n  \"job_name\": \"daily_etl_schedule\",\n  \"paused\": true,\n  \"cron_expression\": \"0 0 8 * * ?\",\n  \"timezone\": \"America/New_York\"\n}\n```\n\n**Example request (unpause):**\n```\nPATCH /api/pipelines/daily_etl_pipeline/schedules/daily_etl_schedule/pause\nContent-Type: application/json\n\n{\n  \"paused\": false\n}\n```\n\n**Example error response (409 -- already in target state):**\n```json\n{\n  \"detail\": \"Schedule is already paused\"\n}\n```",
         "operationId": "Schedule-pause_or_unpause_pipeline_schedule",
         "parameters": [
           {
@@ -5627,7 +5627,7 @@
           "Metrics"
         ],
         "summary": "List DLT pipeline update runs",
-        "description": "Returns pipeline update runs (all statuses) with timing and table metrics when available. Optional start_timestamp filters to runs on or after that instant (ISO-8601).",
+        "description": "Retrieve DLT pipeline update run metrics.\n\nReturns pipeline_name, pipeline_id, total_runs, and a runs list\nwith timing, status, and per-table row counts for each update.\n\nQuery parameters:\n    start_timestamp: Optional ISO-8601 lower bound to filter runs.",
         "operationId": "Metrics-get_pipeline_run_metrics",
         "parameters": [
           {
@@ -5778,7 +5778,7 @@
           "Metrics"
         ],
         "summary": "List job runs that trigger a pipeline",
-        "description": "Finds jobs whose tasks include this pipeline, then returns job runs with schedule and result_state. Optional start_timestamp filters runs on or after that instant.",
+        "description": "Retrieve job trigger run metrics for a DLT pipeline.\n\nReturns pipeline_name, pipeline_id, total_runs, and a runs list\nwith schedule info, result state, and duration for each job run\nthat includes this pipeline as a task.\n\nQuery parameters:\n    start_timestamp: Optional ISO-8601 lower bound to filter runs.",
         "operationId": "Metrics-get_job_run_metrics",
         "parameters": [
           {
@@ -5923,7 +5923,7 @@
           "Tenants"
         ],
         "summary": "List active tenants",
-        "description": "Current SCD2 rows for all non-deleted tenants.",
+        "description": "List all active tenants from the domain database.\n\nRetrieves the current SCD Type 2 rows for every non-deleted tenant\nin ``deltashare.tenants``.  Only the latest version of each tenant\nis returned (expired / soft-deleted rows are excluded).\n\n**Example success response (200):**\n\n.. code-block:: json\n\n    {\n        \"Tenants\": [\n            {\n                \"tenant_id\": \"550e8400-e29b-41d4-a716-446655440000\",\n                \"tenant_name\": \"Azara\",\n                \"short_name\": \"AZ\",\n                \"requestor_email\": \"admin@jll.com\",\n                \"executive_team\": [\"exec1@jll.com\"],\n                \"configurator_team\": [\"config1@jll.com\"],\n                \"source_workspace_urls\": [\"https://adb-1234567890123456.7.azuredatabricks.net\"],\n                \"source_workspace_ids\": [\"1234567890123456\"]\n            },\n            {\n                \"tenant_id\": \"660e8400-e29b-41d4-a716-446655440001\",\n                \"tenant_name\": \"Capital Markets\",\n                \"short_name\": \"CM\",\n                \"requestor_email\": \"cm-admin@jll.com\",\n                \"executive_team\": [\"vp-cm@jll.com\"],\n                \"configurator_team\": [\"cm-config@jll.com\"],\n                \"source_workspace_urls\": [],\n                \"source_workspace_ids\": []\n            }\n        ],\n        \"Count\": 2\n    }\n\nParameters\n----------\nrequest : Request\n    FastAPI request; ``app.state.domain_db_pool`` supplies the\n    asyncpg connection pool.\n\nReturns\n-------\ndict\n    ``{\"Tenants\": [...], \"Count\": int}`` where each element is a\n    tenant record dict.",
         "operationId": "Tenants-list_tenants",
         "responses": {
           "200": {
@@ -5957,7 +5957,7 @@
           "Tenants"
         ],
         "summary": "Create tenant",
-        "description": "Request body: CreateTenantRequest. Add AM/EMEA workspace URLs via POST /tenants/{name}/regions.",
+        "description": "Create a new tenant (business line) in the domain database.\n\nInserts a new row into ``deltashare.tenants`` with the fields\nsupplied in the request body.  A UUID is generated server-side for\nthe ``tenant_id``.  The tenant must be onboarded before any share\npacks can reference it.\n\nRegion-to-workspace mappings are managed separately via\n``POST /tenants/{name}/regions``.\n\n**Example request:**\n\n.. code-block:: json\n\n    {\n        \"tenant_name\": \"Azara\",\n        \"short_name\": \"AZ\",\n        \"requestor_email\": \"admin@jll.com\",\n        \"executive_team\": [\"exec1@jll.com\", \"exec2@jll.com\"],\n        \"configurator_team\": [\"config1@jll.com\"],\n        \"source_workspace_urls\": [\"https://adb-1234567890123456.7.azuredatabricks.net\"],\n        \"source_workspace_ids\": [\"1234567890123456\"]\n    }\n\n**Example success response (201):**\n\n.. code-block:: json\n\n    {\n        \"Message\": \"Tenant created: Azara\",\n        \"TenantId\": \"a1b2c3d4-e5f6-7890-abcd-ef1234567890\"\n    }\n\n**Example error response (409):**\n\n.. code-block:: json\n\n    {\n        \"detail\": \"Tenant already exists: Azara\"\n    }\n\nParameters\n----------\nrequest : Request\n    FastAPI request providing the database pool via\n    ``app.state.domain_db_pool``.\nbody : CreateTenantRequest\n    Tenant fields including ``tenant_name``, ``short_name``,\n    ``executive_team``, ``configurator_team``, ``requestor_email``,\n    and ``source_workspace_urls``.\n\nReturns\n-------\ndict\n    ``{\"Message\": \"Tenant created: ...\", \"TenantId\": \"<uuid>\"}``\n\nRaises\n------\nHTTPException (409)\n    When a tenant with the same name already exists.\n\nSide Effects\n------------\n- Inserts a new SCD2 row into ``deltashare.tenants``.\n- Logs the creation event at INFO level.",
         "operationId": "Tenants-create_tenant",
         "requestBody": {
           "content": {
@@ -6017,7 +6017,7 @@
           "Tenants"
         ],
         "summary": "Get tenant by name",
-        "description": "Return tenant fields as stored in the domain DB.",
+        "description": "Retrieve a single tenant by name.\n\nLooks up the current (non-expired) SCD Type 2 row in\n``deltashare.tenants`` whose ``tenant_name`` matches the path\nparameter.  Returns 404 if no active row exists.\n\n**Example success response (200):**\n\n.. code-block:: json\n\n    {\n        \"tenant_id\": \"550e8400-e29b-41d4-a716-446655440000\",\n        \"tenant_name\": \"Azara\",\n        \"short_name\": \"AZ\",\n        \"requestor_email\": \"admin@jll.com\",\n        \"executive_team\": [\"exec1@jll.com\"],\n        \"configurator_team\": [\"config1@jll.com\"],\n        \"source_workspace_urls\": [\"https://adb-1234567890123456.7.azuredatabricks.net\"],\n        \"source_workspace_ids\": [\"1234567890123456\"]\n    }\n\n**Example error response (404):**\n\n.. code-block:: json\n\n    {\n        \"detail\": \"Tenant not found: nonexistent-tenant\"\n    }\n\nParameters\n----------\nrequest : Request\n    FastAPI request providing the database pool via\n    ``app.state.domain_db_pool``.\ntenant_name : str\n    The unique tenant (business-line) name to look up.\n\nReturns\n-------\ndict\n    The full tenant record as stored in the database.\n\nRaises\n------\nHTTPException (404)\n    When no active tenant matches *tenant_name*.",
         "operationId": "Tenants-get_tenant",
         "parameters": [
           {
@@ -6072,7 +6072,7 @@
           "Tenants"
         ],
         "summary": "Update tenant fields",
-        "description": "SCD2 update from UpdateTenantRequest.",
+        "description": "Update fields on an existing tenant using SCD Type 2 versioning.\n\nExpires the current row in ``deltashare.tenants`` and creates a new\nversion with the updated fields.  Only fields present (non-None) in\nthe request body are changed; omitted fields carry forward from the\nprevious version.\n\n**Example request:**\n\n.. code-block:: json\n\n    {\n        \"short_name\": \"AZR\",\n        \"requestor_email\": \"new-admin@jll.com\",\n        \"executive_team\": [\"exec1@jll.com\", \"exec3@jll.com\"],\n        \"configurator_team\": [\"config1@jll.com\", \"config2@jll.com\"]\n    }\n\n**Example success response (200):**\n\n.. code-block:: json\n\n    {\n        \"Message\": \"Tenant updated: Azara\"\n    }\n\n**Example error response (404):**\n\n.. code-block:: json\n\n    {\n        \"detail\": \"Tenant not found: nonexistent-tenant\"\n    }\n\nParameters\n----------\nrequest : Request\n    FastAPI request providing the database pool.\ntenant_name : str\n    Path parameter identifying the tenant to update.\nbody : UpdateTenantRequest\n    Fields to update.  ``short_name`` and ``requestor_email``\n    overwrite; list fields like ``executive_team`` and\n    ``configurator_team`` follow append-only semantics when\n    modified through the tenant onboarding flow.\n\nReturns\n-------\ndict\n    ``{\"Message\": \"Tenant updated: ...\"}``\n\nRaises\n------\nHTTPException (404)\n    When no active tenant matches *tenant_name*.\n\nSide Effects\n------------\n- Creates a new SCD2 version in ``deltashare.tenants``, expiring\n  the previous current row.\n- Logs the update event at INFO level.",
         "operationId": "Tenants-update_tenant",
         "parameters": [
           {
@@ -6140,7 +6140,7 @@
           "Tenants"
         ],
         "summary": "Soft-delete tenant",
-        "description": "Expire current row (SCD2); does not remove history.",
+        "description": "Soft-delete a tenant by expiring its current SCD Type 2 row.\n\nMarks the tenant as deleted by setting the ``valid_to`` timestamp on\nthe current row in ``deltashare.tenants``.  Historical versions are\npreserved for audit purposes -- no physical deletion occurs.\n\n**Example success response (200):**\n\n.. code-block:: json\n\n    {\n        \"Message\": \"Tenant deleted: Azara\"\n    }\n\n**Example error response (404):**\n\n.. code-block:: json\n\n    {\n        \"detail\": \"Tenant not found: nonexistent-tenant\"\n    }\n\nParameters\n----------\nrequest : Request\n    FastAPI request providing the database pool.\ntenant_name : str\n    Path parameter identifying the tenant to delete.\n\nReturns\n-------\ndict\n    ``{\"Message\": \"Tenant deleted: ...\"}``\n\nRaises\n------\nHTTPException (404)\n    When no active tenant matches *tenant_name*.\n\nSide Effects\n------------\n- Expires the current SCD2 row in ``deltashare.tenants`` with\n  ``deleted_by='api'`` and a deletion reason.\n- Logs the soft-delete event at INFO level.",
         "operationId": "Tenants-delete_tenant",
         "parameters": [
           {
@@ -6200,7 +6200,7 @@
           "Tenants"
         ],
         "summary": "List regions for tenant",
-        "description": "Return ``Regions`` (AM/EMEA workspace URLs) and ``Count``.",
+        "description": "List all active region mappings for a tenant.\n\nReturns the current SCD Type 2 rows from\n``deltashare.tenant_regions`` that belong to the specified tenant.\nEach region row maps a geographic region (AM or EMEA) to a\nDatabricks workspace URL used during share pack provisioning.\n\n**Example success response (200):**\n\n.. code-block:: json\n\n    {\n        \"Regions\": [\n            {\n                \"tenant_region_id\": \"660e8400-e29b-41d4-a716-446655440001\",\n                \"tenant_id\": \"550e8400-e29b-41d4-a716-446655440000\",\n                \"region\": \"AM\",\n                \"workspace_url\": \"https://adb-1234567890123456.7.azuredatabricks.net\"\n            },\n            {\n                \"tenant_region_id\": \"770e8400-e29b-41d4-a716-446655440002\",\n                \"tenant_id\": \"550e8400-e29b-41d4-a716-446655440000\",\n                \"region\": \"EMEA\",\n                \"workspace_url\": \"https://adb-9876543210987654.3.azuredatabricks.net\"\n            }\n        ],\n        \"Count\": 2\n    }\n\n**Example error response (404):**\n\n.. code-block:: json\n\n    {\n        \"detail\": \"Tenant not found: nonexistent-tenant\"\n    }\n\nParameters\n----------\nrequest : Request\n    FastAPI request providing the database pool.\ntenant_name : str\n    Path parameter identifying the parent tenant.\n\nReturns\n-------\ndict\n    ``{\"Regions\": [...], \"Count\": int}`` where each element\n    contains ``tenant_region_id``, ``region``, and\n    ``workspace_url``.\n\nRaises\n------\nHTTPException (404)\n    When no active tenant matches *tenant_name*.",
         "operationId": "Tenants-list_tenant_regions",
         "parameters": [
           {
@@ -6265,7 +6265,7 @@
           "Tenants"
         ],
         "summary": "Add tenant region",
-        "description": "Field region must be AM or EMEA; workspace_url must be HTTPS.",
+        "description": "Add a region-to-workspace-URL mapping for a tenant.\n\nCreates a new row in ``deltashare.tenant_regions`` linking the\ntenant to a Databricks workspace URL for the specified geographic\nregion.  Valid regions are ``AM`` and ``EMEA``.  The workspace URL\nmust use HTTPS.\n\nShare pack uploads validate their ``workspace_url`` against the\nwhitelisted URL registered here for the tenant's region.  Use\n``PUT /tenants/{name}/regions/{region}`` to change an existing URL.\n\n**Example request:**\n\n.. code-block:: json\n\n    {\n        \"region\": \"AM\",\n        \"workspace_url\": \"https://adb-1234567890123456.7.azuredatabricks.net\"\n    }\n\n**Example success response (201):**\n\n.. code-block:: json\n\n    {\n        \"Message\": \"Region 'AM' added to tenant 'Azara'\"\n    }\n\n**Example error response (409):**\n\n.. code-block:: json\n\n    {\n        \"detail\": \"Region 'AM' already exists for tenant 'Azara'. Use PUT to update.\"\n    }\n\n**Example error response (400):**\n\n.. code-block:: json\n\n    {\n        \"detail\": \"region must be 'AM' or 'EMEA'\"\n    }\n\nParameters\n----------\nrequest : Request\n    FastAPI request providing the database pool.\ntenant_name : str\n    Path parameter identifying the parent tenant.\nbody : CreateTenantRegionRequest\n    Must include ``region`` (AM or EMEA) and ``workspace_url``\n    (HTTPS Databricks workspace URL).\n\nReturns\n-------\ndict\n    ``{\"Message\": \"Region '<region>' added to tenant '<name>'\"}``\n\nRaises\n------\nHTTPException (404)\n    When no active tenant matches *tenant_name*.\nHTTPException (400)\n    When *region* is not AM/EMEA or *workspace_url* is not HTTPS.\nHTTPException (409)\n    When the region already exists for this tenant.\n\nSide Effects\n------------\n- Inserts a new SCD2 row into ``deltashare.tenant_regions``.\n- Logs the creation event at INFO level.",
         "operationId": "Tenants-create_tenant_region",
         "parameters": [
           {
@@ -6364,7 +6364,7 @@
           "Tenants"
         ],
         "summary": "Update region workspace URL",
-        "description": "Replace workspace URL for an existing AM/EMEA row.",
+        "description": "Update the workspace URL for an existing tenant region.\n\nReplaces the Databricks workspace URL on the specified region row\nin ``deltashare.tenant_regions`` using SCD Type 2 versioning.  The\nnew URL must use HTTPS.  Future share pack uploads for this tenant\nand region will validate against the updated URL.\n\n**Example request:**\n\n.. code-block:: json\n\n    {\n        \"workspace_url\": \"https://adb-9999999999999999.1.azuredatabricks.net\"\n    }\n\n**Example success response (200):**\n\n.. code-block:: json\n\n    {\n        \"Message\": \"Region 'AM' updated for tenant 'Azara'\"\n    }\n\n**Example error response (404):**\n\n.. code-block:: json\n\n    {\n        \"detail\": \"Region 'EMEA' not found for tenant 'Azara'\"\n    }\n\n**Example error response (400):**\n\n.. code-block:: json\n\n    {\n        \"detail\": \"workspace_url must be a valid HTTPS URL\"\n    }\n\nParameters\n----------\nrequest : Request\n    FastAPI request providing the database pool.\ntenant_name : str\n    Path parameter identifying the parent tenant.\nregion : str\n    Path parameter for the region to update (AM or EMEA,\n    case-insensitive).\nbody : UpdateTenantRegionRequest\n    Must include ``workspace_url`` (the new HTTPS workspace URL).\n\nReturns\n-------\ndict\n    ``{\"Message\": \"Region '<region>' updated for tenant '<name>'\"}``\n\nRaises\n------\nHTTPException (404)\n    When the tenant or the specified region mapping does not exist.\nHTTPException (400)\n    When *workspace_url* is not HTTPS.\n\nSide Effects\n------------\n- Creates a new SCD2 version in ``deltashare.tenant_regions``,\n  expiring the previous row.\n- Logs the update event at INFO level.",
         "operationId": "Tenants-update_tenant_region",
         "parameters": [
           {
@@ -6451,7 +6451,7 @@
           "Tenants"
         ],
         "summary": "Soft-delete tenant region",
-        "description": "Expire region row (SCD2).",
+        "description": "Soft-delete a tenant region by expiring its current SCD Type 2 row.\n\nMarks the region mapping as deleted by setting the ``valid_to``\ntimestamp on the current row in ``deltashare.tenant_regions``.\nHistorical versions are preserved for audit.  After deletion, share\npack uploads for this tenant and region will no longer find a\nwhitelisted workspace URL.\n\n**Example success response (200):**\n\n.. code-block:: json\n\n    {\n        \"Message\": \"Region 'AM' deleted for tenant 'Azara'\"\n    }\n\n**Example error response (404):**\n\n.. code-block:: json\n\n    {\n        \"detail\": \"Region 'EMEA' not found for tenant 'Azara'\"\n    }\n\nParameters\n----------\nrequest : Request\n    FastAPI request providing the database pool.\ntenant_name : str\n    Path parameter identifying the parent tenant.\nregion : str\n    Path parameter for the region to delete (AM or EMEA,\n    case-insensitive).\n\nReturns\n-------\ndict\n    ``{\"Message\": \"Region '<region>' deleted for tenant '<name>'\"}``\n\nRaises\n------\nHTTPException (404)\n    When the tenant or the specified region mapping does not exist.\n\nSide Effects\n------------\n- Expires the current SCD2 row in ``deltashare.tenant_regions``\n  with ``deleted_by='api'`` and a deletion reason.\n- Logs the soft-delete event at INFO level.",
         "operationId": "Tenants-delete_tenant_region",
         "parameters": [
           {
@@ -6520,7 +6520,7 @@
           "Tenants"
         ],
         "summary": "List projects for tenant",
-        "description": "Return ``Projects`` and ``Count``.",
+        "description": "List all active projects belonging to a tenant.\n\nRetrieves the current SCD Type 2 rows from\n``deltashare.projects`` that are linked to the specified tenant.\nProjects organize share packs and approval workflows under a\nbusiness line.\n\n**Example success response (200):**\n\n.. code-block:: json\n\n    {\n        \"Projects\": [\n            {\n                \"project_id\": \"770e8400-e29b-41d4-a716-446655440002\",\n                \"project_name\": \"analytics\",\n                \"tenant_id\": \"550e8400-e29b-41d4-a716-446655440000\",\n                \"client\": \"ACME Corp\",\n                \"approver\": [\"approver1@jll.com\"],\n                \"configurator\": [\"config1@jll.com\"],\n                \"description\": \"Analytics data sharing project\",\n                \"requestor_email\": \"admin@jll.com\"\n            },\n            {\n                \"project_id\": \"880e8400-e29b-41d4-a716-446655440003\",\n                \"project_name\": \"reporting\",\n                \"tenant_id\": \"550e8400-e29b-41d4-a716-446655440000\",\n                \"client\": \"Beta Inc\",\n                \"approver\": [\"approver2@jll.com\"],\n                \"configurator\": [\"config2@jll.com\"],\n                \"description\": \"Reporting data feeds\",\n                \"requestor_email\": \"admin@jll.com\"\n            }\n        ],\n        \"Count\": 2\n    }\n\n**Example error response (404):**\n\n.. code-block:: json\n\n    {\n        \"detail\": \"Tenant not found: nonexistent-tenant\"\n    }\n\nParameters\n----------\nrequest : Request\n    FastAPI request providing the database pool.\ntenant_name : str\n    Path parameter identifying the parent tenant.\n\nReturns\n-------\ndict\n    ``{\"Projects\": [...], \"Count\": int}`` where each element is a\n    project record dict.\n\nRaises\n------\nHTTPException (404)\n    When no active tenant matches *tenant_name*.",
         "operationId": "Tenants-list_projects",
         "parameters": [
           {
@@ -6585,7 +6585,7 @@
           "Tenants"
         ],
         "summary": "Create project under tenant",
-        "description": "Create from CreateProjectRequest; returns Message and ProjectId.",
+        "description": "Create a new project under a tenant.\n\nInserts a new row into ``deltashare.projects`` linked to the\nspecified tenant.  A UUID is generated server-side for the\n``project_id``.  Projects group share packs and approval workflows;\nthey can also be auto-created during share pack upload if not\nalready present.\n\n**Example request:**\n\n.. code-block:: json\n\n    {\n        \"project_name\": \"analytics\",\n        \"client\": \"ACME Corp\",\n        \"approver\": [\"approver1@jll.com\"],\n        \"configurator\": [\"config1@jll.com\"],\n        \"description\": \"Analytics data sharing project\",\n        \"requestor_email\": \"admin@jll.com\"\n    }\n\n**Example success response (201):**\n\n.. code-block:: json\n\n    {\n        \"Message\": \"Project created: analytics\",\n        \"ProjectId\": \"770e8400-e29b-41d4-a716-446655440002\"\n    }\n\n**Example error response (409):**\n\n.. code-block:: json\n\n    {\n        \"detail\": \"Project already exists: analytics\"\n    }\n\nParameters\n----------\nrequest : Request\n    FastAPI request providing the database pool.\ntenant_name : str\n    Path parameter identifying the parent tenant.\nbody : CreateProjectRequest\n    Project fields including ``project_name``, ``approver``,\n    ``configurator``, ``description``, ``client``, and\n    ``requestor_email``.\n\nReturns\n-------\ndict\n    ``{\"Message\": \"Project created: ...\", \"ProjectId\": \"<uuid>\"}``\n\nRaises\n------\nHTTPException (404)\n    When no active tenant matches *tenant_name*.\nHTTPException (409)\n    When a project with the same name already exists under this\n    tenant.\n\nSide Effects\n------------\n- Inserts a new SCD2 row into ``deltashare.projects``.\n- Logs the creation event at INFO level.",
         "operationId": "Tenants-create_project",
         "parameters": [
           {
@@ -6666,7 +6666,7 @@
           "Tenants"
         ],
         "summary": "Get project by name",
-        "description": "Return one project under the tenant.",
+        "description": "Retrieve a single project by name under a tenant.\n\nLooks up the current (non-expired) SCD Type 2 row in\n``deltashare.projects`` matching both the tenant and project name.\nReturns 404 if either the tenant or the project does not exist.\n\n**Example success response (200):**\n\n.. code-block:: json\n\n    {\n        \"project_id\": \"770e8400-e29b-41d4-a716-446655440002\",\n        \"project_name\": \"analytics\",\n        \"tenant_id\": \"550e8400-e29b-41d4-a716-446655440000\",\n        \"client\": \"ACME Corp\",\n        \"approver\": [\"approver1@jll.com\"],\n        \"configurator\": [\"config1@jll.com\"],\n        \"description\": \"Analytics data sharing project\",\n        \"requestor_email\": \"admin@jll.com\"\n    }\n\n**Example error response (404):**\n\n.. code-block:: json\n\n    {\n        \"detail\": \"Project not found: nonexistent-project\"\n    }\n\nParameters\n----------\nrequest : Request\n    FastAPI request providing the database pool.\ntenant_name : str\n    Path parameter identifying the parent tenant.\nproject_name : str\n    Path parameter identifying the project to retrieve.\n\nReturns\n-------\ndict\n    The full project record as stored in the database.\n\nRaises\n------\nHTTPException (404)\n    When the tenant does not exist or when no active project\n    matches *project_name* under that tenant.",
         "operationId": "Tenants-get_project",
         "parameters": [
           {
@@ -6730,7 +6730,7 @@
           "Tenants"
         ],
         "summary": "Update project fields",
-        "description": "SCD2 update from UpdateProjectRequest.",
+        "description": "Update fields on an existing project using SCD Type 2 versioning.\n\nExpires the current row in ``deltashare.projects`` and creates a\nnew version with the updated fields.  Only fields present\n(non-None) in the request body are changed; omitted fields carry\nforward from the previous version.\n\nNote that ``client`` is immutable after creation when updated\nthrough the tenant onboarding flow; ``approver`` and\n``configurator`` follow append-only semantics in that context.\n\n**Example request:**\n\n.. code-block:: json\n\n    {\n        \"approver\": [\"approver1@jll.com\", \"approver2@jll.com\"],\n        \"configurator\": [\"config1@jll.com\", \"config2@jll.com\"],\n        \"description\": \"Updated analytics project description\"\n    }\n\n**Example success response (200):**\n\n.. code-block:: json\n\n    {\n        \"Message\": \"Project updated: analytics\"\n    }\n\n**Example error response (404):**\n\n.. code-block:: json\n\n    {\n        \"detail\": \"Project not found: nonexistent-project\"\n    }\n\nParameters\n----------\nrequest : Request\n    FastAPI request providing the database pool.\ntenant_name : str\n    Path parameter identifying the parent tenant.\nproject_name : str\n    Path parameter identifying the project to update.\nbody : UpdateProjectRequest\n    Fields to update on the project record.\n\nReturns\n-------\ndict\n    ``{\"Message\": \"Project updated: ...\"}``\n\nRaises\n------\nHTTPException (404)\n    When the tenant does not exist or when no active project\n    matches *project_name* under that tenant.\n\nSide Effects\n------------\n- Creates a new SCD2 version in ``deltashare.projects``, expiring\n  the previous current row.\n- Logs the update event at INFO level.",
         "operationId": "Tenants-update_project",
         "parameters": [
           {
@@ -6807,7 +6807,7 @@
           "Tenants"
         ],
         "summary": "Soft-delete project",
-        "description": "Expire project row (SCD2).",
+        "description": "Soft-delete a project by expiring its current SCD Type 2 row.\n\nMarks the project as deleted by setting the ``valid_to`` timestamp\non the current row in ``deltashare.projects``.  Historical versions\nare preserved for audit purposes -- no physical deletion occurs.\n\n**Example success response (200):**\n\n.. code-block:: json\n\n    {\n        \"Message\": \"Project deleted: analytics\"\n    }\n\n**Example error response (404):**\n\n.. code-block:: json\n\n    {\n        \"detail\": \"Project not found: nonexistent-project\"\n    }\n\nParameters\n----------\nrequest : Request\n    FastAPI request providing the database pool.\ntenant_name : str\n    Path parameter identifying the parent tenant.\nproject_name : str\n    Path parameter identifying the project to delete.\n\nReturns\n-------\ndict\n    ``{\"Message\": \"Project deleted: ...\"}``\n\nRaises\n------\nHTTPException (404)\n    When the tenant does not exist or when no active project\n    matches *project_name* under that tenant.\n\nSide Effects\n------------\n- Expires the current SCD2 row in ``deltashare.projects`` with\n  ``deleted_by='api'`` and a deletion reason.\n- Logs the soft-delete event at INFO level.",
         "operationId": "Tenants-delete_project",
         "parameters": [
           {
@@ -6848,233 +6848,6 @@
                 "example": {
                   "detail": "Project not found: my-project"
                 }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "apimSubscriptionKey": [],
-            "workspaceUrl": []
-          }
-        ]
-      }
-    },
-    "/api/workflow/sharepack/upload_and_validate": {
-      "post": {
-        "tags": [
-          "Workflow"
-        ],
-        "summary": "Upload and validate share pack for provisioning",
-        "description": "Upload and validate a share pack configuration file (YAML or Excel) for provisioning.\n\nReturns 202 Accepted - processing happens asynchronously via Azure Storage Queue.",
-        "operationId": "Workflow-upload_and_validate_sharepack",
-        "requestBody": {
-          "content": {
-            "multipart/form-data": {
-              "schema": {
-                "$ref": "#/components/schemas/Body_Workflow-upload_and_validate_sharepack"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "202": {
-            "description": "Share pack uploaded, validated, and queued for provisioning",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SharePackUploadResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid file format or validation error"
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "apimSubscriptionKey": [],
-            "workspaceUrl": []
-          }
-        ]
-      }
-    },
-    "/api/workflow/sharepack/{share_pack_id}": {
-      "get": {
-        "tags": [
-          "Workflow"
-        ],
-        "summary": "Get share pack status",
-        "description": "Get current status of a share pack by ID.",
-        "operationId": "Workflow-get_sharepack_status",
-        "parameters": [
-          {
-            "name": "share_pack_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Share Pack Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Share pack found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SharePackStatusResponse"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Share pack not found"
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "apimSubscriptionKey": [],
-            "workspaceUrl": []
-          }
-        ]
-      }
-    },
-    "/api/workflow/health": {
-      "get": {
-        "tags": [
-          "Workflow"
-        ],
-        "summary": "Workflow system health check",
-        "description": "Check workflow system health.\n\nVerifies:\n- Database connection\n- Queue connection\n- Database schema (table count)",
-        "operationId": "Workflow-workflow_health",
-        "responses": {
-          "200": {
-            "description": "Workflow system is healthy",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WorkflowHealthResponse"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "apimSubscriptionKey": [],
-            "workspaceUrl": []
-          }
-        ]
-      }
-    },
-    "/api/workflow/tenant/upload": {
-      "post": {
-        "tags": [
-          "Workflow"
-        ],
-        "summary": "Upload and Validate tenant pack for onboarding",
-        "description": "Upload and Validate tenant pack for onboarding.",
-        "operationId": "Workflow-upload_tenant_onboarding",
-        "requestBody": {
-          "content": {
-            "multipart/form-data": {
-              "schema": {
-                "$ref": "#/components/schemas/Body_Workflow-upload_tenant_onboarding"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "202": {
-            "description": "Tenant pack uploaded, validated, and queued for processing",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid file format or validation error"
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "apimSubscriptionKey": [],
-            "workspaceUrl": []
-          }
-        ]
-      }
-    },
-    "/api/workflow/tenant/{tenant_pack_id}": {
-      "get": {
-        "tags": [
-          "Workflow"
-        ],
-        "summary": "Get tenant pack status",
-        "description": "Get status of a tenant onboarding upload by tenant_pack_id.",
-        "operationId": "Workflow-get_tenant_pack_status",
-        "parameters": [
-          {
-            "name": "tenant_pack_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Tenant Pack Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
               }
             }
           },
@@ -7163,7 +6936,7 @@
             },
             "type": "array",
             "title": "Email Notification Type",
-            "description": "Event types to notify on: 'on_success', 'on_start', 'on_failure' (default: ['on_failure', 'on_start'])"
+            "description": "Event types to notify on: 'on_success', 'on_start', 'on_failure'. Default when omitted: all three."
           }
         },
         "type": "object",
@@ -7171,9 +6944,10 @@
           "email_notifications"
         ],
         "title": "AddJobNotificationsRequest",
-        "description": "Request model for adding or updating notifications on an existing job.\n\nCan be used to:\n- Add new recipients with specified event types\n- Change event types for existing recipients (re-submit with new types)\n\nArgs:\n    email_notifications: List of email addresses or AD group names\n    email_notification_type: Event types to notify on (default: [\"on_failure\", \"on_start\"])",
+        "description": "Request model for adding or updating notifications on an existing job.\n\nCan be used to:\n- Add new recipients with specified event types\n- Change event types for existing recipients (re-submit with new types)\n\nArgs:\n    email_notifications: List of email addresses or AD group names\n    email_notification_type: Event types to notify on (default: on_success, on_failure, on_start)",
         "example": {
           "email_notification_type": [
+            "on_success",
             "on_failure",
             "on_start"
           ],
@@ -7207,6 +6981,24 @@
         "title": "AuthenticationType",
         "description": "The delta sharing authentication type."
       },
+      "AutoFullRefreshPolicy": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "min_interval_hours": {
+            "title": "Min Interval Hours",
+            "type": "integer",
+            "nullable": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "title": "AutoFullRefreshPolicy"
+      },
       "AutoScaleModel": {
         "properties": {
           "min_workers": {
@@ -7235,7 +7027,12 @@
         },
         "type": "object",
         "title": "AutoScaleModel",
-        "description": "Autoscale configuration for DLT pipeline clusters."
+        "description": "Autoscale configuration for DLT pipeline clusters.",
+        "example": {
+          "max_workers": 5,
+          "min_workers": 1,
+          "mode": "ENHANCED"
+        }
       },
       "AwsAttributes": {
         "properties": {
@@ -7335,36 +7132,6 @@
         "title": "AzureAvailability",
         "description": "Availability type used for all subsequent nodes past the `first_on_demand` ones. Note: If\n`first_on_demand` is zero, this availability type will be used for the entire cluster."
       },
-      "Body_Workflow-upload_and_validate_sharepack": {
-        "properties": {
-          "file": {
-            "type": "string",
-            "format": "binary",
-            "title": "File",
-            "description": "YAML or Excel share pack configuration file"
-          }
-        },
-        "type": "object",
-        "required": [
-          "file"
-        ],
-        "title": "Body_Workflow-upload_and_validate_sharepack"
-      },
-      "Body_Workflow-upload_tenant_onboarding": {
-        "properties": {
-          "file": {
-            "type": "string",
-            "format": "binary",
-            "title": "File",
-            "description": "Tenant onboarding YAML or Excel file"
-          }
-        },
-        "type": "object",
-        "required": [
-          "file"
-        ],
-        "title": "Body_Workflow-upload_tenant_onboarding"
-      },
       "ClusterConfigurationModel": {
         "properties": {
           "node_type_id": {
@@ -7418,6 +7185,15 @@
         },
         "type": "object",
         "title": "ConnectionParameters"
+      },
+      "ConnectorType": {
+        "type": "string",
+        "enum": [
+          "CDC",
+          "QUERY_BASED"
+        ],
+        "title": "ConnectorType",
+        "description": "For certain database sources LakeFlow Connect offers both query based and cdc ingestion,\nConnectorType can bse used to convey the type of ingestion. If connection_name is provided for\ndatabase sources, we default to Query Based ingestion"
       },
       "CreateCatalogRequest": {
         "properties": {
@@ -7755,7 +7531,20 @@
           "project_name"
         ],
         "title": "CreateProjectRequest",
-        "description": "Request body for creating a project under a tenant."
+        "description": "Request body for creating a project under a tenant.",
+        "example": {
+          "approver": [
+            "manager@jll.com",
+            "director@jll.com"
+          ],
+          "client": "Acme Corporation",
+          "configurator": [
+            "data.engineer@jll.com"
+          ],
+          "description": "Quarterly financial data share for Acme Corp analytics team",
+          "project_name": "Q1 Financial Reporting",
+          "requestor_email": "john.doe@jll.com"
+        }
       },
       "CreateScheduleRequest": {
         "properties": {
@@ -7839,7 +7628,11 @@
           "workspace_url"
         ],
         "title": "CreateTenantRegionRequest",
-        "description": "Request body for creating a tenant region mapping."
+        "description": "Request body for creating a tenant region mapping.",
+        "example": {
+          "region": "AM",
+          "workspace_url": "https://adb-1234567890123456.7.azuredatabricks.net"
+        }
       },
       "CreateTenantRequest": {
         "properties": {
@@ -7903,7 +7696,26 @@
           "tenant_name"
         ],
         "title": "CreateTenantRequest",
-        "description": "Request body for creating a new tenant."
+        "description": "Request body for creating a new tenant.",
+        "example": {
+          "configurator_team": [
+            "data-eng-team@jll.com",
+            "jane.smith@jll.com"
+          ],
+          "executive_team": [
+            "vp.data@acme.com",
+            "cto@acme.com"
+          ],
+          "requestor_email": "john.doe@jll.com",
+          "short_name": "ACME",
+          "source_workspace_ids": [
+            "1234567890123456"
+          ],
+          "source_workspace_urls": [
+            "https://adb-1234567890123456.7.azuredatabricks.net"
+          ],
+          "tenant_name": "Acme Corporation"
+        }
       },
       "CronTrigger": {
         "properties": {
@@ -7920,6 +7732,29 @@
         },
         "type": "object",
         "title": "CronTrigger"
+      },
+      "DataStagingOptions": {
+        "properties": {
+          "catalog_name": {
+            "type": "string",
+            "title": "Catalog Name"
+          },
+          "schema_name": {
+            "type": "string",
+            "title": "Schema Name"
+          },
+          "volume_name": {
+            "title": "Volume Name",
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "catalog_name",
+          "schema_name"
+        ],
+        "title": "DataStagingOptions"
       },
       "DayOfWeek": {
         "type": "string",
@@ -8104,6 +7939,10 @@
             "type": "string",
             "nullable": true
           },
+          "effective_publishing_mode": {
+            "$ref": "#/components/schemas/PublishingMode",
+            "nullable": true
+          },
           "health": {
             "$ref": "#/components/schemas/GetPipelineResponseHealth",
             "nullable": true
@@ -8234,6 +8073,18 @@
           "connection_name": {
             "title": "Connection Name",
             "type": "string",
+            "nullable": true
+          },
+          "connector_type": {
+            "$ref": "#/components/schemas/ConnectorType",
+            "nullable": true
+          },
+          "data_staging_options": {
+            "$ref": "#/components/schemas/DataStagingOptions",
+            "nullable": true
+          },
+          "full_refresh_window": {
+            "$ref": "#/components/schemas/OperationTimeWindow",
             "nullable": true
           },
           "ingest_from_uc_foreign_catalog": {
@@ -8581,7 +8432,11 @@
         },
         "type": "object",
         "title": "MergeJobAutoScaleModel",
-        "description": "Autoscale configuration for merge job clusters."
+        "description": "Autoscale configuration for merge job clusters.",
+        "example": {
+          "max_workers": 5,
+          "min_workers": 1
+        }
       },
       "MergeJobClusterConfigModel": {
         "properties": {
@@ -8722,6 +8577,32 @@
         },
         "type": "object",
         "title": "Notifications"
+      },
+      "OperationTimeWindow": {
+        "properties": {
+          "start_hour": {
+            "type": "integer",
+            "title": "Start Hour"
+          },
+          "days_of_week": {
+            "title": "Days Of Week",
+            "items": {
+              "$ref": "#/components/schemas/DayOfWeek"
+            },
+            "type": "array",
+            "nullable": true
+          },
+          "time_zone_id": {
+            "title": "Time Zone Id",
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "start_hour"
+        ],
+        "title": "OperationTimeWindow"
       },
       "Partition": {
         "properties": {
@@ -9231,6 +9112,11 @@
             },
             "type": "array",
             "nullable": true
+          },
+          "environment_version": {
+            "title": "Environment Version",
+            "type": "string",
+            "nullable": true
           }
         },
         "type": "object",
@@ -9332,6 +9218,15 @@
         "type": "object",
         "title": "PrivilegeAssignment"
       },
+      "PublishingMode": {
+        "type": "string",
+        "enum": [
+          "DEFAULT_PUBLISHING_MODE",
+          "LEGACY_PUBLISHING_MODE"
+        ],
+        "title": "PublishingMode",
+        "description": "Enum representing the publishing mode of a pipeline."
+      },
       "RecipientInfo": {
         "properties": {
           "activated": {
@@ -9376,6 +9271,11 @@
           "expiration_time": {
             "title": "Expiration Time",
             "type": "integer",
+            "nullable": true
+          },
+          "id": {
+            "title": "Id",
+            "type": "string",
             "nullable": true
           },
           "ip_access_list": {
@@ -9486,13 +9386,12 @@
             "description": "List of email addresses or AD group names to remove"
           },
           "email_notification_type": {
-            "title": "Email Notification Type",
-            "description": "Event types to remove recipients from: 'on_success', 'on_start', 'on_failure'. Omit to remove from all event types.",
             "items": {
               "type": "string"
             },
             "type": "array",
-            "nullable": true
+            "title": "Email Notification Type",
+            "description": "Event types to remove recipients from: 'on_success', 'on_start', 'on_failure'. Default when omitted: all three."
           }
         },
         "type": "object",
@@ -9500,10 +9399,12 @@
           "email_notifications"
         ],
         "title": "RemoveJobNotificationsRequest",
-        "description": "Request model for removing notifications from an existing job.\n\nWhen ``email_notification_type`` is provided, the recipients are removed\nonly from the specified event-type lists.  When omitted, the recipients\nare removed from **all** event-type lists (on_start, on_success, on_failure).\n\nArgs:\n    email_notifications: List of email addresses or AD group names to remove\n    email_notification_type: Event types to remove from (default: all types)",
+        "description": "Request model for removing notifications from an existing job.\n\nRecipients are removed from the event-type lists given by\n``email_notification_type``. When the field is omitted from the JSON body,\nthe default is all three lists (on_success, on_failure, on_start).\n\nArgs:\n    email_notifications: List of email addresses or AD group names to remove\n    email_notification_type: Event types to remove from (default: all three)",
         "example": {
           "email_notification_type": [
-            "failure"
+            "on_success",
+            "on_failure",
+            "on_start"
           ],
           "email_notifications": [
             "user@example.com",
@@ -9735,105 +9636,6 @@
         "type": "object",
         "title": "ShareInfo"
       },
-      "SharePackStatusResponse": {
-        "properties": {
-          "SharePackId": {
-            "type": "string",
-            "title": "Sharepackid"
-          },
-          "SharePackName": {
-            "type": "string",
-            "title": "Sharepackname"
-          },
-          "Status": {
-            "type": "string",
-            "title": "Status"
-          },
-          "Strategy": {
-            "type": "string",
-            "title": "Strategy"
-          },
-          "ProvisioningStatus": {
-            "type": "string",
-            "title": "Provisioningstatus"
-          },
-          "ErrorMessage": {
-            "type": "string",
-            "title": "Errormessage"
-          },
-          "RequestedBy": {
-            "type": "string",
-            "title": "Requestedby"
-          },
-          "CreatedAt": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Createdat"
-          },
-          "LastUpdated": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Lastupdated"
-          }
-        },
-        "type": "object",
-        "required": [
-          "SharePackId",
-          "SharePackName",
-          "Status",
-          "Strategy",
-          "ProvisioningStatus",
-          "ErrorMessage",
-          "RequestedBy",
-          "CreatedAt",
-          "LastUpdated"
-        ],
-        "title": "SharePackStatusResponse",
-        "description": "Share pack status details."
-      },
-      "SharePackUploadResponse": {
-        "properties": {
-          "Message": {
-            "type": "string",
-            "title": "Message"
-          },
-          "SharePackId": {
-            "type": "string",
-            "title": "Sharepackid"
-          },
-          "SharePackName": {
-            "type": "string",
-            "title": "Sharepackname"
-          },
-          "Status": {
-            "type": "string",
-            "title": "Status"
-          },
-          "ValidationErrors": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Validationerrors"
-          },
-          "ValidationWarnings": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Validationwarnings"
-          }
-        },
-        "type": "object",
-        "required": [
-          "Message",
-          "SharePackId",
-          "SharePackName",
-          "Status"
-        ],
-        "title": "SharePackUploadResponse",
-        "description": "Response after share pack upload."
-      },
       "SharedDataObject": {
         "properties": {
           "name": {
@@ -10009,6 +9811,10 @@
       },
       "TableSpecificConfig": {
         "properties": {
+          "auto_full_refresh_policy": {
+            "$ref": "#/components/schemas/AutoFullRefreshPolicy",
+            "nullable": true
+          },
           "exclude_columns": {
             "title": "Exclude Columns",
             "items": {
@@ -10276,7 +10082,18 @@
         },
         "type": "object",
         "title": "UpdateProjectRequest",
-        "description": "Request body for updating a project."
+        "description": "Request body for updating a project.",
+        "example": {
+          "approver": [
+            "senior.manager@jll.com"
+          ],
+          "configurator": [
+            "data.engineer@jll.com",
+            "devops@jll.com"
+          ],
+          "description": "Updated project scope to include EMEA regions",
+          "requestor_email": "new.lead@jll.com"
+        }
       },
       "UpdateSharePermissionsResponse": {
         "properties": {
@@ -10343,7 +10160,10 @@
           "workspace_url"
         ],
         "title": "UpdateTenantRegionRequest",
-        "description": "Request body for updating a tenant region's workspace URL."
+        "description": "Request body for updating a tenant region's workspace URL.",
+        "example": {
+          "workspace_url": "https://adb-9876543210987654.3.azuredatabricks.net"
+        }
       },
       "UpdateTenantRequest": {
         "properties": {
@@ -10398,7 +10218,23 @@
         },
         "type": "object",
         "title": "UpdateTenantRequest",
-        "description": "Request body for updating a tenant."
+        "description": "Request body for updating a tenant.",
+        "example": {
+          "configurator_team": [
+            "updated-team@jll.com"
+          ],
+          "executive_team": [
+            "new.vp@acme.com"
+          ],
+          "requestor_email": "new.owner@jll.com",
+          "short_name": "ACME-US",
+          "source_workspace_ids": [
+            "9876543210987654"
+          ],
+          "source_workspace_urls": [
+            "https://adb-9876543210987654.3.azuredatabricks.net"
+          ]
+        }
       },
       "ValidationError": {
         "properties": {
@@ -10423,6 +10259,13 @@
           "type": {
             "type": "string",
             "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
           }
         },
         "type": "object",
@@ -10445,35 +10288,6 @@
           "destination"
         ],
         "title": "VolumesStorageInfo"
-      },
-      "WorkflowHealthResponse": {
-        "properties": {
-          "Message": {
-            "type": "string",
-            "title": "Message"
-          },
-          "DatabaseConnected": {
-            "type": "boolean",
-            "title": "Databaseconnected"
-          },
-          "QueueConnected": {
-            "type": "boolean",
-            "title": "Queueconnected"
-          },
-          "TablesCount": {
-            "type": "integer",
-            "title": "Tablescount"
-          }
-        },
-        "type": "object",
-        "required": [
-          "Message",
-          "DatabaseConnected",
-          "QueueConnected",
-          "TablesCount"
-        ],
-        "title": "WorkflowHealthResponse",
-        "description": "Workflow system health check."
       },
       "WorkspaceStorageInfo": {
         "properties": {

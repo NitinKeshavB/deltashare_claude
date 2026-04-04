@@ -103,7 +103,7 @@ api_layer/
 │   ├── fixtures/                # Reusable test fixtures (8 fixture files)
 │   └── conftest.py              # Pytest configuration
 ├── sharepack_templates/         # Sample YAML templates + authoring guide
-├── version.txt                  # Version management
+├── (repo ../config.json)        # `appVersion` — single source for package/API version
 ├── Makefile                     # Development commands
 ├── run.sh                       # Task runner script
 └── README.md                    # This file
