@@ -57,12 +57,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     _deployment_env = os.getenv("ENVIRONMENT", "").strip() or None
 
-    if settings.enable_datadog_apm:
-        enable_datadog_apm(
-            dd_service=settings.dd_service,
-            dd_api_key=settings.dd_api_key or "",
-        )
-
+    # Configure logging before Datadog APM so ``apm`` stdlib records use the same stdout JSON handler.
     configure_logger(
         dd_service=settings.dd_service,
         enable_blob_logging=settings.enable_blob_logging,
@@ -82,6 +77,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         splunk_sourcetype=settings.splunk_sourcetype,
         splunk_ssl_verify=settings.splunk_ssl_verify,
     )
+
+    if settings.enable_datadog_apm:
+        enable_datadog_apm(
+            dd_service=settings.dd_service,
+            dd_api_key=settings.dd_api_key or "",
+        )
 
     logger.info(
         "Configuration loaded successfully",

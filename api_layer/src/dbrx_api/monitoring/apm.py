@@ -40,13 +40,15 @@ def enable_datadog_apm(
         os.environ["DD_API_KEY"] = api_key
 
     if not service:
-        logger.debug("DD_SERVICE not set; Datadog APM not enabled")
+        logger.warning("DD_SERVICE not set; Datadog APM not enabled")
         return False
     try:
         import ddtrace
 
         if not trace_enabled:
-            logger.debug("DD_TRACE_ENABLED=false; skipping patch_all")
+            logger.warning(
+                "DD_TRACE_ENABLED disables tracing; ddtrace.patch_all was not called (set DD_TRACE_ENABLED=true)"
+            )
             return False
         if not api_key:
             logger.warning(
@@ -56,5 +58,8 @@ def enable_datadog_apm(
         logger.info("Datadog APM enabled (ddtrace.patch_all)")
         return True
     except ImportError:
-        logger.debug("ddtrace not installed; Datadog APM not enabled.")
+        logger.warning(
+            "ddtrace is not installed; Datadog APM disabled. "
+            "Install the [datadog] optional dependency (ddtrace) in the container image."
+        )
         return False
