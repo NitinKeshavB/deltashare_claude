@@ -26,8 +26,8 @@ ROUTER_HEALTH = APIRouter(tags=["Health"])
                         "status": "healthy",
                         "timestamp": "2026-01-05T12:00:00+00:00",
                         "service": "Delta Share API",
-                        "version": "0.0.2",
-                        "build_marker": "2026-04-04-A",
+                        "version": "v1",
+                        "build_marker": "2026-04-05-A",
                         "git_sha": "abc123def",
                         "workspace_url": "https://adb-0000000000000000.0.azuredatabricks.net",
                     }

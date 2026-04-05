@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import pytest
-
 from dbrx_api.workflow.email.email_service import _resolve_d2o_event_style
 from dbrx_api.workflow.email.email_service import build_d2o_activation_email
-
 
 _LABELS = {
     "NEW": ("New Recipient Created", "&#127381; NEW", "#16a34a", "#f0fdf4", "#bbf7d0"),

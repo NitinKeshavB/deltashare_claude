@@ -96,9 +96,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         datadog_ddtrace_patched=datadog_ddtrace_patched,
     )
 
-    # Deploy fingerprint for logs/health: override with App Setting DELTASHARE_BUILD_MARKER, else bump default below.
-    _BUILD_MARKER_DEFAULT = "2026-04-04-A"
-    BUILD_MARKER = os.environ.get("DELTASHARE_BUILD_MARKER", "").strip() or _BUILD_MARKER_DEFAULT
+    # Log startup (workspace URL is per-request via X-Workspace-URL header).
+    # Bump this string on each deploy you want to verify; optional override: DELTASHARE_BUILD_MARKER App Setting.
+    _build_default = "2026-04-05-A"
+    BUILD_MARKER = (os.environ.get("DELTASHARE_BUILD_MARKER") or _build_default).strip() or _build_default
 
     # App version: ``api_layer/version.txt`` (see ``dbrx_api.version_info``).
     _VERSION = read_app_version()
