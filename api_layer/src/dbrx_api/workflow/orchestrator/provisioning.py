@@ -122,7 +122,9 @@ def validate_sharepack_config(config: Dict[str, Any]) -> None:
     2. Recipients: each has non-empty name; type D2D or D2O; D2D has recipient_databricks_org (no recipient_ips); D2O no recipient_databricks_org; contact email valid if set; token_expiry >= 0; no duplicate names
     3. Shares: each has non-empty name; if pipelines or jobs present, delta_share with ext_catalog_name and ext_schema_name; recipients a list
     4. When share_assets are specified: every asset must have a pipeline OR job covering it (exact 3-tier, 2-tier schema prefix, or object_overrides)
-    5. Every non-continuous pipeline must have schedule info (cron/timezone or continuous)
+    5. Every non-continuous pipeline must have schedule info (cron/timezone or continuous), except
+       ``schedule.action: remove`` (any strategy) or ``schedule.action: pause`` (UPDATE only — NEW
+       must provision cron first, then pause via UPDATE)
     6. Share asset strings are non-empty qualified names (no empty segments)
 
     Args:
@@ -305,8 +307,20 @@ def validate_sharepack_config(config: Dict[str, Any]) -> None:
 
                 schedule = pipe.get("schedule")
 
-                if isinstance(schedule, dict) and schedule.get("action") == "remove":
-                    continue
+                if isinstance(schedule, dict):
+                    _sched_action = str(schedule.get("action") or "").strip().lower()
+                    if _sched_action == "remove":
+                        continue
+                    if _sched_action == "pause":
+                        if _strategy == "UPDATE":
+                            continue
+                        if _strategy == "NEW":
+                            raise ValueError(
+                                f"Pipeline '{pipeline_name}' in share '{share_name}': NEW strategy cannot use "
+                                "schedule with only action: pause without cron/timezone. "
+                                "Create the pipeline with schedule.cron and schedule.timezone first, "
+                                "then use an UPDATE share pack with schedule.action: pause to pause the schedule."
+                            )
 
                 is_continuous = False
                 has_cron = False
@@ -421,7 +435,7 @@ def validate_field_values(config: Dict[str, Any]) -> None:
       - description: max 4096 characters
       - Tag keys: alphanumeric, underscores, dots, hyphens; max 255 chars
       - Tag values: max 1000 chars
-      - schedule.action: must be "remove" when present
+      - schedule.action: must be "remove" or "pause" when present (other values rejected in preflight)
 
     Pipeline checks:
       - name_prefix: no spaces, dots, slashes, or control characters
@@ -3340,8 +3354,12 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                     error_message=str(e),
                     created_resources=created_resources,
                 )
-            except Exception:
-                pass
+            except Exception as notify_err:
+                logger.warning(
+                    "Failed to send share pack failure email (post-refresh): {}",
+                    notify_err,
+                    exc_info=True,
+                )
             raise
 
         # ── PRE-REFRESH FAILURE: Full rollback (Databricks + DB) ─────────
@@ -3357,8 +3375,12 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                 [],
                 error_message=str(e),
             )
-        except Exception:
-            pass
+        except Exception as notify_err:
+            logger.warning(
+                "Failed to send share pack failure email (pre-refresh): {}",
+                notify_err,
+                exc_info=True,
+            )
         logger.error(f"Provisioning failed for {share_pack_id}: {e}", exc_info=True)
         logger.warning(f"Resources created before failure: {created_resources}")
 

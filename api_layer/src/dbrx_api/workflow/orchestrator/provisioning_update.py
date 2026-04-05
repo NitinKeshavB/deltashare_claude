@@ -1035,8 +1035,12 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                     error_message=str(e),
                     created_resources=updated_resources,
                 )
-            except Exception:
-                pass
+            except Exception as notify_err:
+                logger.warning(
+                    "Failed to send share pack failure email (post-refresh): {}",
+                    notify_err,
+                    exc_info=True,
+                )
             raise
 
         # ── PRE-REFRESH FAILURE: Full rollback (Databricks + DB) ─────────
@@ -1052,8 +1056,12 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
                 [],
                 error_message=str(e),
             )
-        except Exception:
-            pass
+        except Exception as notify_err:
+            logger.warning(
+                "Failed to send share pack failure email (pre-refresh): {}",
+                notify_err,
+                exc_info=True,
+            )
         logger.error(f"Update failed for {share_pack_id}: {e}", exc_info=True)
         logger.warning(f"Resources updated before failure: {updated_resources}")
 

@@ -12,8 +12,11 @@ from uuid import UUID
 from uuid import uuid4
 
 import asyncpg
+from dbrx_api.monitoring.structured_log import get_module_logger
 from dbrx_api.workflow.db.repository_base import BaseRepository
 from dbrx_api.workflow.db.scd2 import _normalize_row
+
+logger = get_module_logger(__name__)
 
 
 def _ensure_list(val):
