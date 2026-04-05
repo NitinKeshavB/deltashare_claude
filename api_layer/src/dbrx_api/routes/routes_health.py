@@ -3,11 +3,11 @@
 from datetime import datetime
 from datetime import timezone
 
+from dbrx_api.monitoring.structured_log import get_module_logger
 from fastapi import APIRouter
 from fastapi import Request
 from fastapi import status
 from fastapi.responses import JSONResponse
-from dbrx_api.monitoring.structured_log import get_module_logger
 
 logger = get_module_logger(__name__)
 
@@ -27,7 +27,7 @@ ROUTER_HEALTH = APIRouter(tags=["Health"])
                         "timestamp": "2026-01-05T12:00:00+00:00",
                         "service": "Delta Share API",
                         "version": "v1",
-                        "build_marker": "2026-04-05-A",
+                        "build_marker": "2026-04-06-A",
                         "git_sha": "abc123def",
                         "workspace_url": "https://adb-0000000000000000.0.azuredatabricks.net",
                     }

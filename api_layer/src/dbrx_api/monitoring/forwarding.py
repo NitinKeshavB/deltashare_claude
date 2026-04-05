@@ -14,9 +14,7 @@ _formatter = StructuredFormatter()
 _SPLUNK_EXCLUDED_LOGGERS = {
     "uvicorn.access",
 }
-_SPLUNK_ALLOWED_LOGGER_PREFIXES = (
-    "dbrx_api",
-)
+_SPLUNK_ALLOWED_LOGGER_PREFIXES = ("dbrx_api",)
 _SPLUNK_SKIP_PREFIXES = (
     "dbrx_api.monitoring.splunk",
     "dbrx_api.monitoring.forwarding",

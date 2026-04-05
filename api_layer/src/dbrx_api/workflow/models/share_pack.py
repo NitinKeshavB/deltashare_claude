@@ -12,7 +12,10 @@ from typing import List
 from typing import Optional
 from typing import Union
 
+from dbrx_api.jobs.email_notification_types import normalize_email_notification_types
+from dbrx_api.jobs.email_notification_types import normalize_notification_dict_keys
 from dbrx_api.monitoring.structured_log import get_class_logger
+from dbrx_api.workflow.pipeline_continuous import pipeline_effective_continuous_from_parts
 from pydantic import BaseModel
 from pydantic import Field
 from pydantic import field_validator
@@ -233,11 +236,16 @@ class RecipientConfig(BaseModel):
 
     @field_validator("recipient")
     @classmethod
-    def validate_recipient_email(cls, v: str) -> str:
-        """Validate recipient email."""
-        if "@" not in v:
-            raise ValueError(f"Invalid recipient email: {v}")
-        return v
+    def validate_recipient_email(cls, v: Optional[str]) -> Optional[str]:
+        """Validate recipient email when provided; allow omitted/empty for D2O."""
+        if v is None:
+            return None
+        stripped = v.strip()
+        if not stripped:
+            return None
+        if "@" not in stripped:
+            raise ValueError(f"Invalid recipient email: {stripped}")
+        return stripped
 
     @field_validator("token_expiry")
     @classmethod

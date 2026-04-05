@@ -8,8 +8,8 @@ For MVP, this is a simplified stub that logs steps without calling Databricks AP
 from typing import Any
 from typing import Dict
 
-from dbrx_api.workflow.orchestrator.status_tracker import StatusTracker
 from dbrx_api.monitoring.structured_log import get_module_logger
+from dbrx_api.workflow.orchestrator.status_tracker import StatusTracker
 
 logger = get_module_logger(__name__)
 

@@ -17,6 +17,7 @@ from dbrx_api.dltshr.recipient import revoke_recipient_ip
 from dbrx_api.dltshr.recipient import rotate_recipient_token
 from dbrx_api.dltshr.recipient import update_recipient_description
 from dbrx_api.dltshr.recipient import update_recipient_expiration_time
+from dbrx_api.monitoring.structured_log import get_module_logger
 from dbrx_api.schemas.schemas import GetRecipientsQueryParams
 from dbrx_api.schemas.schemas import GetRecipientsResponse
 from fastapi import APIRouter
@@ -27,7 +28,6 @@ from fastapi import Request
 from fastapi import Response
 from fastapi import status
 from fastapi.responses import JSONResponse
-from dbrx_api.monitoring.structured_log import get_module_logger
 
 logger = get_module_logger(__name__)
 

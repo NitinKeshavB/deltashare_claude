@@ -28,6 +28,7 @@ from dbrx_api.jobs.dbrx_schedule import create_schedule_for_pipeline
 from dbrx_api.jobs.dbrx_schedule import list_schedules
 from dbrx_api.jobs.dbrx_schedule import update_schedule_for_pipeline
 from dbrx_api.jobs.dbrx_schedule import update_timezone_for_schedule
+from dbrx_api.monitoring.structured_log import get_module_logger
 from dbrx_api.workflow.db.repository_activation_token import RecipientActivationTokenRepository
 from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
 from dbrx_api.workflow.db.repository_recipient import RecipientRepository
@@ -61,7 +62,7 @@ from dbrx_api.workflow.orchestrator.share_flow import _rollback_shares
 from dbrx_api.workflow.orchestrator.share_flow import apply_share_tags
 from dbrx_api.workflow.orchestrator.share_flow import ensure_shares
 from dbrx_api.workflow.orchestrator.status_tracker import StatusTracker
-from dbrx_api.monitoring.structured_log import get_module_logger
+from dbrx_api.workflow.pipeline_continuous import normalize_sharepack_config_pipelines
 
 logger = get_module_logger(__name__)
 

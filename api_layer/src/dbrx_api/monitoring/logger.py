@@ -163,7 +163,8 @@ def configure_logger(
     if token_ok:
         try:
             from dbrx_api.monitoring.forwarding import install_splunk_forwarder
-            from dbrx_api.monitoring.splunk import initialize_splunk_logger, resolve_splunk_hec_source
+            from dbrx_api.monitoring.splunk import initialize_splunk_logger
+            from dbrx_api.monitoring.splunk import resolve_splunk_hec_source
 
             _hec_source = resolve_splunk_hec_source(
                 splunk_source,

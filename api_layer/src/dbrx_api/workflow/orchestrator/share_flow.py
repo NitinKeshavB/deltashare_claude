@@ -24,8 +24,8 @@ from dbrx_api.dltshr.share import get_shares
 from dbrx_api.dltshr.share import remove_recipients_from_share
 from dbrx_api.dltshr.share import revoke_data_object_from_share
 from dbrx_api.dltshr.share import update_share_description
-from dbrx_api.workflow.orchestrator.job_flow import _derive_target_asset
 from dbrx_api.monitoring.structured_log import get_module_logger
+from dbrx_api.workflow.orchestrator.job_flow import _derive_target_asset
 
 logger = get_module_logger(__name__)
 

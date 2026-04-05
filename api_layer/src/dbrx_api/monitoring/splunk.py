@@ -139,9 +139,7 @@ class SplunkLogger:
             self._update_stat("dropped_total")
             self._set_stat("last_error", "loop_not_running")
 
-    async def _post_batch(
-        self, session, batch: list[dict[str, Any]], timeout, headers
-    ) -> tuple[bool, str | None]:
+    async def _post_batch(self, session, batch: list[dict[str, Any]], timeout, headers) -> tuple[bool, str | None]:
         payload = "\n".join(json.dumps({"event": event}) for event in batch)
         async with session.post(
             self._server_uri,
@@ -191,8 +189,7 @@ class SplunkLogger:
                     self._set_stat("last_success_ts", int(time.time()))
                     return True
                 if error_msg and (
-                    "status=429" in error_msg
-                    or any(f"status={s}" in error_msg for s in RETRYABLE_HEC_STATUSES)
+                    "status=429" in error_msg or any(f"status={s}" in error_msg for s in RETRYABLE_HEC_STATUSES)
                 ):
                     if attempt < MAX_HEC_RETRIES:
                         await asyncio.sleep(0.1 * (2 ** (attempt - 1)))

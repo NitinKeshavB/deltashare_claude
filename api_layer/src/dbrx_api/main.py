@@ -13,6 +13,7 @@ from dbrx_api.errors import handle_pydantic_validation_errors
 from dbrx_api.monitoring.apm import enable_datadog_apm
 from dbrx_api.monitoring.logger import configure_logger
 from dbrx_api.monitoring.request_context import RequestContextMiddleware
+from dbrx_api.monitoring.structured_log import get_module_logger
 from dbrx_api.routes.routes_catalog import ROUTER_CATALOG
 from dbrx_api.routes.routes_health import ROUTER_HEALTH
 from dbrx_api.routes.routes_jobs import ROUTER_DBRX_JOBS
@@ -28,7 +29,6 @@ from fastapi import FastAPI
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import HTMLResponse
 from fastapi.routing import APIRoute
-from dbrx_api.monitoring.structured_log import get_module_logger
 
 logger = get_module_logger(__name__)
 
@@ -98,7 +98,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # Log startup (workspace URL is per-request via X-Workspace-URL header).
     # Bump this string on each deploy you want to verify; optional override: DELTASHARE_BUILD_MARKER App Setting.
-    _build_default = "2026-04-05-A"
+    _build_default = "2026-04-06-A"
     BUILD_MARKER = (os.environ.get("DELTASHARE_BUILD_MARKER") or _build_default).strip() or _build_default
 
     # App version: ``api_layer/version.txt`` (see ``dbrx_api.version_info``).
