@@ -6,7 +6,6 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
-
 from dbrx_api.workflow.email.sharepack_notifier import _dedupe_emails_preserve_order
 from dbrx_api.workflow.email.sharepack_notifier import notify_sharepack_result
 from dbrx_api.workflow.queue.queue_consumer import fail_share_pack_unknown_strategy
