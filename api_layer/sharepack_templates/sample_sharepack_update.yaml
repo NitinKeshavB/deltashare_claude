@@ -332,8 +332,11 @@ share:
   # ════════════════════════════════════════════════════════════════════════════
   # Demonstrates:
   #   - Pipeline with schedule: {action: remove}
-  #   - This sets schedule_type = "PAUSED" in DB (not "NONE")
-  #   - The pipeline continues to exist but its schedule is removed
+  #   - DB schedule_type = "DELETED"; cron/timezone retained from last schedule
+  #   - The pipeline continues to exist but its Databricks schedule job(s) are deleted
+  #
+  #   - schedule: {action: pause} pauses the Databricks schedule (cron retained); DB schedule_type = "PAUSED"
+  #   - If no schedule exists, pause → DB NO_SCHEDULE + warning
 
   - name: streaming_ingest_share
 
@@ -342,10 +345,10 @@ share:
       ext_schema_name: stream_data
 
     pipelines:
-      # Remove the schedule from this pipeline (pipeline stays, schedule paused):
+      # Remove Databricks schedule jobs; domain DB marks schedule DELETED, keeps last cron/tz:
       - name_prefix: "scd2_event_stream"
         source_asset: "main_catalog.events.user_activity"
         scd_type: "2"
         key_columns: "event_id"
         schedule:
-          action: remove                           # Removes schedule, sets DB to PAUSED
+          action: remove

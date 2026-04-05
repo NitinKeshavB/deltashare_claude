@@ -113,7 +113,7 @@ class JobConfig(BaseModel):
     object_overrides: List[ObjectOverride] = Field(default_factory=list)  # Per-object config for schema jobs
 
     # Schedule (same format as PipelineConfig)
-    schedule: Optional[Union["CronSchedule", str, Dict[str, Any]]] = None
+    schedule: Optional[Union["CronSchedule", str, Dict[str, Any]]] = None  # noqa: F821
 
     # Notifications — APPEND-ONLY: merges with existing, never replaces
     notification: List[str] = Field(default_factory=list)  # Email/AD group list
@@ -234,11 +234,11 @@ class JobConfig(BaseModel):
                 "Use a cron schedule dict: {cron: '...', timezone: '...'}"
             )
         if isinstance(v, dict):
-            # Allow {cron: "...", timezone: "..."} or {action: "remove"}
+            # Allow {cron: "...", timezone: "..."} or {action: "remove"|"pause"}
             if "action" in v:
                 action = str(v["action"]).strip().lower()
-                if action != "remove":
-                    raise ValueError(f"Invalid schedule.action '{action}'. Only 'remove' is supported.")
+                if action not in ("remove", "pause"):
+                    raise ValueError(f"Invalid schedule.action '{action}'. Only 'remove' or 'pause' is supported.")
             elif "cron" not in v:
                 raise ValueError("Schedule dict must contain 'cron' key or 'action' key")
         return v

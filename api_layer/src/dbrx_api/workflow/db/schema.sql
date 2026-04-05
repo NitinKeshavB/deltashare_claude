@@ -444,7 +444,7 @@ CREATE TABLE IF NOT EXISTS deltashare.pipelines (
     target_table            VARCHAR(500) NOT NULL,            -- Fully qualified target (catalog.schema.table)
     scd_type                VARCHAR(20) DEFAULT '2',          -- 1, 2, or full_refresh
     key_columns             VARCHAR(500),                     -- Comma-separated, required for SCD2
-    schedule_type           VARCHAR(20) NOT NULL,             -- CRON | CONTINUOUS | PAUSED | DELETED
+    schedule_type           VARCHAR(20) NOT NULL,             -- CRON | CONTINUOUS | PAUSED | DELETED | NO_SCHEDULE
     cron_expression         VARCHAR(100),
     cron_timezone           VARCHAR(100) DEFAULT 'UTC',
     notification_list       JSONB DEFAULT '{}'::jsonb,        -- {"on_start": [...], "on_success": [...], "on_failure": [...]}

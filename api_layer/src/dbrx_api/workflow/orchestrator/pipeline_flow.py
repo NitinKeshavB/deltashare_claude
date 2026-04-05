@@ -37,6 +37,7 @@ from dbrx_api.jobs.dbrx_schedule import add_schedule_notifications
 from dbrx_api.jobs.dbrx_schedule import create_schedule_for_pipeline
 from dbrx_api.jobs.dbrx_schedule import delete_schedule_for_pipeline
 from dbrx_api.jobs.dbrx_schedule import list_schedules
+from dbrx_api.jobs.dbrx_schedule import pause_schedule
 from dbrx_api.jobs.dbrx_schedule import remove_schedule_notifications
 from dbrx_api.jobs.dbrx_schedule import update_schedule_for_pipeline
 from dbrx_api.jobs.dbrx_schedule import update_schedule_tags
@@ -52,6 +53,7 @@ from dbrx_api.workflow.db.pipeline_notification_structured import pipeline_notif
 from dbrx_api.workflow.db.pipeline_notification_structured import structured_dict_to_pipeline_notifications
 from dbrx_api.workflow.db.pipeline_notification_structured import union_notification_structured
 from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
+from dbrx_api.workflow.enums import ScheduleType
 from dbrx_api.workflow.orchestrator.share_flow import _assets_to_objects_dict
 from dbrx_api.workflow.orchestrator.share_flow import classify_single_asset_for_share_add
 from dbrx_api.workflow.pipeline_continuous import pipeline_effective_continuous
@@ -467,7 +469,7 @@ async def _recover_schedule_from_db(
             cron = rec.get("cron_expression", "").strip()
             tz = rec.get("cron_timezone") or rec.get("timezone") or "UTC"
             stype = rec.get("schedule_type")
-            if cron and stype in ("CRON", "CONTINUOUS"):
+            if cron and stype in ("CRON", "CONTINUOUS", "PAUSED", "DELETED", "NO_SCHEDULE"):
                 logger.info(f"Pipeline '{pipeline_name}': found active schedule in DB " f"(cron='{cron}', tz='{tz}')")
                 return cron, tz
 
@@ -479,7 +481,7 @@ async def _recover_schedule_from_db(
                     cron = (version.get("cron_expression") or "").strip()
                     tz = version.get("cron_timezone") or version.get("timezone") or "UTC"
                     vstype = version.get("schedule_type")
-                    if cron and vstype in ("CRON", "CONTINUOUS"):
+                    if cron and vstype in ("CRON", "CONTINUOUS", "PAUSED", "DELETED", "NO_SCHEDULE"):
                         logger.info(
                             f"Pipeline '{pipeline_name}': found historical schedule in DB "
                             f"(version={version.get('version')}, cron='{cron}', tz='{tz}')"
@@ -489,6 +491,17 @@ async def _recover_schedule_from_db(
         logger.warning(f"Pipeline '{pipeline_name}': failed to recover schedule from DB: {e}")
 
     return "", ""
+
+
+def _cron_timezone_from_schedule_jobs(schedules: List[Dict[str, Any]]) -> Tuple[str, str]:
+    """Extract quartz cron and timezone from the first cron-backed schedule job."""
+    for sched in schedules or []:
+        cs = sched.get("cron_schedule") or {}
+        expr = (cs.get("cron_expression") or "").strip()
+        if expr:
+            tz = str(cs.get("timezone") or "UTC").strip() or "UTC"
+            return expr, tz
+    return "", "UTC"
 
 
 async def _recover_notifications_from_db(
@@ -1045,12 +1058,14 @@ async def _update_pipeline_and_schedule(
     created_resources: Dict[str, List],
     pipeline_repo: Optional[PipelineRepository] = None,
     workflow_pipeline_id: Optional[UUID] = None,
+    pipeline_compute_migration_warnings: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Update existing pipeline configuration and schedule; return db_entry for deferred DB write.
 
     Args:
         pipeline_id: Databricks pipeline id (SDK ``existing.pipeline_id``), not the workflow UUID.
         workflow_pipeline_id: Domain SCD2 key for ``persist_pipelines_to_db`` when known.
+        pipeline_compute_migration_warnings: Optional list for user-visible schedule/pause warnings.
     """
     existing = get_pipeline_by_name(
         dltshr_workspace_url=workspace_url,
@@ -1163,7 +1178,7 @@ async def _update_pipeline_and_schedule(
     desired_continuous = pipeline_effective_continuous(pipeline_config)
     raw_schedule = pipeline_config.get("schedule")
     schedule_being_removed = desired_continuous or (
-        isinstance(raw_schedule, dict) and raw_schedule.get("action") == "remove"
+        isinstance(raw_schedule, dict) and str(raw_schedule.get("action") or "").strip().lower() == "remove"
     )
     effective_notification_emails: list[str] = []
     structured_notifications_for_db: Optional[Dict[str, List[str]]] = None
@@ -1540,10 +1555,145 @@ async def _update_pipeline_and_schedule(
             )
         return row
 
+    # ── Explicit schedule pause: schedule={action: pause} ───────────────────
+    if isinstance(raw_schedule, dict) and str(raw_schedule.get("action") or "").strip().lower() == "pause":
+        pause_schedules = list_schedules(dltshr_workspace_url=workspace_url, pipeline_id=pipeline_id)
+        kept_cron, kept_tz = _cron_timezone_from_schedule_jobs(pause_schedules)
+        if not kept_cron and pipeline_repo is not None:
+            db_cron, db_tz = await _recover_schedule_from_db(pipeline_name, pipeline_repo)
+            if db_cron:
+                kept_cron, kept_tz = db_cron, db_tz
+
+        source_asset = _resolve_source_asset(pipeline_config, pipeline_name)
+        target_asset = pipeline_config.get("target_asset") or source_asset.split(".")[-1]
+
+        if not pause_schedules:
+            warn_msg = (
+                f"Pipeline '{pipeline_name}': schedule.action=pause requested but no Databricks schedule "
+                "job exists for this pipeline. schedule_type set to NO_SCHEDULE in the database; "
+                "cron/timezone retained from prior state when available."
+            )
+            logger.warning(warn_msg)
+            if pipeline_compute_migration_warnings is not None:
+                pipeline_compute_migration_warnings.append(warn_msg)
+
+            _post_pause_empty = get_pipeline_by_name(
+                dltshr_workspace_url=workspace_url,
+                pipeline_name=pipeline_name,
+            )
+            if _post_pause_empty and _post_pause_empty.spec:
+                _live_tags_pe = _extract_tags_from_spec(_post_pause_empty.spec) or {}
+                if _live_tags_pe or effective_tags:
+                    effective_tags = {**_live_tags_pe, **effective_tags}
+                if structured_notifications_for_db is None and not effective_notification_emails:
+                    _lr_pe: list[str] = []
+                    if getattr(_post_pause_empty.spec, "notifications", None):
+                        for _n in _post_pause_empty.spec.notifications:
+                            _lr_pe.extend(getattr(_n, "email_recipients", None) or [])
+                    if _lr_pe:
+                        effective_notification_emails = list(dict.fromkeys(_lr_pe))
+
+            if structured_notifications_for_db is not None:
+                pause_notif_struct = notification_list_for_pipeline_db(
+                    {k: list(structured_notifications_for_db.get(k) or []) for k in NOTIFICATION_STRUCTURED_KEYS}
+                )
+            else:
+                pause_notif_struct = _build_pipeline_notification_structured(
+                    effective_notification_emails, notification_types
+                )
+
+            row_pause_empty: Dict[str, Any] = {
+                "action": "updated",
+                "share_name": share_name,
+                "pipeline_name": pipeline_name,
+                "databricks_job_id": "",
+                "source_table": source_asset,
+                "target_table": f"{ext_catalog}.{ext_schema}.{target_asset}",
+                "scd_type": pipeline_config.get("scd_type", "2"),
+                "key_columns": pipeline_config.get("key_columns", ""),
+                "schedule_type": ScheduleType.NO_SCHEDULE.value,
+                "cron_expression": kept_cron,
+                "timezone": kept_tz or "UTC",
+                "serverless": pipeline_config.get("serverless", True),
+                "continuous": False,
+                "deferred_continuous": False,
+                "cluster_config": _sanitize_cluster_config(pipeline_config.get("cluster_config")),
+                "tags": effective_tags,
+                "notification_emails": pause_notif_struct,
+                "needs_refresh": needs_refresh,
+            }
+            row_pause_empty.update(_workflow_pipeline_db_entry_ids(workflow_pipeline_id, pipeline_id))
+            return row_pause_empty
+
+        pause_job_id = str(pause_schedules[0].get("job_id") or "")
+        pause_res = pause_schedule(
+            dltshr_workspace_url=workspace_url,
+            job_id=pause_job_id,
+            paused=True,
+        )
+        if isinstance(pause_res, str):
+            raise RuntimeError(f"Failed to pause schedule for {pipeline_name}: {pause_res}")
+        created_resources.setdefault("schedules", []).append(f"{pipeline_name} (paused)")
+        logger.success(f"Paused schedule for pipeline '{pipeline_name}' (schedule.action=pause)")
+
+        post_pause = list_schedules(dltshr_workspace_url=workspace_url, pipeline_id=pipeline_id)
+        kept_cron, kept_tz = _cron_timezone_from_schedule_jobs(post_pause)
+        if not kept_cron:
+            kept_cron, kept_tz = _cron_timezone_from_schedule_jobs(pause_schedules)
+        if not kept_cron and pipeline_repo is not None:
+            db_cron, db_tz = await _recover_schedule_from_db(pipeline_name, pipeline_repo)
+            if db_cron:
+                kept_cron, kept_tz = db_cron, db_tz
+
+        if post_pause:
+            pause_notif_live = _collect_schedule_notification_structured(post_pause)
+        else:
+            pause_notif_live = _collect_schedule_notification_structured(pause_schedules)
+
+        _post_pause = get_pipeline_by_name(
+            dltshr_workspace_url=workspace_url,
+            pipeline_name=pipeline_name,
+        )
+        if _post_pause and _post_pause.spec:
+            _live_tags_p = _extract_tags_from_spec(_post_pause.spec) or {}
+            if _live_tags_p or effective_tags:
+                effective_tags = {**_live_tags_p, **effective_tags}
+
+        row_pause: Dict[str, Any] = {
+            "action": "updated",
+            "share_name": share_name,
+            "pipeline_name": pipeline_name,
+            "databricks_job_id": pause_job_id,
+            "source_table": source_asset,
+            "target_table": f"{ext_catalog}.{ext_schema}.{target_asset}",
+            "scd_type": pipeline_config.get("scd_type", "2"),
+            "key_columns": pipeline_config.get("key_columns", ""),
+            "schedule_type": ScheduleType.PAUSED.value,
+            "cron_expression": kept_cron,
+            "timezone": kept_tz or "UTC",
+            "serverless": pipeline_config.get("serverless", True),
+            "continuous": False,
+            "deferred_continuous": False,
+            "cluster_config": _sanitize_cluster_config(pipeline_config.get("cluster_config")),
+            "tags": effective_tags,
+            "notification_emails": pause_notif_live,
+            "needs_refresh": needs_refresh,
+        }
+        row_pause.update(_workflow_pipeline_db_entry_ids(workflow_pipeline_id, pipeline_id))
+        return row_pause
+
     # ── Explicit schedule removal: schedule={action: remove} ────────────────
-    if isinstance(raw_schedule, dict) and raw_schedule.get("action") == "remove":
+    if isinstance(raw_schedule, dict) and str(raw_schedule.get("action") or "").strip().lower() == "remove":
         existing_schedules = list_schedules(dltshr_workspace_url=workspace_url, pipeline_id=pipeline_id)
+        kept_cron, kept_tz = _cron_timezone_from_schedule_jobs(existing_schedules)
+        if not kept_cron and pipeline_repo is not None:
+            db_cron, db_tz = await _recover_schedule_from_db(pipeline_name, pipeline_repo)
+            if db_cron:
+                kept_cron, kept_tz = db_cron, db_tz
+
+        last_job_id_before_delete = ""
         if existing_schedules:
+            last_job_id_before_delete = str(existing_schedules[0].get("job_id") or "")
             logger.info(
                 f"Pipeline '{pipeline_name}': removing {len(existing_schedules)} schedule(s) "
                 "(schedule.action=remove)"
@@ -1595,14 +1745,14 @@ async def _update_pipeline_and_schedule(
             "action": "updated",
             "share_name": share_name,
             "pipeline_name": pipeline_name,
-            "databricks_job_id": "",
+            "databricks_job_id": last_job_id_before_delete,
             "source_table": source_asset,
             "target_table": f"{ext_catalog}.{ext_schema}.{target_asset}",
             "scd_type": pipeline_config.get("scd_type", "2"),
             "key_columns": pipeline_config.get("key_columns", ""),
-            "schedule_type": "PAUSED",
-            "cron_expression": "",
-            "timezone": "UTC",
+            "schedule_type": ScheduleType.DELETED.value,
+            "cron_expression": kept_cron,
+            "timezone": kept_tz or "UTC",
             "serverless": pipeline_config.get("serverless", True),
             "continuous": False,
             "deferred_continuous": False,
@@ -2245,6 +2395,7 @@ async def ensure_pipelines(
                 created_resources=created_resources,
                 pipeline_repo=pipeline_repo,
                 workflow_pipeline_id=workflow_pl_id,
+                pipeline_compute_migration_warnings=pipeline_compute_migration_warnings,
             )
             _append_pipeline_db_entry(db_entries, db_entry, pipeline_compute_migration_warnings)
 

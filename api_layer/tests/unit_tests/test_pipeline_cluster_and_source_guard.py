@@ -1478,7 +1478,8 @@ class TestTagsCarryForwardOnModeSwitch:
         )
 
         assert db_entry["tags"] == {"environment": "production", "cost_center": "12345"}
-        assert db_entry["schedule_type"] == "PAUSED"
+        assert db_entry["schedule_type"] == "DELETED"
+        assert db_entry["cron_expression"] == "0 0 * * *"
 
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
@@ -4513,7 +4514,7 @@ class TestScheduleActionRemove:
     async def test_action_remove_deletes_schedule_and_reflects_in_db(
         self, mock_get, mock_update_config, mock_update_cont, mock_list_sched, mock_delete_sched
     ):
-        """schedule={action: remove} deletes schedule; DB uses schedule_type=PAUSED (not NONE)."""
+        """schedule={action: remove} deletes schedule; DB uses schedule_type=DELETED and retains cron."""
         spec = MagicMock()
         spec.configuration = {"pipelines.source_table": "cat.sch.tbl", "pipelines.keys": "id"}
         spec.catalog = "cat"
@@ -4528,7 +4529,13 @@ class TestScheduleActionRemove:
         mock_get.return_value = existing
 
         mock_update_config.return_value = None
-        mock_list_sched.return_value = [{"job_id": "888", "job_name": "test_pipe_schedule"}]
+        mock_list_sched.return_value = [
+            {
+                "job_id": "888",
+                "job_name": "test_pipe_schedule",
+                "cron_schedule": {"cron_expression": "0 0 3 * * ?", "timezone": "UTC"},
+            }
+        ]
         mock_delete_sched.return_value = "Schedule deleted successfully"
 
         from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
@@ -4555,8 +4562,10 @@ class TestScheduleActionRemove:
             dltshr_workspace_url="https://ws.test",
             pipeline_id="pipe-400",
         )
-        assert db_entry["schedule_type"] == "PAUSED"
-        assert db_entry["cron_expression"] == ""
+        assert db_entry["schedule_type"] == "DELETED"
+        assert db_entry["cron_expression"] == "0 0 3 * * ?"
+        assert db_entry["timezone"] == "UTC"
+        assert db_entry["databricks_job_id"] == "888"
         assert db_entry["continuous"] is False
         assert "test_pipe (removed)" in created_resources["schedules"]
 
@@ -4605,9 +4614,118 @@ class TestScheduleActionRemove:
             created_resources=created_resources,
         )
 
-        assert db_entry["schedule_type"] == "PAUSED"
+        assert db_entry["schedule_type"] == "DELETED"
         assert db_entry["cron_expression"] == ""
         assert not any("removed" in s for s in created_resources.get("schedules", []))
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.pause_schedule")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
+    @pytest.mark.asyncio
+    async def test_action_pause_calls_pause_schedule_and_retains_cron(
+        self, mock_get, mock_update_config, mock_update_cont, mock_list_sched, mock_pause
+    ):
+        """schedule={action: pause} pauses Databricks schedule; DB PAUSED + cron retained."""
+        spec = MagicMock()
+        spec.configuration = {"pipelines.source_table": "cat.sch.tbl", "pipelines.keys": "id"}
+        spec.catalog = "cat"
+        spec.target = "sch"
+        spec.libraries = []
+        spec.notifications = None
+        spec.clusters = []
+        spec.serverless = True
+        spec.continuous = False
+        existing = MagicMock()
+        existing.spec = spec
+        mock_get.return_value = existing
+        mock_update_config.return_value = None
+        mock_list_sched.return_value = [
+            {
+                "job_id": "999",
+                "job_name": "p_sched",
+                "cron_schedule": {"cron_expression": "0 15 * * * ?", "timezone": "America/Chicago"},
+                "notifications": {"email_notifications": {}},
+            }
+        ]
+        mock_pause.return_value = {"job_id": 999, "paused": True}
+
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
+
+        warn: list[str] = []
+        db_entry = await _update_pipeline_and_schedule(
+            workspace_url="https://ws.test",
+            pipeline_name="pause_pipe",
+            pipeline_id="pipe-pause",
+            pipeline_config={
+                "source_asset": "cat.sch.tbl",
+                "target_asset": "tbl",
+                "serverless": True,
+                "scd_type": "1",
+                "key_columns": "id",
+                "schedule": {"action": "pause"},
+            },
+            share_config={"delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}},
+            share_name="s1",
+            created_resources={"pipelines": [], "schedules": []},
+            pipeline_compute_migration_warnings=warn,
+        )
+
+        mock_pause.assert_called_once()
+        assert db_entry["schedule_type"] == "PAUSED"
+        assert db_entry["cron_expression"] == "0 15 * * * ?"
+        assert db_entry["timezone"] == "America/Chicago"
+        assert db_entry["databricks_job_id"] == "999"
+
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.pause_schedule")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_continuous")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.update_pipeline_target_configuration")
+    @patch("dbrx_api.workflow.orchestrator.pipeline_flow.get_pipeline_by_name")
+    @pytest.mark.asyncio
+    async def test_action_pause_no_schedule_sets_no_schedule_and_warning(
+        self, mock_get, mock_update_config, mock_update_cont, mock_list_sched, mock_pause
+    ):
+        spec = MagicMock()
+        spec.configuration = {"pipelines.source_table": "cat.sch.tbl", "pipelines.keys": "id"}
+        spec.catalog = "cat"
+        spec.target = "sch"
+        spec.libraries = []
+        spec.notifications = None
+        spec.clusters = []
+        spec.serverless = True
+        spec.continuous = False
+        existing = MagicMock()
+        existing.spec = spec
+        mock_get.return_value = existing
+        mock_update_config.return_value = None
+        mock_list_sched.return_value = []
+
+        from dbrx_api.workflow.orchestrator.pipeline_flow import _update_pipeline_and_schedule
+
+        warn: list[str] = []
+        db_entry = await _update_pipeline_and_schedule(
+            workspace_url="https://ws.test",
+            pipeline_name="pause_pipe2",
+            pipeline_id="pipe-pause2",
+            pipeline_config={
+                "source_asset": "cat.sch.tbl",
+                "target_asset": "tbl",
+                "serverless": True,
+                "scd_type": "1",
+                "key_columns": "id",
+                "schedule": {"action": "pause"},
+            },
+            share_config={"delta_share": {"ext_catalog_name": "cat", "ext_schema_name": "sch"}},
+            share_name="s1",
+            created_resources={"pipelines": [], "schedules": []},
+            pipeline_compute_migration_warnings=warn,
+        )
+
+        mock_pause.assert_not_called()
+        assert db_entry["schedule_type"] == "NO_SCHEDULE"
+        assert warn and "no Databricks schedule" in warn[0]
 
 
 # ── _collect_schedule_notification_emails helper ─────────────────────────────
@@ -4765,6 +4883,7 @@ class TestNotificationMigrationOnScheduleDelete:
         sched_with_notif = {
             "job_id": "j2",
             "job_name": "test_sched",
+            "cron_schedule": {"cron_expression": "0 0 1 * * ?", "timezone": "UTC"},
             "notifications": {
                 "email_notifications": {
                     "on_start": ["existing@x.com"],
@@ -4805,7 +4924,8 @@ class TestNotificationMigrationOnScheduleDelete:
         assert "existing@x.com" in _notifs["on_success"]
         assert "new@x.com" in _notifs["on_success"]
         assert "to_drop@x.com" not in _notifs["on_failure"]
-        assert db_entry["schedule_type"] == "PAUSED"
+        assert db_entry["schedule_type"] == "DELETED"
+        assert db_entry["cron_expression"] == "0 0 1 * * ?"
 
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.delete_schedule_for_pipeline")
     @patch("dbrx_api.workflow.orchestrator.pipeline_flow.list_schedules")
@@ -4835,6 +4955,7 @@ class TestNotificationMigrationOnScheduleDelete:
 
         sched_with_notif = {
             "job_id": "j3",
+            "cron_schedule": {"cron_expression": "0 30 * * * ?", "timezone": "UTC"},
             "notifications": {
                 "email_notifications": {
                     "on_start": ["old@x.com"],
@@ -4872,6 +4993,8 @@ class TestNotificationMigrationOnScheduleDelete:
         assert _notifs["on_start"] == ["old@x.com", "replace@x.com"]
         assert _notifs["on_success"] == ["old@x.com", "replace@x.com"]
         assert _notifs["on_failure"] == ["old@x.com", "replace@x.com"]
+        assert db_entry["schedule_type"] == "DELETED"
+        assert db_entry["cron_expression"] == "0 30 * * * ?"
 
 
 # ── Notification migration: continuous → scheduled ───────────────────────────
@@ -7601,6 +7724,8 @@ class TestStructuredNotificationInDbEntry:
         assert isinstance(notifs, dict)
         assert "admin@jll.com" in notifs["on_start"]
         assert "admin@jll.com" in notifs["on_failure"]
+        assert db_entry["schedule_type"] == "DELETED"
+        assert db_entry["cron_expression"] == "0 0 * * * ?"
 
     # ── Main schedule path with add + remove reflecting actual state ──────
 
@@ -10712,7 +10837,7 @@ class TestPreflightFieldValues:
                 }
             ],
         )
-        with pytest.raises(ValueError, match="invalid schedule.action 'delete'.*Only 'remove'"):
+        with pytest.raises(ValueError, match="invalid schedule.action 'delete'.*Only 'remove' or 'pause'"):
             validate_field_values(config)
 
 

@@ -42,6 +42,20 @@ logger = get_module_logger(__name__)
 # Default batch size for parallel job initial runs
 JOB_BATCH_SIZE = 5
 
+# User-visible: job YAML schedule.action remove/pause only pauses the Databricks trigger.
+JOB_SCHEDULE_PAUSE_YAML_NOTICE = (
+    "Share pack job schedule: YAML schedule.action remove or pause only pauses the Databricks job schedule; "
+    "the cron trigger is not deleted. Cron expression and timezone in the database were retained."
+)
+
+
+def _job_schedule_yaml_pause_or_remove(schedule_config: Any) -> bool:
+    """True when YAML requests schedule pause or remove (both map to Databricks pause)."""
+    if not schedule_config or not isinstance(schedule_config, dict):
+        return False
+    action = str(schedule_config.get("action") or "").strip().lower()
+    return action in ("remove", "pause")
+
 
 def _coerce_job_serverless(value: Any) -> bool:
     """Normalize serverless flag from YAML/JSON/Excel (bool, str, int) to bool."""
@@ -539,7 +553,7 @@ def _build_schedule_dict(schedule_config: Any) -> Optional[Dict[str, Any]]:
         return None
     if isinstance(schedule_config, dict):
         if "action" in schedule_config:
-            return None  # action: remove handled separately
+            return None  # action: remove / pause handled separately
         cron = schedule_config.get("cron", "")
         tz = schedule_config.get("timezone", "UTC")
         if not cron:
@@ -783,6 +797,162 @@ def _build_notification_struct(
     return result
 
 
+_NOTIF_CHANNELS: Tuple[str, ...] = ("on_start", "on_success", "on_failure")
+
+
+def _coerce_notif_channel_list(raw: Any) -> List[str]:
+    """Normalize one notification channel value to a list of email strings."""
+    if isinstance(raw, list):
+        return [str(x) for x in raw if str(x).strip()]
+    if raw is not None and str(raw).strip():
+        return [str(raw).strip()]
+    return []
+
+
+def _normalize_notification_struct_lists(nl: Any) -> Dict[str, List[str]]:
+    """Parse DB/API notification shape into mutable per-channel lists."""
+    out: Dict[str, List[str]] = {"on_start": [], "on_success": [], "on_failure": []}
+    if nl is None:
+        return out
+    if isinstance(nl, str):
+        try:
+            nl = json.loads(nl)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            return out
+    if not isinstance(nl, dict):
+        return out
+    for key in _NOTIF_CHANNELS:
+        out[key] = _coerce_notif_channel_list(nl.get(key))
+    return out
+
+
+def _dedupe_extend_channel(ch: List[str], emails: List[str]) -> None:
+    """Append emails to ch preserving order, skipping duplicates."""
+    seen = set(ch)
+    for e in emails:
+        es = str(e).strip()
+        if es and es not in seen:
+            ch.append(es)
+            seen.add(es)
+
+
+def _extend_notif_channels_for_types(
+    base: Dict[str, List[str]],
+    types: List[str],
+    emails: List[str],
+) -> None:
+    """Append emails to every channel listed in ``types``."""
+    if not emails:
+        return
+    for ch in _NOTIF_CHANNELS:
+        if ch in types:
+            _dedupe_extend_channel(base[ch], emails)
+
+
+def _remove_from_notif_channel(ch: List[str], to_drop: List[str]) -> None:
+    drop_l = {str(x).strip().lower() for x in to_drop if str(x).strip()}
+    if not drop_l:
+        return
+    ch[:] = [x for x in ch if x.lower() not in drop_l]
+
+
+def _remove_notif_channels_for_types(
+    base: Dict[str, List[str]],
+    types: List[str],
+    emails: List[str],
+) -> None:
+    if not emails:
+        return
+    for ch in _NOTIF_CHANNELS:
+        if ch in types:
+            _remove_from_notif_channel(base[ch], emails)
+
+
+def _merge_notif_add_one_dict_entry(base: Dict[str, List[str]], event_key: str, emails: Any) -> None:
+    if not emails:
+        return
+    try:
+        add_types = normalize_email_notification_types([str(event_key)])
+    except ValueError:
+        return
+    elist = [str(x).strip() for x in emails if str(x).strip()]
+    _extend_notif_channels_for_types(base, add_types, elist)
+
+
+def _merge_notif_remove_one_dict_entry(base: Dict[str, List[str]], event_key: str, emails: Any) -> None:
+    if not emails:
+        return
+    try:
+        rm_types = normalize_email_notification_types([str(event_key)])
+    except ValueError:
+        return
+    elist = [str(x).strip() for x in emails if str(x).strip()]
+    for ch in _NOTIF_CHANNELS:
+        if ch in rm_types:
+            _remove_from_notif_channel(base[ch], elist)
+
+
+def _merge_notifications_apply_add(
+    base: Dict[str, List[str]],
+    types: List[str],
+    notification_to_add: Any,
+) -> None:
+    if not notification_to_add:
+        return
+    if isinstance(notification_to_add, dict):
+        for event_key, emails in notification_to_add.items():
+            _merge_notif_add_one_dict_entry(base, str(event_key), emails)
+        return
+    if isinstance(notification_to_add, list):
+        elist = [str(x).strip() for x in notification_to_add if str(x).strip()]
+        _extend_notif_channels_for_types(base, types, elist)
+
+
+def _merge_notifications_apply_remove(
+    base: Dict[str, List[str]],
+    types: List[str],
+    notification_to_remove: Any,
+) -> None:
+    if not notification_to_remove:
+        return
+    if isinstance(notification_to_remove, dict):
+        for event_key, emails in notification_to_remove.items():
+            _merge_notif_remove_one_dict_entry(base, str(event_key), emails)
+        return
+    if isinstance(notification_to_remove, list):
+        elist = [str(x).strip() for x in notification_to_remove if str(x).strip()]
+        _remove_notif_channels_for_types(base, types, elist)
+
+
+def _merge_notifications_for_versioned_job(
+    existing_db_notif: Any,
+    notification: List[str],
+    notification_type: List[str],
+    notification_to_add: Any,
+    notification_to_remove: Any,
+) -> Dict[str, List[str]]:
+    """Merge YAML notification fields for a new versioned job (same run as load-strategy upgrade).
+
+    Semantics align with in-place updates: append flat ``notification`` and ``notification_to_add``,
+    then apply ``notification_to_remove``. Persist all three channel keys (possibly empty lists).
+    """
+    base = _normalize_notification_struct_lists(existing_db_notif)
+    types = normalize_email_notification_types(notification_type)
+
+    if notification:
+        nlist = [str(x).strip() for x in notification if str(x).strip()]
+        _extend_notif_channels_for_types(base, types, nlist)
+
+    _merge_notifications_apply_add(base, types, notification_to_add)
+    _merge_notifications_apply_remove(base, types, notification_to_remove)
+
+    return {
+        "on_start": list(base["on_start"]),
+        "on_success": list(base["on_success"]),
+        "on_failure": list(base["on_failure"]),
+    }
+
+
 # ════════════════════════════════════════════════════════════════════════════
 # Phase 1: ensure_jobs() — Create Databricks jobs (NO initial run)
 # ════════════════════════════════════════════════════════════════════════════
@@ -1011,7 +1181,10 @@ async def ensure_jobs(
             notifications_dict = _notification_struct_to_create_payload(spec.get("notification_list"))
         if notifications_dict is None:
             notifications_dict = _build_notifications_dict(notification, notification_type)
-        schedule_dict = _build_schedule_dict(schedule_config)
+        if spec.get("_is_upgrade"):
+            schedule_dict = _build_schedule_dict(spec.get("_create_schedule_source"))
+        else:
+            schedule_dict = _build_schedule_dict(schedule_config)
 
         logger.info(
             f"Creating job '{job_name}'",
@@ -1067,6 +1240,22 @@ async def ensure_jobs(
             "initial_run_at": None,
             "initial_run_error": None,
         }
+
+        if spec.get("_post_create_pause_job_schedule"):
+            from dbrx_api.jobs.dbrx_schedule import pause_schedule
+
+            _pr = pause_schedule(
+                dltshr_workspace_url=workspace_url,
+                job_id=str(databricks_job_id),
+                paused=True,
+            )
+            if isinstance(_pr, str):
+                warnings.append(
+                    f"Job '{job_name}': schedule.action remove/pause — could not pause Databricks schedule: {_pr}"
+                )
+            else:
+                entry["schedule_type"] = "PAUSED"
+                warnings.append(JOB_SCHEDULE_PAUSE_YAML_NOTICE)
 
         if is_upgrade:
             entry["previous_job_name"] = spec.get("_old_job_name")
@@ -1187,13 +1376,11 @@ async def _update_existing_job(
             _needs_reset = True
             changes_made.append(f"compute: {'serverless' if serverless else 'cluster'}")
 
-        # ── Schedule ─────────────────────────────────────────────────
+        # ── Schedule (cron edits via reset; pause/remove YAML after reset — see below) ──
         schedule_dict = _build_schedule_dict(schedule_config)
-        if schedule_config and isinstance(schedule_config, dict) and schedule_config.get("action") == "remove":
-            _job_dict.pop("schedule", None)
-            _needs_reset = True
-            changes_made.append("schedule: removed")
-        elif schedule_dict:
+        _pause_remove_yaml = _job_schedule_yaml_pause_or_remove(schedule_config)
+        _pause_remove_ok = False
+        if not _pause_remove_yaml and schedule_dict:
             _db_cron = existing_rec.get("cron_expression", "")
             _db_tz = existing_rec.get("cron_timezone", "UTC")
             _new_cron = schedule_dict.get("cron_expression", "")
@@ -1244,6 +1431,25 @@ async def _update_existing_job(
                 return warnings
         else:
             logger.info(f"Job '{job_name}': no Databricks settings changes needed")
+
+        # Pause/remove YAML: run after jobs.reset so compute/cron reset does not overwrite pause_status.
+        if _pause_remove_yaml:
+            from dbrx_api.jobs.dbrx_schedule import pause_schedule
+
+            pr = pause_schedule(
+                dltshr_workspace_url=workspace_url,
+                job_id=str(dbrx_job_id),
+                paused=True,
+            )
+            if isinstance(pr, str):
+                warnings.append(
+                    f"Job '{job_name}': schedule.action remove/pause — could not pause Databricks schedule: {pr}"
+                )
+            else:
+                _pause_remove_ok = True
+                changes_made.append("schedule: paused (YAML remove/pause; trigger not deleted)")
+            if _pause_remove_ok:
+                warnings.append(JOB_SCHEDULE_PAUSE_YAML_NOTICE)
 
         # ── Notifications (separate API — not part of jobs.reset) ────
         # Base `notification` is APPEND-ONLY (same as pipelines):
@@ -1379,6 +1585,23 @@ async def _update_existing_job(
 
         # Build DB entry for the update — include job_id from existing record
         # so persist_jobs_to_db doesn't need to resolve it
+        if _pause_remove_yaml and _pause_remove_ok:
+            _entry_schedule_type = "PAUSED"
+            _entry_cron = existing_rec.get("cron_expression", "") or ""
+            _entry_cron_tz = existing_rec.get("cron_timezone", "UTC") or "UTC"
+        elif _pause_remove_yaml and not _pause_remove_ok:
+            _entry_schedule_type = existing_rec.get("schedule_type") or "CRON"
+            _entry_cron = existing_rec.get("cron_expression", "") or ""
+            _entry_cron_tz = existing_rec.get("cron_timezone", "UTC") or "UTC"
+        elif schedule_dict:
+            _entry_schedule_type = "CRON"
+            _entry_cron = schedule_dict.get("cron_expression", "")
+            _entry_cron_tz = schedule_dict.get("time_zone", "UTC")
+        else:
+            _entry_schedule_type = existing_rec.get("schedule_type")
+            _entry_cron = existing_rec.get("cron_expression", "") or ""
+            _entry_cron_tz = existing_rec.get("cron_timezone", "UTC") or "UTC"
+
         entry = {
             "action": "updated",
             "job_id": existing_rec.get("job_id"),
@@ -1392,35 +1615,9 @@ async def _update_existing_job(
             "load_strategy": spec.get("load_strategy", existing_rec.get("load_strategy", "full_refresh")),
             "key_columns": spec.get("key_columns") or existing_rec.get("key_columns", ""),
             "watermark_column": spec.get("watermark_column") or existing_rec.get("watermark_column", ""),
-            "schedule_type": (
-                "PAUSED"
-                if (
-                    schedule_config and isinstance(schedule_config, dict) and schedule_config.get("action") == "remove"
-                )
-                else ("CRON" if schedule_dict else existing_rec.get("schedule_type"))
-            ),
-            "cron_expression": (
-                ""
-                if (
-                    schedule_config and isinstance(schedule_config, dict) and schedule_config.get("action") == "remove"
-                )
-                else (
-                    schedule_dict.get("cron_expression", "")
-                    if schedule_dict
-                    else existing_rec.get("cron_expression", "")
-                )
-            ),
-            "cron_timezone": (
-                ""
-                if (
-                    schedule_config and isinstance(schedule_config, dict) and schedule_config.get("action") == "remove"
-                )
-                else (
-                    schedule_dict.get("time_zone", "UTC")
-                    if schedule_dict
-                    else existing_rec.get("cron_timezone", "UTC")
-                )
-            ),
+            "schedule_type": _entry_schedule_type,
+            "cron_expression": _entry_cron,
+            "cron_timezone": _entry_cron_tz,
             "serverless": serverless,
             "cluster_config": (
                 (
@@ -2252,7 +2449,7 @@ async def _prepare_job_specs(
                 for _tr in tags_to_remove:
                     _merged_tags.pop(_tr, None)
 
-                # ── Notifications: DB base + YAML override/add/remove ──
+                # ── Notifications: DB base + append/add/remove (same semantics as in-place) ──
                 _db_notif = existing_db_record.get("notification_list") or {}
                 if isinstance(_db_notif, str):
                     import json as _json
@@ -2261,17 +2458,37 @@ async def _prepare_job_specs(
                         _db_notif = _json.loads(_db_notif)
                     except Exception:
                         _db_notif = {}
-                _merged_notif = _db_notif
-                if notification:
-                    _merged_notif = _build_notification_struct(notification, notification_type)
+                _merged_notif = _merge_notifications_for_versioned_job(
+                    _db_notif,
+                    list(notification) if notification else [],
+                    notification_type,
+                    notification_to_add,
+                    notification_to_remove,
+                )
 
-                # ── Schedule: carry forward if YAML doesn't specify ──
-                _upgrade_schedule = schedule_config
-                if _upgrade_schedule is None:
-                    _existing_cron = existing_db_record.get("cron_expression", "")
-                    _existing_tz = existing_db_record.get("cron_timezone", "UTC")
-                    if _existing_cron:
-                        _upgrade_schedule = {"cron": _existing_cron, "timezone": _existing_tz}
+                # ── Schedule: YAML cron wins; action pause/remove uses DB cron for create + post pause ──
+                _post_create_pause = _job_schedule_yaml_pause_or_remove(schedule_config)
+                _existing_cron = (existing_db_record.get("cron_expression") or "").strip()
+                _existing_tz = (existing_db_record.get("cron_timezone") or "UTC").strip() or "UTC"
+                _yaml_cron = ""
+                _yaml_tz = "UTC"
+                if schedule_config and isinstance(schedule_config, dict):
+                    _yaml_cron = str(schedule_config.get("cron") or "").strip()
+                    _yaml_tz = str(schedule_config.get("timezone") or "UTC").strip() or "UTC"
+                if _yaml_cron:
+                    _create_schedule_source: Optional[Dict[str, str]] = {"cron": _yaml_cron, "timezone": _yaml_tz}
+                elif _post_create_pause:
+                    _create_schedule_source = (
+                        {"cron": _existing_cron, "timezone": _existing_tz} if _existing_cron else None
+                    )
+                elif schedule_config is None:
+                    _create_schedule_source = (
+                        {"cron": _existing_cron, "timezone": _existing_tz} if _existing_cron else None
+                    )
+                else:
+                    _create_schedule_source = (
+                        {"cron": _existing_cron, "timezone": _existing_tz} if _existing_cron else None
+                    )
 
                 # ── Cluster: carry forward if YAML doesn't specify ──
                 _existing_cc = existing_db_record.get("cluster_config")
@@ -2302,13 +2519,14 @@ async def _prepare_job_specs(
                         "job_type": job_type,
                         "tags": _merged_tags,
                         "notification_list": _merged_notif,
-                        "schedule_config": _upgrade_schedule,
                         "cluster_config": _upgrade_cluster,
                         "serverless": _upgrade_serverless,
                         "_is_upgrade": True,
                         "_old_job_name": existing_db_record.get("job_name", job_name),
                         "_old_databricks_job_id": existing_dbrx_id,
                         "_old_load_strategy": existing_strategy,
+                        "_create_schedule_source": _create_schedule_source,
+                        "_post_create_pause_job_schedule": _post_create_pause,
                     }
                 )
             else:
@@ -2332,11 +2550,8 @@ async def _prepare_job_specs(
                         or _yaml_sched.get("time_zone", "UTC") != _db_tz
                     ):
                         _has_changes = True
-                elif (
-                    schedule_config and isinstance(schedule_config, dict) and schedule_config.get("action") == "remove"
-                ):
-                    if _db_cron:
-                        _has_changes = True
+                elif _job_schedule_yaml_pause_or_remove(schedule_config):
+                    _has_changes = True
                 # Notification changes
                 if notification_to_add or notification_to_remove:
                     _has_changes = True

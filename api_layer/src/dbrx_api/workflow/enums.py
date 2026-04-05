@@ -110,6 +110,7 @@ class ScheduleType(str, Enum):
     CONTINUOUS = "CONTINUOUS"  # Streaming (always running)
     PAUSED = "PAUSED"  # Cron job exists but pause_status is PAUSED
     DELETED = "DELETED"  # No Databricks schedule job remains for this pipeline row
+    NO_SCHEDULE = "NO_SCHEDULE"  # No schedule job in Databricks (e.g. pause requested but none exists)
 
 
 # ════════════════════════════════════════════════════════════════════════════

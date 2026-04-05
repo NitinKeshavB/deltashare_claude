@@ -38,7 +38,6 @@ from dbrx_api.workflow.orchestrator.share_flow import _rollback_shares
 from dbrx_api.workflow.orchestrator.share_flow import apply_share_tags
 from dbrx_api.workflow.orchestrator.share_flow import ensure_shares
 from dbrx_api.workflow.orchestrator.status_tracker import StatusTracker
-from dbrx_api.workflow.pipeline_continuous import normalize_sharepack_config_pipelines
 from dbrx_api.workflow.pipeline_continuous import pipeline_effective_continuous
 
 logger = get_module_logger(__name__)
@@ -734,10 +733,10 @@ def validate_field_values(config: Dict[str, Any]) -> None:
                 _action = (schedule.get("action") or "").strip().lower()
 
                 # schedule.action validation
-                if _action and _action != "remove":
+                if _action and _action not in ("remove", "pause"):
                     errors.append(
                         f"Pipeline '{pipe_name}' in share '{share_name}': "
-                        f"invalid schedule.action '{_action}'. Only 'remove' is supported."
+                        f"invalid schedule.action '{_action}'. Only 'remove' or 'pause' is supported."
                     )
 
                 # Timezone validation (IANA database) — auto-correct casing
@@ -982,10 +981,10 @@ def validate_field_values(config: Dict[str, Any]) -> None:
                 _cron = (schedule.get("cron") or "").strip()
                 _action = (schedule.get("action") or "").strip().lower()
 
-                if _action and _action != "remove":
+                if _action and _action not in ("remove", "pause"):
                     errors.append(
                         f"Job '{job_prefix}' in share '{share_name}': "
-                        f"invalid schedule.action '{_action}'. Only 'remove' is supported."
+                        f"invalid schedule.action '{_action}'. Only 'remove' or 'pause' is supported."
                     )
 
                 if _tz and _tz not in valid_tzs:
@@ -2641,7 +2640,11 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
         await validate_metadata(config["metadata"])
         await resolve_metadata_from_db(config, pool)
         propagate_shared_pipeline_configs(config)
-        normalize_sharepack_config_pipelines(config)
+        from dbrx_api.workflow.pipeline_continuous import (
+            normalize_sharepack_config_pipelines as _normalize_sharepack_pipelines,
+        )
+
+        _normalize_sharepack_pipelines(config)
         await auto_resolve_pipelines_for_assets(config, pipeline_repo)
         validate_sharepack_config(config)
         validate_field_values(config)
