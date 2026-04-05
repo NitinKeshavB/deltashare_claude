@@ -81,7 +81,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # Log startup (workspace URL is per-request via X-Workspace-URL header).
     # Bump this string on each deploy you want to verify; optional override: DELTASHARE_BUILD_MARKER App Setting.
-    _build_default = "2026-04-04-A"
+    _build_default = "2026-04-05-A"
     BUILD_MARKER = (os.environ.get("DELTASHARE_BUILD_MARKER") or _build_default).strip() or _build_default
 
     # Read version.txt for actual semantic version
