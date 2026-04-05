@@ -8,6 +8,7 @@ from dbrx_api.jobs.dbrx_catalog import create_catalog as create_catalog_sdk
 from dbrx_api.jobs.dbrx_catalog import get_catalog as get_catalog_sdk
 from dbrx_api.jobs.dbrx_catalog import is_catalog_bound_to_workspace as is_catalog_bound_to_workspace_sdk
 from dbrx_api.jobs.dbrx_catalog import list_catalogs as list_catalogs_sdk
+from dbrx_api.monitoring.structured_log import get_module_logger
 from dbrx_api.schemas.schemas import CreateCatalogRequest
 from fastapi import APIRouter
 from fastapi import Depends
@@ -18,7 +19,6 @@ from fastapi import Request
 from fastapi import Response
 from fastapi import status
 from fastapi.responses import JSONResponse
-from dbrx_api.monitoring.structured_log import get_module_logger
 
 logger = get_module_logger(__name__)
 

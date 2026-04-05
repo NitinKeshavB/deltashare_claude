@@ -161,7 +161,24 @@ class TestWorkflowSharepackUploadEndpoint:
             )
 
             assert response.status_code == status.HTTP_400_BAD_REQUEST
-            assert "Invalid" in response.json()["detail"]
+            detail = response.json()["detail"]
+            assert "ValueError" in detail
+            assert "Invalid share pack content" in detail
+
+    def test_upload_and_validate_surfaces_internal_error_type(self, client_with_workflow):
+        """Non-validation failures include exception class name (e.g. missing import)."""
+        with patch("dbrx_api.workflow.parsers.parser_factory.parse_sharepack_file") as mock_parse:
+            mock_parse.side_effect = NameError("normalize_example")
+
+            response = client_with_workflow.post(
+                f"{API_BASE}/workflow/sharepack/upload_and_validate",
+                files={"file": ("pack.yaml", BytesIO(b"x: y"), "application/yaml")},
+            )
+
+            assert response.status_code == status.HTTP_400_BAD_REQUEST
+            detail = response.json()["detail"]
+            assert "NameError" in detail
+            assert "Share pack processing failed" in detail
 
 
 @pytest.mark.skipif(not MULTIPART_AVAILABLE, reason="python-multipart required for workflow app")

@@ -27,6 +27,7 @@ from dbrx_api.jobs.dbrx_schedule import list_schedules as list_schedules_sdk
 from dbrx_api.jobs.dbrx_schedule import pause_schedule as pause_schedule_sdk
 from dbrx_api.jobs.dbrx_schedule import remove_schedule_notifications as remove_schedule_notifications_sdk
 from dbrx_api.jobs.email_notification_types import pipeline_notification_emails_by_channel
+from dbrx_api.monitoring.structured_log import get_module_logger
 from dbrx_api.schemas.schemas import CreatePipelineRequest
 from dbrx_api.schemas.schemas import GetPipelinesQueryParams
 from dbrx_api.schemas.schemas import UpdatePipelineConfigurationModel
@@ -45,7 +46,6 @@ from fastapi import Request
 from fastapi import Response
 from fastapi import status
 from fastapi.responses import JSONResponse
-from dbrx_api.monitoring.structured_log import get_module_logger
 
 logger = get_module_logger(__name__)
 

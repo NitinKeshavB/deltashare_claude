@@ -17,8 +17,8 @@ from dbrx_api.dltshr.share import add_recipients_to_share
 from dbrx_api.dltshr.share import create_share
 from dbrx_api.jobs.dbrx_pipelines import create_dlt_pipeline_cluster
 from dbrx_api.jobs.dbrx_pipelines import create_dlt_pipeline_serverless
-from dbrx_api.workflow.orchestrator.status_tracker import StatusTracker
 from dbrx_api.monitoring.structured_log import get_module_logger
+from dbrx_api.workflow.orchestrator.status_tracker import StatusTracker
 
 logger = get_module_logger(__name__)
 

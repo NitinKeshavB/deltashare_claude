@@ -8,12 +8,12 @@ from urllib.parse import urlparse
 
 import httpx
 from dbrx_api.dbrx_auth.token_manager import TokenManager
+from dbrx_api.monitoring.structured_log import get_module_logger
 from dbrx_api.settings import Settings
 from fastapi import Header
 from fastapi import HTTPException
 from fastapi import Request
 from fastapi import status
-from dbrx_api.monitoring.structured_log import get_module_logger
 
 logger = get_module_logger(__name__)
 

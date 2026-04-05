@@ -42,6 +42,7 @@ from dbrx_api.jobs.dbrx_schedule import update_schedule_for_pipeline
 from dbrx_api.jobs.dbrx_schedule import update_schedule_tags
 from dbrx_api.jobs.dbrx_schedule import update_timezone_for_schedule
 from dbrx_api.jobs.email_notification_types import normalize_email_notification_types
+from dbrx_api.monitoring.structured_log import get_module_logger
 from dbrx_api.workflow.db.pipeline_notification_structured import NOTIFICATION_STRUCTURED_KEYS
 from dbrx_api.workflow.db.pipeline_notification_structured import collect_schedule_notification_structured
 from dbrx_api.workflow.db.pipeline_notification_structured import merge_notification_add
@@ -53,7 +54,7 @@ from dbrx_api.workflow.db.pipeline_notification_structured import union_notifica
 from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
 from dbrx_api.workflow.orchestrator.share_flow import _assets_to_objects_dict
 from dbrx_api.workflow.orchestrator.share_flow import classify_single_asset_for_share_add
-from dbrx_api.monitoring.structured_log import get_module_logger
+from dbrx_api.workflow.pipeline_continuous import pipeline_effective_continuous
 
 logger = get_module_logger(__name__)
 
@@ -1516,14 +1517,16 @@ async def _update_pipeline_and_schedule(
             "schedule_type": "CONTINUOUS",
             "cron_expression": "",
             "timezone": "UTC",
-            "serverless": True
-            if did_sharepack_cluster_to_serverless_continuous
-            else pipeline_config.get("serverless", True),
+            "serverless": (
+                True if did_sharepack_cluster_to_serverless_continuous else pipeline_config.get("serverless", True)
+            ),
             "continuous": True,
             "deferred_continuous": False,
-            "cluster_config": None
-            if did_sharepack_cluster_to_serverless_continuous
-            else _sanitize_cluster_config(pipeline_config.get("cluster_config")),
+            "cluster_config": (
+                None
+                if did_sharepack_cluster_to_serverless_continuous
+                else _sanitize_cluster_config(pipeline_config.get("cluster_config"))
+            ),
             "tags": effective_tags,
             "notification_emails": continuous_notif_struct,
             "needs_refresh": needs_refresh,

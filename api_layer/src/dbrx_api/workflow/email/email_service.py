@@ -299,7 +299,6 @@ def build_tenant_onboarding_email(
     try:
         return _build_tenant_onboarding_html(tenant_name, status, result_data, warnings, subject, status_label)
     except Exception as build_err:
-
         logger.opt(exception=True).warning(f"Email HTML build failed, using fallback: {build_err}")
         fallback_html = (
             f"<html><body>"
@@ -439,7 +438,6 @@ def build_sharepack_email(
     try:
         return _build_sharepack_html(share_pack_name, strategy, status, result_data, warnings, subject, status_label)
     except Exception as build_err:
-
         logger.opt(exception=True).warning(f"Sharepack email HTML build failed, using fallback: {build_err}")
         fallback_html = (
             f"<html><body>"

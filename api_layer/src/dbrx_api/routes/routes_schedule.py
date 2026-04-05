@@ -23,6 +23,7 @@ from dbrx_api.jobs.dbrx_schedule import pause_schedule as pause_schedule_sdk
 from dbrx_api.jobs.dbrx_schedule import remove_schedule_notifications as remove_schedule_notifications_sdk
 from dbrx_api.jobs.dbrx_schedule import update_schedule_for_pipeline as update_cron_expression_for_schedule_sdk
 from dbrx_api.jobs.dbrx_schedule import update_timezone_for_schedule as update_timezone_for_schedule_sdk
+from dbrx_api.monitoring.structured_log import get_module_logger
 from dbrx_api.schemas.schemas import AddJobNotificationsRequest
 from dbrx_api.schemas.schemas import PauseJobScheduleRequest
 from dbrx_api.schemas.schemas import RemoveJobNotificationsRequest
@@ -39,7 +40,6 @@ from fastapi import Request
 from fastapi import Response
 from fastapi import status
 from fastapi.responses import JSONResponse
-from dbrx_api.monitoring.structured_log import get_module_logger
 
 logger = get_module_logger(__name__)
 from pydantic import BaseModel

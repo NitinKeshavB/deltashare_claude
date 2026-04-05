@@ -83,7 +83,9 @@ class StatusTracker:
             error_message=error_message,
             updated_by="orchestrator",
         )
-        self.logger.warning(f"[{self.share_pack_id}] Provisioning COMPLETED with {len(warnings)} warning(s): {message}")
+        self.logger.warning(
+            f"[{self.share_pack_id}] Provisioning COMPLETED with {len(warnings)} warning(s): {message}"
+        )
         for w in warnings:
             self.logger.warning(f"[{self.share_pack_id}]   - {w}")
 

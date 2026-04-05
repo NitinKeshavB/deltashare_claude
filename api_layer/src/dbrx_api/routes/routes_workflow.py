@@ -4,6 +4,7 @@ from uuid import UUID
 from uuid import uuid4
 
 from dbrx_api.dependencies import get_settings
+from dbrx_api.monitoring.structured_log import get_module_logger
 from dbrx_api.schemas.schemas_workflow import SharePackStatusResponse
 from dbrx_api.schemas.schemas_workflow import SharePackUploadResponse
 from dbrx_api.schemas.schemas_workflow import WorkflowHealthResponse
@@ -16,11 +17,37 @@ from fastapi import Request
 from fastapi import UploadFile
 from fastapi import status
 from fastapi.responses import JSONResponse
-from dbrx_api.monitoring.structured_log import get_module_logger
+from pydantic import ValidationError
 
 logger = get_module_logger(__name__)
 
 ROUTER_WORKFLOW = APIRouter(tags=["Workflow"], prefix="/workflow")
+
+
+def _sharepack_upload_error_detail(exc: BaseException) -> str:
+    """Build a specific 400 message for share pack parse/validation failures.
+
+    Avoids labelling internal bugs (e.g. ``NameError``) as generic "invalid file format".
+    """
+    name = type(exc).__name__
+    msg = str(exc)
+    if isinstance(exc, ValidationError):
+        return f"Share pack schema validation failed ({name}): {msg}"
+    try:
+        import yaml
+
+        if isinstance(exc, yaml.YAMLError):
+            return f"Invalid YAML syntax ({name}): {msg}"
+    except ImportError:
+        pass
+    if isinstance(exc, ValueError):
+        return f"Invalid share pack content ({name}): {msg}"
+    return f"Share pack processing failed ({name}): {msg}"
+
+
+def _tenant_yaml_error_detail(exc: BaseException) -> str:
+    """Build a 400 message for tenant onboarding YAML load failures."""
+    return f"Invalid tenant YAML ({type(exc).__name__}): {exc}"
 
 
 @ROUTER_WORKFLOW.post(
@@ -59,8 +86,14 @@ ROUTER_WORKFLOW = APIRouter(tags=["Workflow"], prefix="/workflow")
                             },
                         },
                         "parse": {
-                            "summary": "Unreadable share pack",
-                            "value": {"detail": "Invalid file format: <parser message>"},
+                            "summary": "Unreadable or invalid share pack",
+                            "value": {
+                                "detail": (
+                                    "Invalid share pack content (ValueError): <reason> — or "
+                                    "Share pack schema validation failed (ValidationError): … — or "
+                                    "Share pack processing failed (NameError): …"
+                                )
+                            },
                         },
                         "workspace_required": {
                             "value": {"detail": "metadata.workspace_url is required in the share pack YAML."},
@@ -240,11 +273,11 @@ async def upload_and_validate_sharepack(
         config = await parse_sharepack_file(content, file.filename)
         logger.debug(f"Parsed share pack: {len(config.recipient)} recipients, {len(config.share)} shares")
     except Exception as e:
-        logger.warning(f"Parse error: {e}")
+        logger.warning("Share pack upload failed: {}: {}", type(e).__name__, e)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid file format: {str(e)}",
-        )
+            detail=_sharepack_upload_error_detail(e),
+        ) from e
 
     # 2. Validate workspace_url from YAML against onboarded tenant
     #    The YAML workspace_url is the single source of truth — no header needed.
@@ -1356,7 +1389,7 @@ async def _do_tenant_onboarding(
                             "value": {"detail": "Not a tenant onboarding file: missing 'tenant' key"},
                         },
                         "bad_parse": {
-                            "value": {"detail": "Invalid file format: <reason>"},
+                            "value": {"detail": "Invalid tenant YAML (YAMLError): <reason>"},
                         },
                     }
                 }
@@ -1481,7 +1514,7 @@ async def upload_tenant_onboarding(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Invalid file format: {e}")
+        raise HTTPException(status_code=400, detail=_tenant_yaml_error_detail(e)) from e
 
     if not isinstance(parsed, dict) or "tenant" not in parsed:
         # Check if this is a share pack YAML uploaded to the wrong endpoint

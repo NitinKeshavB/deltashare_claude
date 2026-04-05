@@ -326,18 +326,16 @@ def get_module_logger(module_name: str, **adapter_kw: Any) -> ClassLoggerAdapter
 def get_class_logger(module_name: str, class_name: str, **adapter_kw: Any) -> ClassLoggerAdapter:
     """Per-class logger (EDP SDK pattern). Use as a class attribute::
 
-        class FooService:
-            logger = get_class_logger(__name__, \"FooService\")
+    class FooService:
+        logger = get_class_logger(__name__, \"FooService\")
 
-            def run(self) -> None:
-                self.logger.info(\"started\", batch_id=1)
+        def run(self) -> None:
+            self.logger.info(\"started\", batch_id=1)
     """
     return ClassLoggerAdapter(get_logger_for_class(module_name, class_name), **adapter_kw)
 
 
-def log_with_method(
-    log: logging.Logger, level: int, message: str, method: str | None = None, **kwargs: Any
-) -> None:
+def log_with_method(log: logging.Logger, level: int, message: str, method: str | None = None, **kwargs: Any) -> None:
     """Log with optional ``method`` in extras."""
     extra = {"method": method} if method else {}
     if kwargs:

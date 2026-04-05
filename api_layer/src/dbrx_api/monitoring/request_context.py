@@ -97,9 +97,7 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
             app_id = getattr(settings, "dd_service", None) or "deltashare-api"
             app_name = getattr(request.app, "title", None) or "Delta Share API"
             host = (request.headers.get("host") or request.url.netloc or "").strip()
-            client_info = (
-                f"user_agent={user_agent}; client_ip={client_ip}; user_identity={user_identity}"
-            )
+            client_info = f"user_agent={user_agent}; client_ip={client_ip}; user_identity={user_identity}"
 
             # Canonical request log (documentation/logging-structure.md); hyphen key via mapping unpack
             self.logger.info(

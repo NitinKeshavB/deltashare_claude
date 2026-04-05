@@ -15,6 +15,7 @@ from dbrx_api.jobs.dbrx_jobs import remove_job_notifications as remove_job_notif
 from dbrx_api.jobs.dbrx_jobs import update_job_cron_expression as update_job_cron_sdk
 from dbrx_api.jobs.dbrx_jobs import update_job_libraries as update_job_libraries_sdk
 from dbrx_api.jobs.dbrx_jobs import update_job_timezone as update_job_timezone_sdk
+from dbrx_api.monitoring.structured_log import get_module_logger
 from dbrx_api.schemas.schemas import AddJobNotificationsRequest
 from dbrx_api.schemas.schemas import CreateMergeFullRefreshRequest
 from dbrx_api.schemas.schemas import CreateMergeIncrementalRequest
@@ -33,7 +34,6 @@ from fastapi import Request
 from fastapi import Response
 from fastapi import status
 from fastapi.responses import JSONResponse
-from dbrx_api.monitoring.structured_log import get_module_logger
 
 logger = get_module_logger(__name__)
 

@@ -8,8 +8,8 @@ from pathlib import Path
 from typing import Union
 
 import yaml
-from dbrx_api.workflow.models.share_pack import SharePackConfig
 from dbrx_api.monitoring.structured_log import get_module_logger
+from dbrx_api.workflow.models.share_pack import SharePackConfig
 
 logger = get_module_logger(__name__)
 

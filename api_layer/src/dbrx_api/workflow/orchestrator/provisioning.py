@@ -17,6 +17,7 @@ from dbrx_api.dltshr.share import all_share_asset_fqns
 from dbrx_api.dltshr.share import get_share_objects
 from dbrx_api.jobs.email_notification_types import ALLOWED_ALIASES_DOC
 from dbrx_api.jobs.email_notification_types import normalize_email_notification_types
+from dbrx_api.monitoring.structured_log import get_module_logger
 from dbrx_api.workflow.db.repository_activation_token import RecipientActivationTokenRepository
 from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
 from dbrx_api.workflow.db.repository_recipient import RecipientRepository
@@ -37,7 +38,8 @@ from dbrx_api.workflow.orchestrator.share_flow import _rollback_shares
 from dbrx_api.workflow.orchestrator.share_flow import apply_share_tags
 from dbrx_api.workflow.orchestrator.share_flow import ensure_shares
 from dbrx_api.workflow.orchestrator.status_tracker import StatusTracker
-from dbrx_api.monitoring.structured_log import get_module_logger
+from dbrx_api.workflow.pipeline_continuous import normalize_sharepack_config_pipelines
+from dbrx_api.workflow.pipeline_continuous import pipeline_effective_continuous
 
 logger = get_module_logger(__name__)
 

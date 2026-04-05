@@ -15,6 +15,7 @@ from dbrx_api.dltshr.share import get_shares
 from dbrx_api.dltshr.share import list_shares_all
 from dbrx_api.dltshr.share import remove_recipients_from_share as removing_recipients_from_share
 from dbrx_api.dltshr.share import revoke_data_object_from_share
+from dbrx_api.monitoring.structured_log import get_module_logger
 from dbrx_api.schemas.schemas import AddDataObjectsRequest
 from dbrx_api.schemas.schemas import GetSharesQueryParams
 from dbrx_api.schemas.schemas import GetSharesResponse
@@ -27,7 +28,6 @@ from fastapi import Request
 from fastapi import Response
 from fastapi import status
 from fastapi.responses import JSONResponse
-from dbrx_api.monitoring.structured_log import get_module_logger
 
 logger = get_module_logger(__name__)
 
