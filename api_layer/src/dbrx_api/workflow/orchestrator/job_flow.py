@@ -1225,7 +1225,7 @@ async def ensure_jobs(
             "load_strategy": load_strategy,
             "key_columns": key_columns,
             "watermark_column": watermark_column,
-            "schedule_type": "CRON" if schedule_dict else None,
+            "schedule_type": "CRON" if schedule_dict else "NO_SCHEDULE",
             "cron_expression": schedule_dict.get("cron_expression", "") if schedule_dict else "",
             "cron_timezone": schedule_dict.get("time_zone", "UTC") if schedule_dict else "UTC",
             "serverless": serverless,

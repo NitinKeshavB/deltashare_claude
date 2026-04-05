@@ -504,6 +504,62 @@ def _cron_timezone_from_schedule_jobs(schedules: List[Dict[str, Any]]) -> Tuple[
     return "", "UTC"
 
 
+def _list_schedules_paused(schedules: List[Dict[str, Any]]) -> bool:
+    """True when the first pipeline-linked schedule job is paused in Databricks."""
+    if not schedules:
+        return False
+    ps = schedules[0].get("pause_status")
+    if ps is None:
+        return False
+    return str(ps).upper() == "PAUSED"
+
+
+def _mirror_structured_notifications_to_schedule(
+    dltshr_workspace_url: str,
+    job_id: str,
+    desired_struct: Dict[str, List[str]],
+    current_schedules: List[Dict[str, Any]],
+    pipeline_name: str,
+) -> None:
+    """Make schedule notification lists match ``desired_struct`` (remove extras, add missing)."""
+    current = _collect_schedule_notification_structured(current_schedules)
+    for key in NOTIFICATION_STRUCTURED_KEYS:
+        cur_list = [x for x in (current.get(key) or []) if x and str(x).strip()]
+        des_list = [x for x in (desired_struct.get(key) or []) if x and str(x).strip()]
+        cur_lower = {x.lower() for x in cur_list}
+        des_lower = {x.lower() for x in des_list}
+        to_remove = [x for x in cur_list if x.lower() not in des_lower]
+        to_add = [x for x in des_list if x.lower() not in cur_lower]
+        if to_remove:
+            try:
+                rm = remove_schedule_notifications(
+                    dltshr_workspace_url=dltshr_workspace_url,
+                    job_id=str(job_id),
+                    email_notifications=to_remove,
+                    email_notification_type=normalize_email_notification_types([str(key)]),
+                )
+                if isinstance(rm, str):
+                    logger.warning(
+                        f"Pipeline '{pipeline_name}': mirror schedule notifications — " f"remove {key} failed: {rm}"
+                    )
+            except Exception as exc:
+                logger.warning(f"Pipeline '{pipeline_name}': mirror schedule notifications — remove {key}: {exc}")
+        if to_add:
+            try:
+                ar = add_schedule_notifications(
+                    dltshr_workspace_url=dltshr_workspace_url,
+                    job_id=str(job_id),
+                    email_notifications=to_add,
+                    email_notification_type=normalize_email_notification_types([str(key)]),
+                )
+                if isinstance(ar, str):
+                    logger.warning(
+                        f"Pipeline '{pipeline_name}': mirror schedule notifications — " f"add {key} failed: {ar}"
+                    )
+            except Exception as exc:
+                logger.warning(f"Pipeline '{pipeline_name}': mirror schedule notifications — add {key}: {exc}")
+
+
 async def _recover_notifications_from_db(
     pipeline_name: str,
     pipeline_repo: Optional["PipelineRepository"],
@@ -1180,6 +1236,12 @@ async def _update_pipeline_and_schedule(
     schedule_being_removed = desired_continuous or (
         isinstance(raw_schedule, dict) and str(raw_schedule.get("action") or "").strip().lower() == "remove"
     )
+    yaml_explicit_pause = (
+        isinstance(raw_schedule, dict) and str(raw_schedule.get("action") or "").strip().lower() == "pause"
+    )
+    initial_pipeline_schedules = list_schedules(dltshr_workspace_url=workspace_url, pipeline_id=pipeline_id)
+    initial_paused = _list_schedules_paused(initial_pipeline_schedules)
+    activating_from_pause = has_schedule and not schedule_being_removed and not yaml_explicit_pause and initial_paused
     effective_notification_emails: list[str] = []
     structured_notifications_for_db: Optional[Dict[str, List[str]]] = None
 
@@ -1239,15 +1301,20 @@ async def _update_pipeline_and_schedule(
             f"pipeline email(s) to schedule (continuous → structured): {pipeline_emails_for_schedule}"
         )
         notifications = []
-    elif has_schedule and not schedule_being_removed:
-        # Schedule path: no pipeline-level notifications; preserve existing
-        notifications = (
-            existing.spec.notifications if existing.spec and getattr(existing.spec, "notifications", None) else None
+    elif has_schedule and not schedule_being_removed and not yaml_explicit_pause:
+        # Steady CRON: alerts must live on the Jobs schedule only. Clearing DLT pipeline
+        # notifications avoids duplicates after schedule remove/reinstate (emails were
+        # migrated onto the pipeline). Schedule recipients are rebuilt from YAML + DB seed.
+        # Skip this when YAML requests schedule.action=pause (merge+mirror path instead).
+        notifications = []
+        logger.info(
+            f"Pipeline '{pipeline_name}': steady scheduled mode — clearing DLT pipeline "
+            "notifications (alerts live on schedule job only; DB seeds omitted YAML lists)"
         )
     else:
         from databricks.sdk.service.pipelines import Notifications
 
-        if schedule_being_removed:
+        if schedule_being_removed or yaml_explicit_pause:
             pre_delete_schedules = list_schedules(dltshr_workspace_url=workspace_url, pipeline_id=pipeline_id)
             sched_struct_rm = collect_schedule_notification_structured(pre_delete_schedules)
             pipe_struct_rm = pipeline_notifications_from_get_spec(
@@ -1346,18 +1413,26 @@ async def _update_pipeline_and_schedule(
                 f"from DB (Databricks pipeline had none)"
             )
 
-    if schedule_being_removed and not switching_from_continuous_to_scheduled:
-        # Scheduled/cluster → Continuous OR schedule.action=remove:
-        # Collect schedule job tags before deletion and merge into pipeline.
+    tags_key_explicit = "tags" in pipeline_config
+
+    if (schedule_being_removed or yaml_explicit_pause) and not switching_from_continuous_to_scheduled:
+        # Scheduled/cluster → Continuous OR schedule.action=remove OR schedule.action=pause:
+        # Collect schedule job tags before deletion/pause and merge into pipeline.
         _pre_del_schedules = list_schedules(dltshr_workspace_url=workspace_url, pipeline_id=pipeline_id)
         schedule_tags: dict = {}
         if _pre_del_schedules:
             schedule_tags = _pre_del_schedules[0].get("tags") or {}
-        # Merge: pipeline tags as base, schedule tags override, YAML tags win
         merged = {**existing_pipeline_tags, **schedule_tags}
-        if tags_from_yaml is not None:
-            merged.update(tags_from_yaml)
-        effective_tags = merged if merged else existing_pipeline_tags
+        if tags_key_explicit and isinstance(tags_from_yaml, dict):
+            if len(tags_from_yaml) == 0:
+                effective_tags = {}
+            else:
+                merged.update(dict(tags_from_yaml))
+                effective_tags = merged if merged else existing_pipeline_tags
+        elif tags_key_explicit and tags_from_yaml is not None and not isinstance(tags_from_yaml, dict):
+            effective_tags = merged if merged else existing_pipeline_tags
+        else:
+            effective_tags = merged if merged else existing_pipeline_tags
         if schedule_tags:
             logger.info(
                 f"Pipeline '{pipeline_name}': migrating {len(schedule_tags)} schedule tag(s) "
@@ -1365,21 +1440,45 @@ async def _update_pipeline_and_schedule(
             )
     elif switching_from_continuous_to_scheduled:
         # Continuous → Scheduled: migrate pipeline tags to new schedule.
-        # YAML tags override pipeline tags.
         merged = dict(existing_pipeline_tags)
-        if tags_from_yaml is not None:
-            merged.update(tags_from_yaml)
-        effective_tags = merged if merged else existing_pipeline_tags
-        # Tags will be passed to create_schedule_for_pipeline below;
-        # clear pipeline-level tags (schedule takes priority).
+        if tags_key_explicit and isinstance(tags_from_yaml, dict):
+            if len(tags_from_yaml) == 0:
+                effective_tags = {}
+            else:
+                merged.update(dict(tags_from_yaml))
+                effective_tags = merged if merged else existing_pipeline_tags
+        elif tags_key_explicit and tags_from_yaml is not None and not isinstance(tags_from_yaml, dict):
+            effective_tags = merged if merged else existing_pipeline_tags
+        else:
+            effective_tags = merged if merged else existing_pipeline_tags
         logger.info(
             f"Pipeline '{pipeline_name}': migrating {len(existing_pipeline_tags)} pipeline tag(s) "
             f"to schedule (continuous → scheduled): {existing_pipeline_tags}"
         )
-    elif tags_from_yaml is not None:
-        effective_tags = tags_from_yaml
+    elif tags_key_explicit:
+        if isinstance(tags_from_yaml, dict) and len(tags_from_yaml) == 0:
+            effective_tags = {}
+        elif isinstance(tags_from_yaml, dict):
+            effective_tags = {**existing_pipeline_tags, **dict(tags_from_yaml)}
+        else:
+            effective_tags = dict(existing_pipeline_tags)
     else:
         effective_tags = existing_pipeline_tags
+        if (
+            not effective_tags
+            and pipeline_repo is not None
+            and has_schedule
+            and not schedule_being_removed
+            and not desired_continuous
+            and not yaml_explicit_pause
+        ):
+            _reinstate_tags = await _recover_tags_from_db(pipeline_name, pipeline_repo)
+            if _reinstate_tags:
+                effective_tags = dict(_reinstate_tags)
+                logger.info(
+                    f"Pipeline '{pipeline_name}': reinstate scheduled mode — recovered "
+                    f"{len(effective_tags)} tag(s) from workflow DB (YAML omitted tags)"
+                )
 
     desired_serverless = pipeline_config.get("serverless")
     existing_serverless = getattr(existing.spec, "serverless", None)
@@ -1395,7 +1494,9 @@ async def _update_pipeline_and_schedule(
     # When a cron schedule exists (steady scheduled, not deferring to continuous
     # flip, not removing schedule), tags stay on the schedule only — clear pipeline tags.
     # Continuous→scheduled: tags migrate to the schedule; pipeline tags cleared.
-    steady_scheduled = has_schedule and not schedule_being_removed and not desired_continuous
+    steady_scheduled = (
+        has_schedule and not schedule_being_removed and not desired_continuous and not yaml_explicit_pause
+    )
     if switching_from_continuous_to_scheduled:
         pipeline_level_tags: Dict[str, str] = {}
     elif steady_scheduled:
@@ -1626,6 +1727,28 @@ async def _update_pipeline_and_schedule(
             return row_pause_empty
 
         pause_job_id = str(pause_schedules[0].get("job_id") or "")
+        _mirror_struct: Dict[str, List[str]] = (
+            {k: list(structured_notifications_for_db.get(k) or []) for k in NOTIFICATION_STRUCTURED_KEYS}
+            if structured_notifications_for_db is not None
+            else _collect_schedule_notification_structured(pause_schedules)
+        )
+        try:
+            _tag_mirror = update_schedule_tags(
+                dltshr_workspace_url=workspace_url,
+                job_id=pause_job_id,
+                tags=dict(effective_tags or {}),
+            )
+            if isinstance(_tag_mirror, str) and "error" in _tag_mirror.lower():
+                logger.warning(f"Pipeline '{pipeline_name}': pause — schedule tag mirror: {_tag_mirror}")
+        except Exception as _tm_exc:
+            logger.warning(f"Pipeline '{pipeline_name}': pause — schedule tag mirror failed: {_tm_exc}")
+        _mirror_structured_notifications_to_schedule(
+            dltshr_workspace_url=workspace_url,
+            job_id=pause_job_id,
+            desired_struct=_mirror_struct,
+            current_schedules=pause_schedules,
+            pipeline_name=pipeline_name,
+        )
         pause_res = pause_schedule(
             dltshr_workspace_url=workspace_url,
             job_id=pause_job_id,
@@ -1766,6 +1889,24 @@ async def _update_pipeline_and_schedule(
 
     # ── Schedule management ──────────────────────────────────────────────────
     schedules = list_schedules(dltshr_workspace_url=workspace_url, pipeline_id=pipeline_id)
+
+    if activating_from_pause and schedules:
+        _activation_job_id = str(schedules[0].get("job_id") or "")
+        if _activation_job_id:
+            _unpause_res = pause_schedule(
+                dltshr_workspace_url=workspace_url,
+                job_id=_activation_job_id,
+                paused=False,
+            )
+            if isinstance(_unpause_res, str):
+                raise RuntimeError(
+                    f"Failed to unpause schedule for {pipeline_name} (activation via cron in YAML): {_unpause_res}"
+                )
+            logger.info(
+                f"Pipeline '{pipeline_name}': schedule was PAUSED — unpaused for activation (cron+timezone in YAML)"
+            )
+        schedules = list_schedules(dltshr_workspace_url=workspace_url, pipeline_id=pipeline_id)
+
     schedule_job_id = None
 
     # Build effective email list for the schedule, seeded from pipeline
@@ -1778,6 +1919,18 @@ async def _update_pipeline_and_schedule(
         _sched_base = list(dict.fromkeys(pipeline_emails_for_schedule))
     else:
         _sched_base = []
+
+    if "notification" not in pipeline_config and pipeline_repo is not None:
+        _db_sched_emails = await _recover_notifications_from_db(pipeline_name, pipeline_repo)
+        if _db_sched_emails:
+            _before_ct = len(_sched_base)
+            _sched_base = list(dict.fromkeys(_sched_base + _db_sched_emails))
+            logger.info(
+                f"Pipeline '{pipeline_name}': merged {len(_db_sched_emails)} notification email(s) "
+                f"from workflow DB into schedule recipients (YAML omitted 'notification'; "
+                f"base {_before_ct} -> {len(_sched_base)} address(es))"
+            )
+
     if notification_to_add:
         _sched_base = list(dict.fromkeys(_sched_base + notification_to_add))
     _sched_create_emails = _sched_base
@@ -1991,10 +2144,13 @@ async def _update_pipeline_and_schedule(
         effective_cron = ""
         effective_tz = "UTC"
     elif schedules:
-        effective_schedule_type = "CRON"
         _existing_cs = schedules[0].get("cron_schedule") or {}
         effective_cron = _existing_cs.get("cron_expression", "")
         effective_tz = _existing_cs.get("timezone", "UTC")
+        if _list_schedules_paused(schedules):
+            effective_schedule_type = ScheduleType.PAUSED.value
+        else:
+            effective_schedule_type = "CRON"
     else:
         effective_schedule_type = "NONE"
         effective_cron = ""

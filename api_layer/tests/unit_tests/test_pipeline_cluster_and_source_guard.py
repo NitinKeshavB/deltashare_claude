@@ -2715,9 +2715,9 @@ class TestUpdatePipelineScheduleNotifications:
             created_resources={"pipelines": [], "schedules": []},
         )
 
-        # Pipeline update should preserve existing notifications (not set new ones)
+        # Steady scheduled: DLT pipeline notifications cleared (alerts on schedule job only)
         call_kwargs = mock_update.call_args[1]
-        assert call_kwargs.get("notifications") is None
+        assert call_kwargs.get("notifications") == []
 
         # Schedule notifications should be applied via add_schedule_notifications
         mock_add_notif.assert_called_once_with(

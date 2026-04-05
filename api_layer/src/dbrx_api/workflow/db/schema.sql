@@ -508,7 +508,7 @@ CREATE TABLE IF NOT EXISTS deltashare.jobs (
     watermark_column        VARCHAR(255),                      -- sequence_by column (NULL for full_refresh)
 
     -- Schedule
-    schedule_type           VARCHAR(20),                       -- CRON | NULL (no schedule)
+    schedule_type           VARCHAR(20),                       -- CRON | PAUSED | NO_SCHEDULE | NULL legacy
     cron_expression         VARCHAR(100),
     cron_timezone           VARCHAR(100) DEFAULT 'UTC',
 
