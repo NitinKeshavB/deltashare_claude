@@ -3,7 +3,6 @@
 from unittest.mock import patch
 
 import pytest
-
 from dbrx_api.workflow.orchestrator.job_flow import JOB_SCHEDULE_PAUSE_YAML_NOTICE
 from dbrx_api.workflow.orchestrator.job_flow import _merge_notifications_for_versioned_job
 from dbrx_api.workflow.orchestrator.job_flow import ensure_jobs
@@ -209,3 +208,57 @@ async def test_ensure_jobs_upgrade_uses_yaml_cron_when_provided() -> None:
     assert db_entries[0]["cron_expression"] == "0 30 12 * * ?"
     assert db_entries[0]["cron_timezone"] == "Europe/London"
     assert db_entries[0]["schedule_type"] == "CRON"
+
+
+@pytest.mark.asyncio
+async def test_ensure_jobs_new_job_without_schedule_sets_no_schedule() -> None:
+    """Brand-new job with no cron/timezone in YAML persists schedule_type NO_SCHEDULE."""
+    rollback: list = []
+    db_entries: list = []
+
+    class _EmptyJobRepo:
+        async def list_by_share_name(self, _share_name: str, include_deleted: bool = False):
+            return []
+
+        async def list_by_source_asset(self, _source_asset: str):
+            return []
+
+        async def list_by_databricks_job_id(self, _dbrx_id: str, include_deleted: bool = False):
+            return []
+
+        async def list_by_job_name_pattern(self, _pattern: str, include_deleted: bool = True):
+            return []
+
+    share_cfg = {
+        "name": "S1",
+        "delta_share": {"ext_catalog_name": "ext", "ext_schema_name": "ext", "prefix_assetname": "p"},
+        "jobs": [
+            {
+                "job_name_prefix": "sync_new",
+                "source_asset": "c.s.orders",
+                "scd_type": "1",
+                "key_columns": "id",
+                "watermark_column": "ts",
+            }
+        ],
+    }
+
+    with patch(
+        "dbrx_api.workflow.orchestrator.job_flow._create_databricks_job",
+        return_value={"job_id": 777},
+    ) as mock_create:
+        warnings, errors = await ensure_jobs(
+            workspace_url="https://adb-1.azuredatabricks.net",
+            shares_config=[share_cfg],
+            rollback_list=rollback,
+            db_entries=db_entries,
+            job_repo=_EmptyJobRepo(),
+        )
+
+    assert not errors
+    assert db_entries
+    assert db_entries[0]["action"] == "created"
+    assert db_entries[0]["schedule_type"] == "NO_SCHEDULE"
+    assert db_entries[0]["cron_expression"] == ""
+    mock_create.assert_called_once()
+    assert mock_create.call_args[0][7] is None

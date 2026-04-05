@@ -4,7 +4,6 @@ from unittest.mock import AsyncMock
 from unittest.mock import patch
 
 import pytest
-
 from dbrx_api.workflow.models.share_pack import SharePackConfig
 from dbrx_api.workflow.parsers.parser_factory import _validate_parsed_config
 
