@@ -31,7 +31,7 @@ def pipeline_effective_continuous(
     if isinstance(schedule, str) and schedule.strip().lower() == "continuous":
         return True
     if isinstance(schedule, dict):
-        if schedule.get("action") == "remove":
+        if str(schedule.get("action") or "").strip().lower() in ("remove", "pause"):
             return False
         keys = [k for k in schedule.keys() if k not in ("cron", "timezone", "action")]
         if len(keys) == 1:
@@ -55,7 +55,7 @@ def pipeline_effective_continuous_from_parts(
     if isinstance(schedule, str) and schedule.strip().lower() == "continuous":
         return True
     if isinstance(schedule, dict):
-        if schedule.get("action") == "remove":
+        if str(schedule.get("action") or "").strip().lower() in ("remove", "pause"):
             return False
         keys = [k for k in schedule.keys() if k not in ("cron", "timezone", "action")]
         if len(keys) == 1:

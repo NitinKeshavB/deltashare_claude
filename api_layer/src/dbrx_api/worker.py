@@ -75,6 +75,15 @@ async def main():
     )
     logger.info("Worker queue client initialized", queue_name=settings.azure_queue_name)
 
+    # Resolve orchestrator imports before dequeuing (avoids first-message import races).
+    import dbrx_api.workflow.orchestrator.provisioning as _provisioning_warmup  # noqa: F401
+    import dbrx_api.workflow.orchestrator.provisioning_update as _provisioning_update_warmup  # noqa: F401
+
+    logger.info(
+        "Preloaded orchestrator modules for queue worker",
+        modules=f"{_provisioning_warmup.__name__}, {_provisioning_update_warmup.__name__}",
+    )
+
     # 6. Shutdown event — SIGTERM/SIGINT sets this, poll loop checks it
     shutdown_event = asyncio.Event()
 

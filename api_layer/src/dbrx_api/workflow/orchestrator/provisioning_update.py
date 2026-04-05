@@ -26,6 +26,7 @@ from dbrx_api.jobs.dbrx_pipelines import list_pipelines_with_search_criteria
 from dbrx_api.jobs.dbrx_pipelines import update_pipeline_target_configuration
 from dbrx_api.jobs.dbrx_schedule import create_schedule_for_pipeline
 from dbrx_api.jobs.dbrx_schedule import list_schedules
+from dbrx_api.jobs.dbrx_schedule import pause_schedule
 from dbrx_api.jobs.dbrx_schedule import update_schedule_for_pipeline
 from dbrx_api.jobs.dbrx_schedule import update_timezone_for_schedule
 from dbrx_api.monitoring.structured_log import get_module_logger
@@ -62,7 +63,6 @@ from dbrx_api.workflow.orchestrator.share_flow import _rollback_shares
 from dbrx_api.workflow.orchestrator.share_flow import apply_share_tags
 from dbrx_api.workflow.orchestrator.share_flow import ensure_shares
 from dbrx_api.workflow.orchestrator.status_tracker import StatusTracker
-from dbrx_api.workflow.pipeline_continuous import normalize_sharepack_config_pipelines
 
 logger = get_module_logger(__name__)
 
@@ -260,7 +260,11 @@ async def provision_sharepack_update(pool, share_pack: Dict[str, Any]):
         await validate_metadata(config["metadata"])
         await resolve_metadata_from_db(config, pool)
         propagate_shared_pipeline_configs(config)
-        normalize_sharepack_config_pipelines(config)
+        from dbrx_api.workflow.pipeline_continuous import (
+            normalize_sharepack_config_pipelines as _normalize_sharepack_pipelines,
+        )
+
+        _normalize_sharepack_pipelines(config)
         await auto_resolve_pipelines_for_assets(config, pipeline_repo)
         validate_sharepack_config(config)
         validate_field_values(config)
@@ -1605,15 +1609,20 @@ async def _update_pipeline_schedule(
     """
     Update, add, or remove schedule for a pipeline.
 
-    Supports three operations:
-    1. **Remove**: schedule = {"action": "remove"} - Deletes all schedules for the pipeline
-    2. **Add**: schedule = {"cron": "...", "timezone": "..."} - Creates new schedule (if none exists)
-    3. **Update**: schedule = {"cron": "...", "timezone": "..."} - Updates existing schedule (if exists)
+    Supports four operations:
+    1. **Remove**: ``{"action": "remove"}`` — deletes schedule jobs (DB row updated via ``ensure_pipelines``)
+    2. **Pause**: ``{"action": "pause"}`` — pauses the Databricks schedule job (cron retained)
+    3. **Add**: cron dict — creates new schedule (if none exists)
+    4. **Update**: cron dict — updates existing schedule (if exists)
 
     Examples:
         # Remove schedule
         schedule:
           action: "remove"
+
+        # Pause schedule
+        schedule:
+          action: "pause"
 
         # Add or update schedule
         schedule:
@@ -1633,8 +1642,12 @@ async def _update_pipeline_schedule(
             pipeline_id=pipeline_id,
         )
 
-        # Check if action is "remove"
-        if isinstance(schedule, dict) and schedule.get("action") == "remove":
+        if isinstance(schedule, dict):
+            _sched_action = str(schedule.get("action") or "").strip().lower()
+        else:
+            _sched_action = ""
+
+        if isinstance(schedule, dict) and _sched_action == "remove":
             if not schedules:
                 logger.info(f"No schedules to remove for {pipeline_name}")
                 return
@@ -1665,6 +1678,22 @@ async def _update_pipeline_schedule(
                 # Unknown result - log and continue (don't fail)
                 logger.warning(f"Schedule removal result for {pipeline_name}: {result}")
                 updated_resources["schedules"].append(f"{pipeline_name} (removal attempted)")
+            return
+
+        if isinstance(schedule, dict) and _sched_action == "pause":
+            if not schedules:
+                logger.warning(f"No Databricks schedule job to pause for {pipeline_name}")
+                return
+            pause_job_id = str(schedules[0].get("job_id") or "")
+            pr = pause_schedule(
+                dltshr_workspace_url=workspace_url,
+                job_id=pause_job_id,
+                paused=True,
+            )
+            if isinstance(pr, str):
+                raise RuntimeError(f"Failed to pause schedule for {pipeline_name}: {pr}")
+            logger.success(f"Paused schedule for {pipeline_name} (job_id={pause_job_id})")
+            updated_resources["schedules"].append(f"{pipeline_name} (paused)")
             return
 
         # Extract cron and timezone from schedule config

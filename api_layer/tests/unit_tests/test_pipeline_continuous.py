@@ -13,6 +13,7 @@ def test_pipeline_effective_continuous_flag_and_schedule_shapes() -> None:
     assert pipeline_effective_continuous({"continuous": False, "schedule": "continuous"}) is True
     assert pipeline_effective_continuous({"continuous": False, "schedule": {"n1": "continuous"}}) is True
     assert pipeline_effective_continuous({"continuous": False, "schedule": {"action": "remove"}}) is False
+    assert pipeline_effective_continuous({"continuous": False, "schedule": {"action": "pause"}}) is False
     assert pipeline_effective_continuous({"reuse": True, "continuous": True}) is False
 
 

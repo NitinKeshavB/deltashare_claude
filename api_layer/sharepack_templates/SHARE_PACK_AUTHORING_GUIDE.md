@@ -300,7 +300,7 @@ share:
 | `source_asset` | string | Yes | Source table: `catalog.schema.table` |
 | `target_asset` | string | No | Target table name |
 | `description` / `comment` | string | No | Pipeline description |
-| `schedule` | object/string | Yes | `{cron: "...", timezone: "..."}` or `"continuous"` |
+| `schedule` | object/string | Yes | `{cron, timezone}`, `"continuous"`, `{action: remove}`, or `{action: pause}` |
 | `notification` | list | No | Email/AD group list |
 | `tags` | dict | No | Key-value tags |
 | `serverless` | bool | No | Use serverless compute (default: false) |
@@ -322,6 +322,18 @@ schedule:
 **Continuous:**
 ```yaml
 schedule: "continuous"
+```
+
+**Remove schedule jobs in Databricks** (pipeline remains; workflow DB `schedule_type` = `DELETED`, last cron/timezone retained when known):
+```yaml
+schedule:
+  action: remove
+```
+
+**Pause the Databricks schedule** (cron retained on the job; DB `schedule_type` = `PAUSED`). If no schedule job exists, DB may show `NO_SCHEDULE` and provisioning adds a warning.
+```yaml
+schedule:
+  action: pause
 ```
 
 ### Continuous mode: notifications and tags
@@ -353,7 +365,7 @@ A share can have **both** `pipelines` and `jobs` sections, but each source asset
 | `key_columns` | string | Required for scd1/scd2 | Comma-separated primary key columns |
 | `watermark_column` | string | Required for scd1/scd2 | Sequence-by column for incremental loads |
 | `object_overrides` | list | No | Per-object config for schema-level jobs (see below) |
-| `schedule` | object | No | `{cron: "...", timezone: "..."}` or `{action: remove}` |
+| `schedule` | object | No | `{cron, timezone}` or `{action: remove}` / `{action: pause}` (both **pause** the Databricks job schedule only; cron/timezone stay in the DB; email warns that the trigger was not deleted) |
 | `notification` | list | No | Email/AD group list (APPEND-ONLY) |
 | `notification_type` | list | No | Event types: `[start, failure, success]` (default: `[failure, success]`) |
 | `notification_to_add` | list | No | Append emails (UPDATE strategy) |

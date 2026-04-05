@@ -388,17 +388,20 @@ class SharePackYAMLValidator:
         """Validate pipeline schedule configuration."""
         if "action" in schedule:
             action = str(schedule["action"]).lower()
-            if action == "remove":
-                # Remove action should only have 'action' field
+            if action in ("remove", "pause"):
+                # Action-only schedule should not mix extra fields
                 if len(schedule) > 1:
                     extra_fields = set(schedule.keys()) - {"action"}
                     self.warnings.append(
-                        f"{share_name}/{pipeline_name}: Schedule with action='remove' should not have other fields: {', '.join(extra_fields)}"
+                        f"{share_name}/{pipeline_name}: Schedule with action='{action}' should not have "
+                        f"other fields: {', '.join(extra_fields)}"
                     )
-                self.info.append(f"         • Schedule: REMOVE")
+                label = "REMOVE" if action == "remove" else "PAUSE"
+                self.info.append(f"         • Schedule: {label}")
             else:
                 self.warnings.append(
-                    f"{share_name}/{pipeline_name}: Invalid schedule action: {action}. Use 'remove' or omit for add/update"
+                    f"{share_name}/{pipeline_name}: Invalid schedule action: {action}. "
+                    "Use 'remove', 'pause', or omit for add/update"
                 )
         else:
             # Add/Update schedule - requires cron and timezone

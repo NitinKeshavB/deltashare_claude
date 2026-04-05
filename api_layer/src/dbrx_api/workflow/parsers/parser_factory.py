@@ -207,6 +207,7 @@ async def _validate_parsed_config(config: SharePackConfig) -> None:
 
     from dbrx_api.workflow.orchestrator.provisioning import validate_metadata
     from dbrx_api.workflow.orchestrator.provisioning import validate_sharepack_config
+    from dbrx_api.workflow.pipeline_continuous import normalize_sharepack_config_pipelines
 
     await validate_metadata(config_dict["metadata"])
 
@@ -214,6 +215,7 @@ async def _validate_parsed_config(config: SharePackConfig) -> None:
     # (the pipeline-vs-assets consistency checks do not apply to teardown configs)
     strategy = str(config_dict.get("metadata", {}).get("strategy", "NEW")).upper()
     if strategy != "DELETE":
+        normalize_sharepack_config_pipelines(config_dict)
         validate_sharepack_config(config_dict)
 
 
