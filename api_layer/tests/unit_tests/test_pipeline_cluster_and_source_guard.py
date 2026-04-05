@@ -7102,6 +7102,63 @@ class TestMultiTargetPerSourceMapping:
         with pytest.raises(ValueError, match="3-tier"):
             validate_sharepack_config(config)
 
+    def test_validation_update_allows_schedule_action_pause_without_cron(self):
+        """UPDATE strategy: schedule.action pause alone is valid (pause existing Jobs schedule)."""
+        from dbrx_api.workflow.orchestrator.provisioning import validate_sharepack_config
+
+        config = {
+            "metadata": {"workspace_url": "https://ws.test", "strategy": "UPDATE"},
+            "recipient": [],
+            "share": [
+                {
+                    "name": "test_share",
+                    "delta_share": {"ext_catalog_name": "dltshr_demo", "ext_schema_name": "shared_schema"},
+                    "pipelines": [
+                        {
+                            "name_prefix": "wd_pipeline_3",
+                            "source_asset": "dltshr_dev.02_silver.category_data_3",
+                            "target_asset": "wd_pipeline3_category_data_3",
+                            "scd_type": "1",
+                            "key_columns": "id",
+                            "serverless": False,
+                            "ext_catalog_name": "dltshr_demo",
+                            "ext_schema_name": "shared_schema",
+                            "schedule": {"action": "pause"},
+                        },
+                    ],
+                }
+            ],
+        }
+        validate_sharepack_config(config)
+
+    def test_validation_new_rejects_schedule_action_pause_without_cron(self):
+        """NEW strategy: pause-only schedule must not skip cron requirement."""
+        from dbrx_api.workflow.orchestrator.provisioning import validate_sharepack_config
+
+        config = {
+            "metadata": {"workspace_url": "https://ws.test", "strategy": "NEW"},
+            "recipient": [{"name": "r1", "type": "D2O"}],
+            "share": [
+                {
+                    "name": "test_share",
+                    "delta_share": {"ext_catalog_name": "dltshr_demo", "ext_schema_name": "shared_schema"},
+                    "pipelines": [
+                        {
+                            "name_prefix": "wd_pipeline_3",
+                            "source_asset": "dltshr_dev.02_silver.category_data_3",
+                            "target_asset": "wd_pipeline3_category_data_3",
+                            "scd_type": "1",
+                            "key_columns": "id",
+                            "serverless": False,
+                            "schedule": {"action": "pause"},
+                        },
+                    ],
+                }
+            ],
+        }
+        with pytest.raises(ValueError, match="NEW strategy cannot use"):
+            validate_sharepack_config(config)
+
 
 # ---------------------------------------------------------------------------
 # Part N: Auto-refresh on key_columns / target_asset change

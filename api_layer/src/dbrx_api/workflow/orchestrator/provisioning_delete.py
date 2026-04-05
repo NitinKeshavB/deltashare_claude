@@ -1000,6 +1000,10 @@ async def provision_sharepack_delete(pool: Any, share_pack: Dict[str, Any]) -> N
             from dbrx_api.workflow.email.sharepack_notifier import notify_sharepack_result
 
             await notify_sharepack_result(pool, share_pack, "FAILED", "DELETE", [], error_message=str(e))
-        except Exception:
-            pass
+        except Exception as notify_err:
+            logger.warning(
+                "Failed to send share pack DELETE failure email: {}",
+                notify_err,
+                exc_info=True,
+            )
         raise

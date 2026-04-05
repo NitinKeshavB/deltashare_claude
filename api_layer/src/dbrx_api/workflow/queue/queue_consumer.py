@@ -6,6 +6,7 @@ Background task that polls the queue and triggers provisioning.
 
 import asyncio
 import json
+from uuid import UUID
 
 from dbrx_api.monitoring.structured_log import get_module_logger
 
@@ -73,6 +74,39 @@ def is_retryable_error(error: Exception) -> bool:
 
     # Default: don't retry unknown errors
     return False
+
+
+async def fail_share_pack_unknown_strategy(db_pool, repo, share_pack_id: UUID, strategy: str) -> None:
+    """Mark share pack FAILED for an invalid strategy and email requestor/configurators."""
+    logger.error("Unknown strategy %r for share pack %s", strategy, share_pack_id)
+    await repo.update_status(
+        share_pack_id,
+        "FAILED",
+        f"Unknown strategy: {strategy}",
+        f"Strategy must be NEW, UPDATE, or DELETE, got: {strategy}",
+        "orchestrator",
+    )
+    current = await repo.get_current(share_pack_id)
+    if not current:
+        logger.error("Share pack %s not found after unknown-strategy status update", share_pack_id)
+        return
+    try:
+        from dbrx_api.workflow.email.sharepack_notifier import notify_sharepack_result
+
+        strat_label = strategy.strip().upper() if strategy and str(strategy).strip() else "UNKNOWN"
+        await notify_sharepack_result(
+            db_pool,
+            current,
+            "FAILED",
+            strat_label,
+            [],
+            error_message=f"Strategy must be NEW, UPDATE, or DELETE, got: {strategy}",
+        )
+    except Exception as notify_err:
+        logger.opt(exception=True).error(
+            "Failed to send share pack notification for unknown strategy: {}",
+            notify_err,
+        )
 
 
 async def _process_tenant_pack_message(body: dict, db_pool, queue_client, msg) -> None:
@@ -226,8 +260,6 @@ async def start_queue_consumer(queue_client, db_pool, shutdown_event=None):
                     logger.info(f"Processing share pack from queue: {share_pack_id} ({share_pack_name})")
 
                     # Get share pack from database
-                    from uuid import UUID
-
                     from dbrx_api.workflow.db.repository_share_pack import SharePackRepository
 
                     repo = SharePackRepository(db_pool.pool)
@@ -269,13 +301,11 @@ async def start_queue_consumer(queue_client, db_pool, shutdown_event=None):
                                     share_pack=share_pack,
                                 )
                             else:
-                                logger.error(f"Unknown strategy '{strategy}' for {share_pack_id}")
-                                await repo.update_status(
+                                await fail_share_pack_unknown_strategy(
+                                    db_pool,
+                                    repo,
                                     UUID(share_pack_id),
-                                    "FAILED",
-                                    f"Unknown strategy: {strategy}",
-                                    f"Strategy must be NEW, UPDATE, or DELETE, got: {strategy}",
-                                    "orchestrator",
+                                    strategy,
                                 )
                                 break
 

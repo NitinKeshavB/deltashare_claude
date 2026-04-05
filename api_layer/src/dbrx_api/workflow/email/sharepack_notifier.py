@@ -6,43 +6,173 @@ after each provisioning run completes or fails.
 """
 
 import json
+import os
 from typing import Any
 from typing import Dict
 from typing import List
 from typing import Optional
+from typing import Tuple
+from typing import cast
 from uuid import UUID
 
 from dbrx_api.monitoring.structured_log import get_module_logger
 
 logger = get_module_logger(__name__)
 
+_METADATA_EMAIL_FIELDS = ("requestor", "contact_email", "configurator", "approver", "executive_team")
+
+
+def _emails_from_metadata_field(value: Any) -> List[str]:
+    """Split a comma-separated metadata email field into stripped parts."""
+    if not value or not isinstance(value, str):
+        return []
+    return [p.strip() for p in value.split(",") if p.strip()]
+
+
+def _dedupe_emails_preserve_order(emails: List[str]) -> List[str]:
+    """Deduplicate addresses case-insensitively; keep first occurrence."""
+    seen: set[str] = set()
+    out: List[str] = []
+    for raw in emails:
+        if not raw or not raw.strip() or "@" not in raw:
+            continue
+        e = raw.strip()
+        key = e.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(e)
+    return out
+
+
+def _configurator_list_from_project_row(project: Any) -> List[str]:
+    """Parse ``configurator`` JSON/list from a project row."""
+    db_config = project.get("configurator", "[]")
+    if isinstance(db_config, str):
+        db_config = json.loads(db_config)
+    return list(db_config or [])
+
+
+async def _resolve_db_configurator_emails(pool: Any, metadata: Dict[str, Any]) -> List[str]:
+    """Load configurator addresses from tenant/project when metadata names a tenant."""
+    from dbrx_api.workflow.db.repository_project import ProjectRepository
+    from dbrx_api.workflow.db.repository_tenant import TenantRepository
+
+    actual_pool = pool.pool if hasattr(pool, "pool") else pool
+    tenant_name = (metadata.get("tenant") or metadata.get("business_line") or "").strip()
+    project_name = (metadata.get("project_name") or "default").strip()
+    if not tenant_name:
+        return []
+
+    try:
+        tenant_repo = TenantRepository(actual_pool)
+        tenant = await tenant_repo.get_by_name(tenant_name)
+        if not tenant:
+            return []
+
+        project_repo = ProjectRepository(actual_pool)
+        project = await project_repo.get_by_tenant_and_name(
+            UUID(str(tenant["tenant_id"])),
+            project_name,
+        )
+        if not project:
+            return []
+        return _configurator_list_from_project_row(project)
+    except Exception as resolve_err:
+        logger.debug("Could not resolve configurator for email: {}", resolve_err)
+        return []
+
+
+def _notification_labels(status: str, warnings: List[str]) -> Tuple[str, str]:
+    """Map provisioning outcome to (email_status, notification_type)."""
+    if status == "FAILED":
+        return "FAILED", "PROVISION_FAILURE"
+    if warnings:
+        return "COMPLETED_WITH_WARNINGS", "PROVISION_WARNING"
+    return "COMPLETED", "PROVISION_SUCCESS"
+
+
+def _result_data_for_email(
+    requestor: str,
+    error_message: str,
+    created_resources: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Build the template context dict for share pack result emails."""
+    result_data: Dict[str, Any] = {"requestor": requestor}
+    if error_message:
+        result_data["error"] = error_message
+    if created_resources:
+        result_data["recipients_count"] = len(created_resources.get("recipients") or [])
+        result_data["shares_count"] = len(created_resources.get("shares") or [])
+        result_data["pipelines_count"] = len(created_resources.get("pipelines") or [])
+        result_data["jobs_count"] = len(created_resources.get("jobs") or [])
+    return result_data
+
+
+def _resolve_sendgrid_api_key() -> Optional[str]:
+    """Return SendGrid API key from environment or Settings."""
+    key = os.environ.get("SENDGRID_API_KEY") or os.environ.get("sendgrid_api_key")
+    if key:
+        return key
+    try:
+        from dbrx_api.settings import Settings
+
+        return cast(Optional[str], Settings().sendgrid_api_key)
+    except Exception:
+        return None
+
+
+async def _send_share_pack_email_dispatch(
+    pool: Any,
+    to_emails: List[str],
+    share_pack_name: str,
+    notif_type: str,
+    subj: str,
+    html: str,
+    yaml_bytes: bytes,
+    share_pack_id: Any,
+) -> bool:
+    """Invoke ``send_email`` for a share pack attachment; return whether it was sent."""
+    from dbrx_api.workflow.email.email_service import send_email
+
+    attachment = {
+        "filename": f"{share_pack_name}.yaml",
+        "content_bytes": yaml_bytes,
+        "content_type": "application/x-yaml",
+    }
+    sent = await send_email(
+        to_emails,
+        subj,
+        html,
+        attachments=[attachment],
+        notification_type=notif_type,
+        related_entity_type="share_pack",
+        related_entity_id=UUID(str(share_pack_id)) if share_pack_id else None,
+        db_pool=pool,
+        sendgrid_api_key=_resolve_sendgrid_api_key(),
+    )
+    if not sent:
+        logger.warning(
+            "Share pack email was not sent (share_pack_id=%s, notification_type=%s, subject=%r)",
+            share_pack_id,
+            notif_type,
+            subj,
+        )
+    return bool(sent)
+
 
 async def notify_sharepack_result(
-    pool,
+    pool: Any,
     share_pack: Dict[str, Any],
     status: str,
     strategy: str,
     warnings: List[str],
     error_message: str = "",
     created_resources: Optional[Dict[str, Any]] = None,
-) -> None:
-    """Send email notification for share pack provisioning result.
-
-    Sends to requestor + configurator (from project DB record).
-    Attaches the share pack YAML content.
-
-    Args:
-        pool: DB connection pool (DomainDBPool or asyncpg.Pool)
-        share_pack: Share pack dict (must have 'config', 'share_pack_id')
-        status: "COMPLETED", "COMPLETED_WITH_WARNINGS", or "FAILED"
-        strategy: "NEW", "UPDATE", or "DELETE"
-        warnings: List of warning messages
-        error_message: Error message (for FAILED status)
-        created_resources: Dict of created resource counts
-    """
+) -> bool:
+    """Email requestor/configurators after provisioning; return True if SendGrid accepted."""
     try:
         from dbrx_api.workflow.email.email_service import build_sharepack_email
-        from dbrx_api.workflow.email.email_service import send_email
 
         config = share_pack.get("config") or {}
         if isinstance(config, str):
@@ -53,92 +183,40 @@ async def notify_sharepack_result(
         requestor = metadata.get("requestor") or ""
         share_pack_name = share_pack.get("share_pack_name") or f"SharePack_{share_pack_id}"
 
-        # Resolve configurator from project DB
-        configurator_emails: list[str] = []
-        try:
-            from dbrx_api.workflow.db.repository_project import ProjectRepository
-            from dbrx_api.workflow.db.repository_tenant import TenantRepository
+        to_candidates: List[str] = []
+        for field in _METADATA_EMAIL_FIELDS:
+            to_candidates.extend(_emails_from_metadata_field(metadata.get(field)))
 
-            actual_pool = pool.pool if hasattr(pool, "pool") else pool
-            tenant_name = metadata.get("tenant") or metadata.get("business_line") or ""
-            project_name = metadata.get("project_name") or "default"
+        to_candidates.extend(await _resolve_db_configurator_emails(pool, metadata))
+        to_emails = _dedupe_emails_preserve_order(to_candidates)
 
-            if tenant_name:
-                tenant_repo = TenantRepository(actual_pool)
-                tenant = await tenant_repo.get_by_name(tenant_name.strip())
-                if tenant:
-                    project_repo = ProjectRepository(actual_pool)
-                    project = await project_repo.get_by_tenant_and_name(
-                        UUID(str(tenant["tenant_id"])), project_name.strip()
-                    )
-                    if project:
-                        db_config = project.get("configurator", "[]")
-                        if isinstance(db_config, str):
-                            db_config = json.loads(db_config)
-                        configurator_emails = db_config or []
-        except Exception as resolve_err:
-            logger.debug(f"Could not resolve configurator for email: {resolve_err}")
+        if not to_emails:
+            logger.warning(
+                "No valid email recipients for share pack notification — skipping "
+                "(share_pack_id=%s, strategy=%s, status=%s, metadata.requestor=%r)",
+                share_pack_id,
+                strategy,
+                status,
+                requestor,
+            )
+            return False
 
-        to_emails = [requestor] + configurator_emails
-        if not any(e and "@" in e for e in to_emails):
-            logger.debug("No valid email recipients for share pack notification — skipping")
-            return
-
-        # Build result data
-        result_data: Dict[str, Any] = {"requestor": requestor}
-        if error_message:
-            result_data["error"] = error_message
-        if created_resources:
-            result_data["recipients_count"] = len(created_resources.get("recipients") or [])
-            result_data["shares_count"] = len(created_resources.get("shares") or [])
-            result_data["pipelines_count"] = len(created_resources.get("pipelines") or [])
-            result_data["jobs_count"] = len(created_resources.get("jobs") or [])
-
-        # Determine email status
-        if status == "FAILED":
-            email_status = "FAILED"
-            notif_type = "PROVISION_FAILURE"
-        elif warnings:
-            email_status = "COMPLETED_WITH_WARNINGS"
-            notif_type = "PROVISION_WARNING"
-        else:
-            email_status = "COMPLETED"
-            notif_type = "PROVISION_SUCCESS"
-
+        email_status, notif_type = _notification_labels(status, warnings)
+        result_data = _result_data_for_email(requestor, error_message, created_resources)
         subj, html = build_sharepack_email(share_pack_name, strategy, email_status, result_data, warnings)
-
-        # Build YAML attachment from config
         yaml_bytes = json.dumps(config, indent=2, default=str).encode("utf-8")
-        attachment = {
-            "filename": f"{share_pack_name}.yaml",
-            "content_bytes": yaml_bytes,
-            "content_type": "application/x-yaml",
-        }
 
-        # Get SendGrid API key from settings
-        sg_api_key = None
-        try:
-            import os
-
-            sg_api_key = os.environ.get("SENDGRID_API_KEY") or os.environ.get("sendgrid_api_key")
-            if not sg_api_key:
-                from dbrx_api.settings import Settings
-
-                sg_api_key = Settings().sendgrid_api_key
-        except Exception:
-            pass
-
-        await send_email(
+        return await _send_share_pack_email_dispatch(
+            pool,
             to_emails,
+            share_pack_name,
+            notif_type,
             subj,
             html,
-            attachments=[attachment],
-            notification_type=notif_type,
-            related_entity_type="share_pack",
-            related_entity_id=UUID(str(share_pack_id)) if share_pack_id else None,
-            db_pool=pool,
-            sendgrid_api_key=sg_api_key,
+            yaml_bytes,
+            share_pack_id,
         )
 
     except Exception as e:
-        logger.warning(f"Failed to send share pack email notification: {e}")
+        logger.warning("Failed to send share pack email notification: {}", e)
+        return False
