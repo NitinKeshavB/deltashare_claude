@@ -479,10 +479,16 @@ def validate_and_prepare_source_table(
         # Check if table exists and is accessible
         try:
             table = w_client.tables.get(full_name=source_table)
+            _raw_tt = table.table_type if table else None
+            _table_type_log: str | None = None
+            if _raw_tt is not None:
+                _table_type_log = getattr(_raw_tt, "value", None)
+                if _table_type_log is None:
+                    _table_type_log = str(_raw_tt)
             logger.info(
                 "Source table exists and is accessible",
                 table=source_table,
-                table_type=table.table_type if table else None,
+                table_type=_table_type_log,
             )
         except Exception as e:
             error_msg = str(e).lower()

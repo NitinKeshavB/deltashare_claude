@@ -5,6 +5,9 @@ from uuid import uuid4
 
 from dbrx_api.dependencies import get_settings
 from dbrx_api.monitoring.structured_log import get_module_logger
+from dbrx_api.schemas.schemas_workflow import EmailDiagnosticsResponse
+from dbrx_api.schemas.schemas_workflow import EmailTestRequest
+from dbrx_api.schemas.schemas_workflow import EmailTestResponse
 from dbrx_api.schemas.schemas_workflow import SharePackStatusResponse
 from dbrx_api.schemas.schemas_workflow import SharePackUploadResponse
 from dbrx_api.schemas.schemas_workflow import WorkflowHealthResponse
@@ -873,6 +876,99 @@ async def workflow_health(
             "QueueMessageCount": queue_message_count,
         },
     )
+
+
+@ROUTER_WORKFLOW.get(
+    "/email/diagnostics",
+    response_model=EmailDiagnosticsResponse,
+    summary="Email and notification configuration diagnostics",
+)
+async def workflow_email_diagnostics(
+    request: Request,
+    settings: Settings = Depends(get_settings),
+):
+    """Return effective notification/SendGrid flags and queue presence (no secrets)."""
+    from dbrx_api.workflow.email.email_service import notifications_runtime_flags
+
+    _flags = notifications_runtime_flags()
+    qc = getattr(request.app.state, "queue_client", None)
+    q_count = 0
+    q_ok = qc is not None
+    if qc is not None:
+        try:
+            q_count = qc.get_queue_length()
+        except Exception as ex:
+            logger.warning("Email diagnostics: could not read queue depth", error=str(ex))
+            q_count = 0
+
+    return EmailDiagnosticsResponse(
+        Message="Email diagnostics",
+        NotificationsEnabledEffective=bool(_flags["enable_notifications_effective"]),
+        EnableNotificationsEnvUpperSet=_flags["enable_notifications_env_upper_set"],
+        EnableNotificationsEnvLowerSet=_flags["enable_notifications_env_lower_set"],
+        EnableNotificationsEnvRaw=_flags["enable_notifications_env_raw"],
+        EnableNotificationsEnvEffective=_flags["enable_notifications_env_effective"],
+        EnableNotificationsFromSettings=_flags["enable_notifications_settings"],
+        SettingsLoadError=_flags["settings_load_error"],
+        SendgridKeyEnvUpperSet=_flags["sendgrid_key_env_SENDGRID_API_KEY"],
+        SendgridKeyEnvLowerSet=_flags["sendgrid_key_env_sendgrid_api_key"],
+        SendgridKeySettingsConfigured=_flags["sendgrid_key_settings_configured"],
+        SendgridConfiguredEffective=_flags["sendgrid_configured_effective"],
+        NotificationFromEmailResolved=str(_flags["notification_from_email_resolved"]),
+        QueueClientConfigured=q_ok,
+        QueueApproximateMessageCount=q_count,
+        WorkflowEnabled=bool(settings.enable_workflow),
+        DomainDbConfigured=bool(settings.domain_db_connection_string),
+        EmailTestEndpointAllowed=bool(settings.allow_workflow_email_test),
+    )
+
+
+@ROUTER_WORKFLOW.post(
+    "/email/test",
+    response_model=EmailTestResponse,
+    summary="Send a test email (allow_workflow_email_test must be true)",
+)
+async def workflow_email_test(
+    body: EmailTestRequest,
+    request: Request,
+    settings: Settings = Depends(get_settings),
+):
+    """Send a single probe message through SendGrid to verify configuration."""
+    if not settings.allow_workflow_email_test:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "Email test endpoint is disabled (allow_workflow_email_test=false). "
+                "Set allow_workflow_email_test=true in App Settings for UAT/dev only."
+            ),
+        )
+    addr = body.ToEmail.strip()
+    if "@" not in addr or "." not in addr.split("@")[-1]:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="ToEmail must look like a valid email address.",
+        )
+
+    from dbrx_api.workflow.email.email_service import send_email
+
+    pool = getattr(request.app.state, "domain_db_pool", None)
+    html_body = (
+        "<p>Delta Share workflow email connectivity test.</p>"
+        "<p>If you received this message, SendGrid and notification flags are working for this API instance.</p>"
+    )
+    sent = await send_email(
+        [addr],
+        "Delta Share workflow email test",
+        html_body,
+        notification_type="GENERAL",
+        db_pool=pool,
+    )
+    msg = (
+        "Email accepted by SendGrid (check logs and deltashare.notifications if DB logging is enabled)."
+        if sent
+        else "Email not sent — see API logs (notifications disabled, missing SendGrid key, invalid recipients, or SendGrid error)."
+    )
+    return EmailTestResponse(Sent=sent, Message=msg)
 
 
 async def _process_tenant_onboarding(request: Request, config: dict, filename: str, tenant_pack_id: UUID = None):

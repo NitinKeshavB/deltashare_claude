@@ -43,11 +43,18 @@ async def notify_d2o_activation(
         sendgrid_api_key: SendGrid API key
     """
     if not activation_url:
-        logger.debug(f"No activation URL for {recipient_name} — skipping D2O email")
+        logger.warning(
+            "No activation URL — skipping D2O email",
+            recipient_name=recipient_name,
+        )
         return
 
     if not configurator_emails:
-        logger.debug(f"No configurator emails for {recipient_name} — skipping D2O email")
+        logger.warning(
+            "No configurator emails — skipping D2O email",
+            recipient_name=recipient_name,
+            configurator_emails=configurator_emails,
+        )
         return
 
     try:
