@@ -21,6 +21,12 @@ cd "$SCRIPT_DIR"
 # Add src directory to PYTHONPATH for proper package imports
 export PYTHONPATH="${SCRIPT_DIR}/src:${PYTHONPATH}"
 
+# Oryx (Azure) lays out the virtualenv at ./antenv. Only site-packages is added to PYTHONPATH by
+# the platform; antenv/bin (ddtrace-run, uvicorn, etc.) is often not on PATH for `bash startup.sh`.
+if [ -d "${SCRIPT_DIR}/antenv/bin" ]; then
+  export PATH="${SCRIPT_DIR}/antenv/bin:${PATH}"
+fi
+
 echo "Working directory: $(pwd)"
 echo "PYTHONPATH: $PYTHONPATH"
 echo "Python version: $(python --version 2>&1)"
@@ -34,13 +40,28 @@ fi
 
 echo "=========================================="
 
+# Prefer Oryx venv interpreter so ``python -m`` matches site-packages (same as ``antenv/bin/uvicorn``).
+PYTHON_CMD="python"
+if [ -x "${SCRIPT_DIR}/antenv/bin/python" ]; then
+  PYTHON_CMD="${SCRIPT_DIR}/antenv/bin/python"
+fi
+
+# Datadog: same behavior as ``ddtrace-run``, but ``python -m`` works when setuptools omits the
+# ``ddtrace-run`` entrypoint under ``antenv/bin`` (package can still be installed).
+_ENABLE_DATADOG_APM="$(printf '%s' "${ENABLE_DATADOG_APM:-false}" | tr '[:upper:]' '[:lower:]')"
+if [ "$_ENABLE_DATADOG_APM" = "true" ] || [ "$_ENABLE_DATADOG_APM" = "1" ]; then
+  DDTRACE_RUN=("$PYTHON_CMD" -m ddtrace.commands.ddtrace_run)
+else
+  DDTRACE_RUN=()
+fi
+
 # Start queue worker in background
-python -m dbrx_api.worker &
+"${DDTRACE_RUN[@]}" python -m dbrx_api.worker &
 WORKER_PID=$!
 echo "Queue worker started (PID $WORKER_PID)"
 
 # Start uvicorn in background
-uvicorn app:app --host 0.0.0.0 --port 8000 --workers 3 --timeout-keep-alive 12 --log-level info &
+"${DDTRACE_RUN[@]}" uvicorn app:app --host 0.0.0.0 --port 8000 --workers 3 --timeout-keep-alive 12 --log-level info &
 UVICORN_PID=$!
 echo "Uvicorn started (PID $UVICORN_PID)"
 

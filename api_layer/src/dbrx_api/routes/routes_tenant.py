@@ -13,7 +13,9 @@ from fastapi import APIRouter
 from fastapi import HTTPException
 from fastapi import Request
 from fastapi import status
-from loguru import logger
+from dbrx_api.monitoring.structured_log import get_module_logger
+
+logger = get_module_logger(__name__)
 
 ROUTER_TENANT = APIRouter(tags=["Tenants"])
 

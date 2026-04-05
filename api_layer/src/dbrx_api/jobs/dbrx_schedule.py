@@ -29,7 +29,9 @@ except ImportError:
     PipelineStateInfo = None  # type: ignore[misc, assignment]
 
 from dbrx_api.dbrx_auth.token_gen import get_auth_token
-from dbrx_api.monitoring.logger import logger
+from dbrx_api.monitoring.structured_log import get_module_logger
+
+logger = get_module_logger(__name__)
 
 
 def _job_notifications_from_structured(structured: Dict[str, List[str]]) -> Any:

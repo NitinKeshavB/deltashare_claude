@@ -14,13 +14,15 @@ from uuid import UUID
 from uuid import uuid4
 
 import asyncpg
+from dbrx_api.monitoring.structured_log import get_class_logger
 from dbrx_api.workflow.db.repository_base import BaseRepository
 from dbrx_api.workflow.db.scd2 import _normalize_row
-from loguru import logger
 
 
 class RecipientActivationTokenRepository(BaseRepository):
     """Repository for D2O recipient activation token lifecycle."""
+
+    logger = get_class_logger(__name__, "RecipientActivationTokenRepository")
 
     def __init__(self, pool: asyncpg.Pool):
         super().__init__(pool, "recipient_activation_tokens", "activation_token_id")
@@ -142,7 +144,7 @@ class RecipientActivationTokenRepository(BaseRepository):
         """
         existing = await self.list_by_recipient_name(recipient_name)
         if not existing:
-            logger.warning(f"No activation token record found for recipient '{recipient_name}' during sync")
+            self.logger.warning(f"No activation token record found for recipient '{recipient_name}' during sync")
             return None
 
         current = existing[0]

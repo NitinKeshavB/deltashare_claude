@@ -1,6 +1,7 @@
 """Test suite for Workflow API endpoints."""
 
 from io import BytesIO
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from unittest.mock import MagicMock
 from unittest.mock import patch
@@ -78,35 +79,60 @@ class TestWorkflowSharepackUploadEndpoint:
         client_with_workflow,
     ):
         """POST with valid YAML returns 202 Accepted."""
+        _ws = "https://adb.test.azuredatabricks.net"
+        _meta = {
+            "strategy": "full",
+            "requestor": "test@example.com",
+            "business_line": "test",
+            "project_name": "default",
+            "workspace_url": _ws,
+            "delta_share_region": "AM",
+        }
+        _config_dict = {"metadata": _meta, "recipient": [], "share": []}
         with (
             patch("dbrx_api.workflow.parsers.parser_factory.parse_sharepack_file") as mock_parse,
             patch(
                 "dbrx_api.workflow.validators.strategy_detector.detect_optimal_strategy", new_callable=AsyncMock
             ) as mock_detect,
             patch("dbrx_api.workflow.db.repository_share_pack.SharePackRepository") as mock_repo_class,
+            patch("dbrx_api.workflow.db.repository_tenant.TenantRepository") as mock_tenant_cls,
+            patch("dbrx_api.workflow.db.repository_tenant.TenantRegionRepository") as mock_region_cls,
+            patch("dbrx_api.workflow.db.repository_project.ProjectRepository") as mock_project_cls,
         ):
-            mock_parse.return_value = MagicMock(
-                metadata=MagicMock(
-                    strategy="full",
-                    requestor="test@example.com",
-                    business_line="test",
-                ),
-                recipient=[],
-                share=[],
-                dict=MagicMock(
-                    return_value={
-                        "metadata": {"strategy": "full", "requestor": "test@example.com", "business_line": "test"},
-                        "recipient": [],
-                        "share": [],
-                    }
-                ),
+            mock_parsed = MagicMock()
+            mock_parsed.metadata = SimpleNamespace(
+                strategy="full",
+                requestor="test@example.com",
+                business_line="test",
+                project_name="default",
+                workspace_url=_ws,
+                delta_share_region="AM",
             )
+            mock_parsed.recipient = []
+            mock_parsed.share = []
+            mock_parsed.dict = MagicMock(return_value=_config_dict)
+            mock_parse.return_value = mock_parsed
             mock_detect.return_value = MagicMock(
                 strategy_changed=False, get_summary=MagicMock(return_value=""), warnings=[]
             )
+            mock_tenant = MagicMock()
+            mock_tenant.get_by_name = AsyncMock(
+                return_value={"tenant_id": "00000000-0000-0000-0000-000000000001"},
+            )
+            mock_tenant_cls.return_value = mock_tenant
+            mock_region = MagicMock()
+            mock_region.get_by_tenant_and_region = AsyncMock(return_value={"workspace_url": _ws})
+            mock_region_cls.return_value = mock_region
+            mock_project = MagicMock()
+            mock_project.get_by_tenant_and_name = AsyncMock(return_value=None)
+            mock_project.get_or_create_by_tenant_and_name = AsyncMock(
+                return_value={"project_id": "00000000-0000-0000-0000-000000000002"},
+            )
+            mock_project_cls.return_value = mock_project
             mock_repo = MagicMock()
             mock_repo.get_by_name = AsyncMock(return_value=None)
             mock_repo.create_from_config = AsyncMock(return_value=None)
+            mock_repo.update_tenant_and_project = AsyncMock(return_value=None)
             mock_repo_class.return_value = mock_repo
 
             response = client_with_workflow.post(

@@ -82,7 +82,6 @@ The **JLLT Delta Share API** is a comprehensive Python FastAPI application that 
 | `orgName` | Organization identifier |
 | `projectName` | Project name (dltshr) |
 | `udpVersion` | UDP platform version |
-| `appVersion` | Application version |
 | `PostgresSQL` | PostgreSQL configuration (admin group, SKU, storage, databases) |
 
 ### Environment Configuration (apilayer_config.json)

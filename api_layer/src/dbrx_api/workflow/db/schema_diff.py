@@ -16,7 +16,9 @@ from pathlib import Path
 from typing import Optional
 
 import asyncpg
-from loguru import logger
+from dbrx_api.monitoring.structured_log import get_module_logger
+
+logger = get_module_logger(__name__)
 
 # ── Known column renames (old_name -> new_name per table) ─────────────────
 # When a column is renamed in schema.sql, add the mapping here so the diff

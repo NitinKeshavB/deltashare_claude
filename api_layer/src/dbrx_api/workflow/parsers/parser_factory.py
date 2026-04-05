@@ -11,7 +11,9 @@ from typing import List
 from typing import Union
 
 from dbrx_api.workflow.models.share_pack import SharePackConfig
-from loguru import logger
+from dbrx_api.monitoring.structured_log import get_module_logger
+
+logger = get_module_logger(__name__)
 
 # Placeholder values used when strategy is DELETE (name-only config)
 _DELETE_PLACEHOLDER_EMAIL = "delete-placeholder@internal.local"

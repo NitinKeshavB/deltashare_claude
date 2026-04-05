@@ -4,6 +4,7 @@ from datetime import datetime
 from unittest.mock import MagicMock
 from unittest.mock import patch
 
+from dbrx_api.version_info import read_app_version
 from tests.consts import API_BASE
 
 
@@ -34,7 +35,7 @@ def test_health_check(client):
 
     assert data["status"] == "healthy"
     assert data["service"] == "Delta Share API"
-    assert data["version"] == "v1"
+    assert data["version"] == read_app_version()
     assert "timestamp" in data
     assert "workspace_url" in data
 

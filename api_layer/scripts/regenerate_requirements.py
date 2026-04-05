@@ -5,6 +5,11 @@ Regenerate requirements.txt from the current virtual environment.
 This script exports all installed packages with their versions,
 excluding the local editable package, and writes them to requirements.txt.
 
+Azure App Service (Oryx) installs primarily from this file: anything required at
+runtime (e.g. ``ddtrace`` for APM / ``ddtrace-run``) must appear here, not only
+in ``pyproject.toml``, unless your deploy step runs ``pip install`` from the
+project metadata.
+
 Usage:
     python scripts/regenerate_requirements.py
 """

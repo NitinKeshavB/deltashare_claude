@@ -13,7 +13,9 @@ from typing import Optional
 from uuid import UUID
 from uuid import uuid4
 
-from loguru import logger
+from dbrx_api.monitoring.structured_log import get_module_logger
+
+logger = get_module_logger(__name__)
 
 
 async def process_tenant_onboarding(

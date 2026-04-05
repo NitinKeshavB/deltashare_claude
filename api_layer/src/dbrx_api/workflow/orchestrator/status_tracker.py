@@ -6,7 +6,7 @@ Helper for updating share pack status during provisioning.
 
 from uuid import UUID
 
-from loguru import logger
+from dbrx_api.monitoring.structured_log import get_class_logger
 
 
 class StatusTracker:
@@ -15,6 +15,8 @@ class StatusTracker:
 
     Wraps repository calls to update status and log progress.
     """
+
+    logger = get_class_logger(__name__, "StatusTracker")
 
     def __init__(self, pool, share_pack_id: UUID):
         """
@@ -42,7 +44,7 @@ class StatusTracker:
 
         repo = SharePackRepository(self.pool)
         await repo.update_status_in_place(self.share_pack_id, message)
-        logger.info(f"[{self.share_pack_id}] {message}")
+        self.logger.info(f"[{self.share_pack_id}] {message}")
 
     async def complete(self, message: str = "All steps completed successfully"):
         """
@@ -60,7 +62,7 @@ class StatusTracker:
             provisioning_status=message,
             updated_by="orchestrator",
         )
-        logger.success(f"[{self.share_pack_id}] Provisioning COMPLETED: {message}")
+        self.logger.success(f"[{self.share_pack_id}] Provisioning COMPLETED: {message}")
 
     async def complete_with_warnings(self, message: str, warnings: list[str]):
         """
@@ -81,9 +83,9 @@ class StatusTracker:
             error_message=error_message,
             updated_by="orchestrator",
         )
-        logger.warning(f"[{self.share_pack_id}] Provisioning COMPLETED with {len(warnings)} warning(s): {message}")
+        self.logger.warning(f"[{self.share_pack_id}] Provisioning COMPLETED with {len(warnings)} warning(s): {message}")
         for w in warnings:
-            logger.warning(f"[{self.share_pack_id}]   - {w}")
+            self.logger.warning(f"[{self.share_pack_id}]   - {w}")
 
     async def fail(self, error: str, provisioning_status: str = "Provisioning failed"):
         """
@@ -104,7 +106,7 @@ class StatusTracker:
             error_message=error,
             updated_by="orchestrator",
         )
-        logger.error(f"[{self.share_pack_id}] Provisioning FAILED: {error}")
+        self.logger.error(f"[{self.share_pack_id}] Provisioning FAILED: {error}")
 
         # For MVP, skip notification system
         # In full implementation:

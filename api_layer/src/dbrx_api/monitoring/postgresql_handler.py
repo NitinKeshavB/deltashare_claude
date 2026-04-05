@@ -1,10 +1,11 @@
 """PostgreSQL handler for loguru - stores critical logs in database."""
 import json
+import logging
 from datetime import timezone
 from typing import Any
 from typing import Optional
 
-from loguru import logger
+from dbrx_api.monitoring.structured_log import get_class_logger
 
 try:
     import asyncpg
@@ -12,7 +13,7 @@ try:
 
     ASYNCPG_AVAILABLE = True
 except ImportError:
-    logger.warning("asyncpg not installed - PostgreSQL logging will be disabled")
+    logging.getLogger(__name__).warning("asyncpg not installed - PostgreSQL logging will be disabled")
     asyncpg = None  # type: ignore
     Pool = None  # type: ignore
     ASYNCPG_AVAILABLE = False
@@ -20,6 +21,8 @@ except ImportError:
 
 class PostgreSQLLogHandler:
     """Handler to send critical logs to PostgreSQL database."""
+
+    logger = get_class_logger(__name__, "PostgreSQLLogHandler")
 
     def __init__(
         self,
@@ -207,12 +210,12 @@ class PostgreSQLLogHandler:
             retry_count: Number of retries attempted (for recursive retries)
         """
         if not ASYNCPG_AVAILABLE:
-            logger.warning("asyncpg not available - PostgreSQL logging disabled")
+            self.logger.warning("asyncpg not available - PostgreSQL logging disabled")
             return
 
         max_retries = 2  # Retry up to 2 times
         if retry_count > max_retries:
-            logger.error(
+            self.logger.error(
                 f"PostgreSQL connection failed after {max_retries} retries - " "logging disabled (app continues)"
             )
             self.pool = None
@@ -254,13 +257,13 @@ class PostgreSQLLogHandler:
 
                 await asyncio.wait_for(acquire_and_validate(), timeout=10.0)  # Total timeout for acquire + validate
 
-                logger.info(
+                self.logger.info(
                     f"PostgreSQL logging pool initialized and validated in {pool_init_time:.2f}s",
                     pool_size=f"{self.pool.get_size()}/{self.pool.get_max_size()}",
                 )
             except (asyncio.TimeoutError, Exception) as e:
                 # Pool created but connection test failed - close pool and retry
-                logger.warning(
+                self.logger.warning(
                     f"PostgreSQL pool created but connection validation failed: {e}. " "Closing pool and retrying..."
                 )
                 if self.pool:
@@ -280,14 +283,14 @@ class PostgreSQLLogHandler:
             # Retry with exponential backoff
             if retry_count < max_retries:
                 wait_time = 2**retry_count  # 1s, 2s, 4s
-                logger.warning(
+                self.logger.warning(
                     f"PostgreSQL connection timeout (attempt {retry_count + 1}/{max_retries + 1}). "
                     f"Retrying in {wait_time}s..."
                 )
                 await asyncio.sleep(wait_time)
                 await self._ensure_pool(retry_count=retry_count + 1)
             else:
-                logger.error(
+                self.logger.error(
                     f"PostgreSQL connection timeout after {max_retries + 1} attempts - "
                     "logging disabled (app continues)"
                 )
@@ -296,14 +299,14 @@ class PostgreSQLLogHandler:
             # Retry on other connection errors too
             if retry_count < max_retries and "connection" in str(e).lower():
                 wait_time = 2**retry_count
-                logger.warning(
+                self.logger.warning(
                     f"PostgreSQL connection error (attempt {retry_count + 1}/{max_retries + 1}): {e}. "
                     f"Retrying in {wait_time}s..."
                 )
                 await asyncio.sleep(wait_time)
                 await self._ensure_pool(retry_count=retry_count + 1)
             else:
-                logger.error(f"Failed to initialize PostgreSQL logging pool: {e} - app continues")
+                self.logger.error(f"Failed to initialize PostgreSQL logging pool: {e} - app continues")
                 self.pool = None
 
     async def initialize_pool(self) -> None:
@@ -364,9 +367,9 @@ class PostgreSQLLogHandler:
         try:
             async with self.pool.acquire() as conn:
                 await conn.execute(create_table_sql)
-            logger.info(f"Application logs table '{self.table_name}' ready")
+            self.logger.info(f"Application logs table '{self.table_name}' ready")
         except Exception as e:
-            logger.error(f"Failed to create logs table: {e}")
+            self.logger.error(f"Failed to create logs table: {e}")
 
     def sink(self, message: Any) -> None:
         """
@@ -456,6 +459,16 @@ class PostgreSQLLogHandler:
                     "request_path",
                     "method",  # Also remove 'method' if present (from middleware)
                     "path",  # Also remove 'path' if present (from middleware)
+                    # Canonical request log fields (StructuredFormatter / middleware)
+                    "request_log_schema_only",
+                    "host",
+                    "url",
+                    "request",
+                    "jll-request-id",
+                    "elapsed_time",
+                    "app_id",
+                    "app_name",
+                    "client_info",
                 )
             }
 
@@ -908,7 +921,7 @@ class PostgreSQLLogHandler:
         """Close the connection pool."""
         if self.pool:
             await self.pool.close()
-            logger.info("PostgreSQL logging pool closed")
+            self.logger.info("PostgreSQL logging pool closed")
 
     def __call__(self, message: Any) -> None:
         """Allow handler to be called directly."""

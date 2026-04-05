@@ -201,7 +201,7 @@ python scripts/generate_openapi.py
 
 ### Missing Version
 
-If the version can't be read from `version.txt`, the script defaults to `"1.0.0"`.
+OpenAPI metadata uses `dbrx_api.version_info.read_app_version()` (`api_layer/version.txt` only; fallback `0.0.1`).
 
 ### Environment-Specific Issues
 

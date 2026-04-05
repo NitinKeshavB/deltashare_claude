@@ -503,7 +503,7 @@ Object types: `TABLE`, `VIEW`, `SCHEMA` (from `SharedDataObjectDataObjectType`)
 
 - **Package vs Module Name**: The package is named `deltashare_api` but the module is `dbrx_api` - be aware of this mismatch when importing
 - **API Documentation**: The API docs are served at the root URL (`/`) with a custom Swagger UI including a download button for the OpenAPI spec
-- **Version Management**: Version is read from `version.txt` file dynamically
+- **Version Management**: Package, OpenAPI, and `/api/health` `version` use `api_layer/version.txt` via `read_app_version()` / FastAPI `app.version`. Keep repo `config.json` `appVersion` aligned manually with `version.txt` for non-Python tooling; fallback `0.0.1` if the file is missing or empty
 - **Git Workflow**: Pre-commit hook prevents direct commits to `main` branch (skipped in CI with `SKIP=no-commit-to-branch`)
 - **Workspace URL Pattern**: API routes (share, recipient, etc.) use `X-Workspace-URL` header; workflow upload endpoint reads `workspace_url` from YAML metadata and validates against tenant onboarding (no header needed)
 - **Working Directory**: Run `make` commands from `api_layer/` directory (pyproject.toml is in root)

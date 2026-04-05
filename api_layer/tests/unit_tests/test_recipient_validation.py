@@ -75,7 +75,10 @@ def _patch_orchestrator(
         fail=AsyncMock(),
     )
 
-    stack.enter_context(patch(f"{_P}.validate_metadata", MagicMock()))
+    stack.enter_context(patch(f"{_P}.validate_metadata", AsyncMock()))
+    stack.enter_context(patch(f"{_P}.resolve_metadata_from_db", AsyncMock()))
+    stack.enter_context(patch(f"{_P}.auto_resolve_pipelines_for_assets", AsyncMock()))
+    stack.enter_context(patch(f"{_P}.validate_job_target_collisions", AsyncMock()))
     stack.enter_context(patch(f"{_P}.validate_sharepack_config", MagicMock()))
     stack.enter_context(patch(f"{_P}.validate_pipeline_source_uniqueness", AsyncMock()))
     stack.enter_context(patch(f"{_P}.propagate_shared_pipeline_configs", MagicMock()))
@@ -150,7 +153,11 @@ class TestRecipientValidationNew:
         """Recipients defined in YAML recipient section need no DB/Databricks check."""
         share_pack = _make_share_pack(
             recipients_in_yaml=[
-                {"name": "r1", "type": "D2D", "recipient_databricks_org": "org1"},
+                {
+                    "name": "r1",
+                    "type": "D2D",
+                    "recipient_databricks_org": "aws:us-east-2:10aad612-926d-4187-99b0-581b269e3f70",
+                },
             ],
             shares=[{"name": "s1", "recipients": ["r1"]}],
         )

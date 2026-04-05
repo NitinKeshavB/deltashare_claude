@@ -13,7 +13,9 @@ from fastapi import Header
 from fastapi import HTTPException
 from fastapi import Request
 from fastapi import status
-from loguru import logger
+from dbrx_api.monitoring.structured_log import get_module_logger
+
+logger = get_module_logger(__name__)
 
 # Valid Databricks workspace URL patterns for different cloud providers
 # Azure format: https://adb-<workspace-id>.<region-id>.azuredatabricks.net

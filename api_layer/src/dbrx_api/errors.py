@@ -7,7 +7,9 @@ from dbrx_api.monitoring.logger import log_response_info
 from fastapi import Request
 from fastapi import status
 from fastapi.responses import JSONResponse
-from loguru import logger
+from dbrx_api.monitoring.structured_log import get_module_logger
+
+logger = get_module_logger(__name__)
 
 # Import Databricks SDK exceptions with fallback for when SDK is not available
 try:

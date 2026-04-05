@@ -7,7 +7,9 @@ from fastapi import APIRouter
 from fastapi import Request
 from fastapi import status
 from fastapi.responses import JSONResponse
-from loguru import logger
+from dbrx_api.monitoring.structured_log import get_module_logger
+
+logger = get_module_logger(__name__)
 
 ROUTER_HEALTH = APIRouter(tags=["Health"])
 
@@ -37,9 +39,9 @@ ROUTER_HEALTH = APIRouter(tags=["Health"])
 async def health_check(request: Request):
     """Check application health.
 
-    Returns version, build marker, git SHA, status, timestamp,
-    and the configured reference workspace URL. No database or
-    Databricks calls are made.
+    Returns API version (same as OpenAPI ``info.version``, from ``version.txt``),
+    build marker, git SHA, status, timestamp, and the configured reference
+    workspace URL. No database or Databricks calls are made.
     """
     settings = request.app.state.settings
 
@@ -47,7 +49,7 @@ async def health_check(request: Request):
         "status": "healthy",
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "service": "Delta Share API",
-        "version": getattr(request.app.state, "version", "v1"),
+        "version": request.app.version,
         "build_marker": getattr(request.app.state, "build_marker", "unknown"),
         "git_sha": getattr(request.app.state, "git_sha", "unknown"),
         "workspace_url": settings.dltshr_workspace_url,

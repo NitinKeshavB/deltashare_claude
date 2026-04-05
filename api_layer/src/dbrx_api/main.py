@@ -10,6 +10,7 @@ from dbrx_api.errors import DatabricksError
 from dbrx_api.errors import handle_broad_exceptions
 from dbrx_api.errors import handle_databricks_errors
 from dbrx_api.errors import handle_pydantic_validation_errors
+from dbrx_api.monitoring.apm import enable_datadog_apm
 from dbrx_api.monitoring.logger import configure_logger
 from dbrx_api.monitoring.request_context import RequestContextMiddleware
 from dbrx_api.routes.routes_catalog import ROUTER_CATALOG
@@ -22,11 +23,14 @@ from dbrx_api.routes.routes_schedule import ROUTER_DBRX_SCHEDULE
 from dbrx_api.routes.routes_share import ROUTER_SHARE
 from dbrx_api.routes.routes_tenant import ROUTER_TENANT
 from dbrx_api.settings import Settings
+from dbrx_api.version_info import read_app_version
 from fastapi import FastAPI
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import HTMLResponse
 from fastapi.routing import APIRoute
-from loguru import logger
+from dbrx_api.monitoring.structured_log import get_module_logger
+
+logger = get_module_logger(__name__)
 
 
 def _detect_environment() -> str:
@@ -51,7 +55,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Initialize settings from environment variables
     settings = settings or Settings()
 
-    # Configure logger with Azure/PostgreSQL/Datadog logging if enabled in settings
+    _deployment_env = os.getenv("ENVIRONMENT", "").strip() or None
+
+    # Configure logging before Datadog APM so ``apm`` stdlib records use the same stdout JSON handler.
     configure_logger(
         dd_service=settings.dd_service,
         enable_blob_logging=settings.enable_blob_logging,
@@ -63,20 +69,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         postgresql_connection_string=settings.postgresql_connection_string,
         postgresql_table=settings.postgresql_log_table,
         postgresql_min_level=settings.postgresql_min_log_level,
-        enable_datadog_logging=settings.enable_datadog_logging,
-        dd_api_key=settings.dd_api_key,
-        dd_env=os.getenv("ENVIRONMENT"),
+        dd_env=_deployment_env,
+        log_level=os.getenv("LOG_LEVEL", "INFO"),
+        splunk_hec_token=settings.splunk_hec_token,
+        splunk_host=settings.splunk_host,
+        splunk_source=settings.splunk_source,
+        splunk_sourcetype=settings.splunk_sourcetype,
+        splunk_ssl_verify=settings.splunk_ssl_verify,
     )
 
-    # Log configuration after logger is configured (so it appears in Datadog)
+    datadog_ddtrace_patched: bool | None = None
+    if settings.enable_datadog_apm:
+        datadog_ddtrace_patched = enable_datadog_apm(
+            dd_service=settings.dd_service,
+            dd_api_key=settings.dd_api_key or "",
+        )
+
     logger.info(
         "Configuration loaded successfully",
         client_id_set=bool(settings.client_id),
         account_id_set=bool(settings.account_id),
         blob_logging=settings.enable_blob_logging,
         postgresql_logging=settings.enable_postgresql_logging,
-        datadog_logging=settings.enable_datadog_logging and bool(settings.dd_api_key),
+        datadog_apm_enabled=settings.enable_datadog_apm,
         datadog_api_key_set=bool(settings.dd_api_key),
+        datadog_ddtrace_patched=datadog_ddtrace_patched,
     )
 
     # Log startup (workspace URL is per-request via X-Workspace-URL header).
@@ -84,14 +101,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     _build_default = "2026-04-05-A"
     BUILD_MARKER = (os.environ.get("DELTASHARE_BUILD_MARKER") or _build_default).strip() or _build_default
 
-    # Read version.txt for actual semantic version
-    _VERSION = "0.0.1"
-    try:
-        _version_path = Path(__file__).resolve().parent.parent.parent / "version.txt"
-        if _version_path.exists():
-            _VERSION = _version_path.read_text().strip()
-    except Exception:
-        pass
+    # App version: ``api_layer/version.txt`` (see ``dbrx_api.version_info``).
+    _VERSION = read_app_version()
 
     # Read git commit SHA if available (set by CI/CD or as Azure App Setting)
     _GIT_SHA = os.environ.get("GIT_SHA", "unknown")
@@ -132,7 +143,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     app.state.build_marker = BUILD_MARKER
-    app.state.version = _VERSION
     app.state.git_sha = _GIT_SHA
 
     # Initialize TokenManager for in-memory token caching (thread-safe)
@@ -312,6 +322,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     app.middleware("http")(handle_broad_exceptions)
+
+    @app.on_event("shutdown")
+    async def shutdown_splunk_hec():
+        from dbrx_api.monitoring.splunk import close_splunk_logger
+
+        await close_splunk_logger()
 
     # Override OpenAPI schema generation to produce 3.0.3 compatible spec
     app.openapi = lambda: custom_openapi_schema(app)

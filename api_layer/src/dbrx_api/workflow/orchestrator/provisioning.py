@@ -37,9 +37,9 @@ from dbrx_api.workflow.orchestrator.share_flow import _rollback_shares
 from dbrx_api.workflow.orchestrator.share_flow import apply_share_tags
 from dbrx_api.workflow.orchestrator.share_flow import ensure_shares
 from dbrx_api.workflow.orchestrator.status_tracker import StatusTracker
-from dbrx_api.workflow.pipeline_continuous import normalize_sharepack_config_pipelines
-from dbrx_api.workflow.pipeline_continuous import pipeline_effective_continuous
-from loguru import logger
+from dbrx_api.monitoring.structured_log import get_module_logger
+
+logger = get_module_logger(__name__)
 
 
 def propagate_shared_pipeline_configs(config: Dict[str, Any]) -> None:

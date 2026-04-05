@@ -19,7 +19,9 @@ from typing import Tuple
 from uuid import UUID
 from uuid import uuid4
 
-from loguru import logger
+from dbrx_api.monitoring.structured_log import get_module_logger
+
+logger = get_module_logger(__name__)
 
 # Branding
 SENDER_EMAIL = "noreply@jll.com"
@@ -297,7 +299,6 @@ def build_tenant_onboarding_email(
     try:
         return _build_tenant_onboarding_html(tenant_name, status, result_data, warnings, subject, status_label)
     except Exception as build_err:
-        from loguru import logger
 
         logger.opt(exception=True).warning(f"Email HTML build failed, using fallback: {build_err}")
         fallback_html = (
@@ -438,7 +439,6 @@ def build_sharepack_email(
     try:
         return _build_sharepack_html(share_pack_name, strategy, status, result_data, warnings, subject, status_label)
     except Exception as build_err:
-        from loguru import logger
 
         logger.opt(exception=True).warning(f"Sharepack email HTML build failed, using fallback: {build_err}")
         fallback_html = (
