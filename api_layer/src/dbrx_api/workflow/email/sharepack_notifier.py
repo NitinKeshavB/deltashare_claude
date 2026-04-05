@@ -62,12 +62,23 @@ async def _resolve_db_configurator_emails(pool: Any, metadata: Dict[str, Any]) -
     tenant_name = (metadata.get("tenant") or metadata.get("business_line") or "").strip()
     project_name = (metadata.get("project_name") or "default").strip()
     if not tenant_name:
+        logger.info(
+            "Share pack email: skipping DB configurator lookup (empty tenant/business_line in metadata)",
+            metadata_tenant=metadata.get("tenant"),
+            metadata_business_line=metadata.get("business_line"),
+            metadata_project_name=metadata.get("project_name"),
+        )
         return []
 
     try:
         tenant_repo = TenantRepository(actual_pool)
         tenant = await tenant_repo.get_by_name(tenant_name)
         if not tenant:
+            logger.info(
+                "Share pack email: tenant not found for DB configurator lookup",
+                tenant_name=tenant_name,
+                project_name=project_name,
+            )
             return []
 
         project_repo = ProjectRepository(actual_pool)
@@ -76,10 +87,21 @@ async def _resolve_db_configurator_emails(pool: Any, metadata: Dict[str, Any]) -
             project_name,
         )
         if not project:
+            logger.info(
+                "Share pack email: project not found for DB configurator lookup",
+                tenant_name=tenant_name,
+                project_name=project_name,
+            )
             return []
         return _configurator_list_from_project_row(project)
     except Exception as resolve_err:
-        logger.debug("Could not resolve configurator for email: {}", resolve_err)
+        logger.warning(
+            "Could not resolve configurator emails from DB",
+            tenant_name=tenant_name,
+            project_name=project_name,
+            error=str(resolve_err),
+            exc_info=True,
+        )
         return []
 
 
@@ -183,21 +205,33 @@ async def notify_sharepack_result(
         requestor = metadata.get("requestor") or ""
         share_pack_name = share_pack.get("share_pack_name") or f"SharePack_{share_pack_id}"
 
-        to_candidates: List[str] = []
+        metadata_candidates: List[str] = []
         for field in _METADATA_EMAIL_FIELDS:
-            to_candidates.extend(_emails_from_metadata_field(metadata.get(field)))
-
-        to_candidates.extend(await _resolve_db_configurator_emails(pool, metadata))
+            metadata_candidates.extend(_emails_from_metadata_field(metadata.get(field)))
+        db_configurator_candidates = await _resolve_db_configurator_emails(pool, metadata)
+        to_candidates: List[str] = []
+        to_candidates.extend(metadata_candidates)
+        to_candidates.extend(db_configurator_candidates)
         to_emails = _dedupe_emails_preserve_order(to_candidates)
+
+        logger.info(
+            "Share pack email recipient resolution",
+            share_pack_id=str(share_pack_id) if share_pack_id else None,
+            metadata_fields_checked=list(_METADATA_EMAIL_FIELDS),
+            metadata_candidate_count=len(metadata_candidates),
+            db_configurator_candidate_count=len(db_configurator_candidates),
+            deduplicated_count=len(to_emails),
+        )
 
         if not to_emails:
             logger.warning(
-                "No valid email recipients for share pack notification — skipping "
-                "(share_pack_id=%s, strategy=%s, status=%s, metadata.requestor=%r)",
-                share_pack_id,
-                strategy,
-                status,
-                requestor,
+                "No valid email recipients for share pack notification — skipping",
+                share_pack_id=str(share_pack_id) if share_pack_id else None,
+                strategy=strategy,
+                status=status,
+                metadata_requestor=requestor,
+                metadata_contact_email=metadata.get("contact_email"),
+                metadata_configurator=metadata.get("configurator"),
             )
             return False
 
@@ -218,5 +252,5 @@ async def notify_sharepack_result(
         )
 
     except Exception as e:
-        logger.warning("Failed to send share pack email notification: {}", e)
+        logger.warning("Failed to send share pack email notification: {}", str(e), exc_info=True)
         return False

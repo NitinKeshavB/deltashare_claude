@@ -14,6 +14,7 @@ Usage:
 import asyncio
 import os
 import signal
+import sys
 
 from loguru import logger
 
@@ -52,12 +53,31 @@ async def main():
 
     # 3. Validate required settings
     if not settings.enable_workflow or not settings.domain_db_connection_string:
-        logger.error("Workflow not enabled (enable_workflow=false or domain_db_connection_string not set) — exiting")
-        return
+        logger.critical(
+            "Workflow not enabled (enable_workflow=false or domain_db_connection_string not set) — exiting worker",
+            enable_workflow=settings.enable_workflow,
+            domain_db_configured=bool(settings.domain_db_connection_string),
+        )
+        sys.exit(1)
 
     if not settings.azure_queue_connection_string:
-        logger.error("Azure queue not configured (azure_queue_connection_string not set) — exiting")
-        return
+        logger.critical(
+            "Azure queue not configured (azure_queue_connection_string not set) — exiting worker",
+        )
+        sys.exit(1)
+
+    from dbrx_api.workflow.email.email_service import notifications_runtime_flags
+
+    _nf = notifications_runtime_flags()
+    logger.info(
+        "Worker notification and workflow config snapshot",
+        enable_workflow=settings.enable_workflow,
+        domain_db_configured=bool(settings.domain_db_connection_string),
+        azure_queue_configured=bool(settings.azure_queue_connection_string),
+        enable_notifications_effective=_nf["enable_notifications_effective"],
+        sendgrid_configured_effective=_nf["sendgrid_configured_effective"],
+        notification_from_email=_nf["notification_from_email_resolved"],
+    )
 
     # 4. Initialize DB pool
     from dbrx_api.workflow.db.pool import DomainDBPool

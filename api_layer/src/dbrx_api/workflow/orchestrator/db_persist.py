@@ -402,16 +402,26 @@ async def persist_activation_tokens_to_db(
 
                             # Resolve configurator emails for THIS recipient
                             _config_emails: list = []
+                            _config_source = "none"
                             for _re in recipient_db_entries:
                                 if _re.get("recipient_name") == recipient_name and _re.get("configurator_emails"):
                                     _config_emails = _re["configurator_emails"]
+                                    _config_source = "matched_recipient"
                                     break
                             # Fallback: use any recipient's configurator emails
                             if not _config_emails:
                                 for _re in recipient_db_entries:
                                     if _re.get("configurator_emails"):
                                         _config_emails = _re["configurator_emails"]
+                                        _config_source = "fallback_any_recipient"
                                         break
+
+                            logger.info(
+                                "D2O activation email: resolved configurator list",
+                                recipient_name=recipient_name,
+                                configurator_count=len(_config_emails) if _config_emails else 0,
+                                configurator_source=_config_source,
+                            )
 
                             if not _config_emails:
                                 _warn = (

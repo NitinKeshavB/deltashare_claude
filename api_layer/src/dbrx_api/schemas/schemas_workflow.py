@@ -400,3 +400,39 @@ class WorkflowHealthResponse(BaseModel):
         0,
         description="Approximate queue depth when QueueConnected is true; 0 if unavailable.",
     )
+
+
+class EmailDiagnosticsResponse(BaseModel):
+    """Read-only workflow email / notification configuration (no secrets)."""
+
+    Message: str = Field(default="Email diagnostics", description="Summary label for the payload.")
+    NotificationsEnabledEffective: bool
+    EnableNotificationsEnvUpperSet: bool
+    EnableNotificationsEnvLowerSet: bool
+    EnableNotificationsEnvRaw: Optional[str] = None
+    EnableNotificationsEnvEffective: bool
+    EnableNotificationsFromSettings: Optional[bool] = None
+    SettingsLoadError: Optional[str] = None
+    SendgridKeyEnvUpperSet: bool
+    SendgridKeyEnvLowerSet: bool
+    SendgridKeySettingsConfigured: bool
+    SendgridConfiguredEffective: bool
+    NotificationFromEmailResolved: str
+    QueueClientConfigured: bool
+    QueueApproximateMessageCount: int = 0
+    WorkflowEnabled: bool
+    DomainDbConfigured: bool
+    EmailTestEndpointAllowed: bool
+
+
+class EmailTestRequest(BaseModel):
+    """Body for POST /workflow/email/test."""
+
+    ToEmail: str = Field(..., min_length=3, description="Recipient address for the probe email.")
+
+
+class EmailTestResponse(BaseModel):
+    """Result of POST /workflow/email/test."""
+
+    Sent: bool
+    Message: str

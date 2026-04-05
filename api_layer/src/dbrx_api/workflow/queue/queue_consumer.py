@@ -237,6 +237,15 @@ async def start_queue_consumer(queue_client, db_pool, shutdown_event=None):
                         When set, the consumer finishes the current message and exits.
     """
     logger.info("Share pack queue consumer started")
+    from dbrx_api.workflow.email.email_service import notifications_runtime_flags
+
+    _nf = notifications_runtime_flags()
+    logger.info(
+        "Queue consumer notification config snapshot",
+        enable_notifications_effective=_nf["enable_notifications_effective"],
+        sendgrid_configured_effective=_nf["sendgrid_configured_effective"],
+        notification_from_email=_nf["notification_from_email_resolved"],
+    )
 
     while not (shutdown_event and shutdown_event.is_set()):
         try:

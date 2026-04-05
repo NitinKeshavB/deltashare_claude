@@ -171,7 +171,7 @@ class Settings(BaseSettings):
     smtp_password: Optional[str] = None
     """SMTP authentication password."""
 
-    notification_from_email: str = "noreply@jll.com"
+    notification_from_email: str = "deltashare-noreply@jll.com"
     """From email address for notifications."""
 
     # SendGrid Settings
@@ -180,6 +180,9 @@ class Settings(BaseSettings):
 
     enable_notifications: bool = False
     """Enable email notifications via SendGrid (disabled by default). When false, all outbound emails are suppressed."""
+
+    allow_workflow_email_test: bool = False
+    """When true, ``POST /api/workflow/email/test`` is allowed (SendGrid connectivity probe). Set via App Settings in UAT/dev only."""
 
     # Azure Cost Management
     azure_subscription_id: Optional[str] = None

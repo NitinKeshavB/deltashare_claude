@@ -24,8 +24,63 @@ from dbrx_api.monitoring.structured_log import get_module_logger
 logger = get_module_logger(__name__)
 
 # Branding
-SENDER_EMAIL = "noreply@jll.com"
+SENDER_EMAIL = "deltashare-noreply@jll.com"
 SENDER_NAME = "JLL Delta Share"
+
+
+def notifications_runtime_flags() -> Dict[str, Any]:
+    """Snapshot of notification-related config for diagnostics and logging (no secrets).
+
+    Returns JSON-serializable primitives only.
+    """
+    import os
+
+    env_upper = os.environ.get("ENABLE_NOTIFICATIONS")
+    env_lower = os.environ.get("enable_notifications")
+    env_raw = env_upper if env_upper is not None else env_lower
+    env_effective = (env_upper or env_lower or "").lower() in ("true", "1", "yes")
+
+    settings_notifications: Optional[bool] = None
+    settings_sendgrid_configured = False
+    settings_notification_from: Optional[str] = None
+    settings_load_error: Optional[str] = None
+    try:
+        from dbrx_api.settings import Settings
+
+        _s = Settings()
+        settings_notifications = bool(_s.enable_notifications)
+        settings_sendgrid_configured = bool(_s.sendgrid_api_key)
+        settings_notification_from = _s.notification_from_email
+    except Exception as ex:
+        settings_load_error = f"{type(ex).__name__}: {ex}"
+
+    effective_enabled = env_effective or bool(settings_notifications)
+
+    sg_env = bool(os.environ.get("SENDGRID_API_KEY") or os.environ.get("sendgrid_api_key"))
+    effective_sendgrid = sg_env or settings_sendgrid_configured
+
+    from_resolved = SENDER_EMAIL
+    _cfg = os.environ.get("NOTIFICATION_FROM_EMAIL") or os.environ.get("notification_from_email")
+    if not _cfg and settings_notification_from:
+        _cfg = settings_notification_from
+    if _cfg:
+        from_resolved = _cfg
+
+    return {
+        "enable_notifications_env_upper_set": env_upper is not None,
+        "enable_notifications_env_lower_set": env_lower is not None,
+        "enable_notifications_env_raw": env_raw,
+        "enable_notifications_env_effective": env_effective,
+        "enable_notifications_settings": settings_notifications,
+        "enable_notifications_effective": effective_enabled,
+        "settings_load_error": settings_load_error,
+        "sendgrid_key_env_SENDGRID_API_KEY": bool(os.environ.get("SENDGRID_API_KEY")),
+        "sendgrid_key_env_sendgrid_api_key": bool(os.environ.get("sendgrid_api_key")),
+        "sendgrid_key_settings_configured": settings_sendgrid_configured,
+        "sendgrid_configured_effective": effective_sendgrid,
+        "notification_from_email_resolved": from_resolved,
+    }
+
 
 # Styles
 _STYLES = {
@@ -78,23 +133,44 @@ async def send_email(
     """
     import os
 
-    # Check if notifications are enabled (Settings flag)
-    _notifications_enabled = os.environ.get("ENABLE_NOTIFICATIONS", "").lower() in ("true", "1", "yes")
+    _flags = notifications_runtime_flags()
+    _notifications_enabled = bool(_flags["enable_notifications_effective"])
     if not _notifications_enabled:
-        try:
-            from dbrx_api.settings import Settings
-
-            _notifications_enabled = Settings().enable_notifications
-        except Exception:
-            pass
-    if not _notifications_enabled:
-        logger.warning(f"Notifications disabled — skipping email: {subject}")
+        logger.warning(
+            "Notifications disabled — skipping email",
+            subject=subject,
+            notification_type=notification_type,
+            enable_notifications_env_effective=_flags["enable_notifications_env_effective"],
+            enable_notifications_settings=_flags["enable_notifications_settings"],
+            enable_notifications_env_upper_set=_flags["enable_notifications_env_upper_set"],
+            enable_notifications_env_lower_set=_flags["enable_notifications_env_lower_set"],
+            enable_notifications_env_raw=_flags["enable_notifications_env_raw"],
+            settings_load_error=_flags["settings_load_error"],
+        )
         return False
 
     # Priority: passed param > os.environ (Azure Web App)
     api_key = sendgrid_api_key or os.environ.get("SENDGRID_API_KEY") or os.environ.get("sendgrid_api_key")
     if not api_key:
-        logger.warning("SENDGRID_API_KEY not configured — email not sent")
+        try:
+            from dbrx_api.settings import Settings
+
+            api_key = Settings().sendgrid_api_key
+        except Exception as ex:
+            logger.warning(
+                "Failed to load Settings for SendGrid key lookup",
+                exc_info=True,
+                error=f"{type(ex).__name__}: {ex}",
+            )
+    if not api_key:
+        logger.warning(
+            "SendGrid API key not configured — email not sent",
+            subject=subject,
+            notification_type=notification_type,
+            checked_env_SENDGRID_API_KEY=bool(os.environ.get("SENDGRID_API_KEY")),
+            checked_env_sendgrid_api_key=bool(os.environ.get("sendgrid_api_key")),
+            checked_settings_sendgrid=_flags["sendgrid_key_settings_configured"],
+        )
         return False
 
     # Resolve sender email: env var / Settings override the hardcoded default
@@ -171,8 +247,12 @@ async def send_email(
             if db_pool:
                 try:
                     await notif_repo.mark_sent(notification_id)
-                except Exception:
-                    pass
+                except Exception as mark_err:
+                    logger.warning(
+                        "SendGrid succeeded but failed to mark notification SENT in DB",
+                        notification_id=str(notification_id),
+                        error=str(mark_err),
+                    )
             return True
         else:
             response_body = getattr(response, "body", None) or ""
@@ -181,8 +261,12 @@ async def send_email(
             if db_pool:
                 try:
                     await notif_repo.mark_failed(notification_id, error_msg[:500])
-                except Exception:
-                    pass
+                except Exception as mark_err:
+                    logger.warning(
+                        "Failed to mark notification FAILED in DB after SendGrid error",
+                        notification_id=str(notification_id),
+                        error=str(mark_err),
+                    )
             return False
 
     except Exception as e:
@@ -190,8 +274,12 @@ async def send_email(
         if db_pool:
             try:
                 await notif_repo.mark_failed(notification_id, str(e))
-            except Exception:
-                pass
+            except Exception as mark_err:
+                logger.warning(
+                    "Failed to mark notification FAILED in DB after send exception",
+                    notification_id=str(notification_id),
+                    error=str(mark_err),
+                )
         return False
 
 

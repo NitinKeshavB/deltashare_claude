@@ -564,20 +564,19 @@ async def _execute_tenant_onboarding(
         _email_status = "COMPLETED_WITH_WARNINGS" if warnings else "COMPLETED"
         _notif_type = "TENANT_ONBOARDING_WARNING" if warnings else "TENANT_ONBOARDING_SUCCESS"
 
-        # Step 1: Check notifications enabled
-        _notif_enabled = os.environ.get("ENABLE_NOTIFICATIONS", "").lower() in ("true", "1", "yes")
-        if not _notif_enabled:
-            try:
-                from dbrx_api.settings import Settings
+        # Step 1: Check notifications enabled (same resolution as send_email)
+        from dbrx_api.workflow.email.email_service import notifications_runtime_flags
 
-                _notif_enabled = Settings().enable_notifications
-            except Exception:
-                pass
+        _nf = notifications_runtime_flags()
+        _notif_enabled = bool(_nf["enable_notifications_effective"])
         if not _notif_enabled:
             _email_result = "NOTIFICATIONS_DISABLED"
             logger.warning(
                 "Tenant onboarding email: notifications disabled",
                 tenant_pack_id=str(tenant_pack_id) if tenant_pack_id else None,
+                enable_notifications_env_effective=_nf["enable_notifications_env_effective"],
+                enable_notifications_settings=_nf["enable_notifications_settings"],
+                settings_load_error=_nf["settings_load_error"],
             )
         else:
             # Step 2: Resolve recipients
