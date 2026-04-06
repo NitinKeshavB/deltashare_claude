@@ -31,14 +31,17 @@ SENDER_NAME = "JLL Delta Share"
 def notifications_runtime_flags() -> Dict[str, Any]:
     """Snapshot of notification-related config for diagnostics and logging (no secrets).
 
+    ``enable_notifications_effective`` is true only when ``ENABLE_NOTIFICATIONS`` is set in the
+    environment to a truthy value (``true``, ``1``, ``yes``); Settings / lowercase env are not used
+    for that flag (but ``enable_notifications_settings`` still reports Settings for diagnostics).
+
     Returns JSON-serializable primitives only.
     """
     import os
 
-    env_upper = os.environ.get("ENABLE_NOTIFICATIONS")
-    env_lower = os.environ.get("enable_notifications")
-    env_raw = env_upper if env_upper is not None else env_lower
-    env_effective = (env_upper or env_lower or "").lower() in ("true", "1", "yes")
+    env_raw = os.environ.get("ENABLE_NOTIFICATIONS")
+    env_effective = (env_raw or "").strip().lower() in ("true", "1", "yes")
+    effective_enabled = env_effective
 
     settings_notifications: Optional[bool] = None
     settings_sendgrid_configured = False
@@ -54,7 +57,7 @@ def notifications_runtime_flags() -> Dict[str, Any]:
     except Exception as ex:
         settings_load_error = f"{type(ex).__name__}: {ex}"
 
-    effective_enabled = env_effective or bool(settings_notifications)
+    env_lower_present = os.environ.get("enable_notifications") is not None
 
     sg_env = bool(os.environ.get("SENDGRID_API_KEY") or os.environ.get("sendgrid_api_key"))
     effective_sendgrid = sg_env or settings_sendgrid_configured
@@ -67,8 +70,8 @@ def notifications_runtime_flags() -> Dict[str, Any]:
         from_resolved = _cfg
 
     return {
-        "enable_notifications_env_upper_set": env_upper is not None,
-        "enable_notifications_env_lower_set": env_lower is not None,
+        "enable_notifications_env_upper_set": env_raw is not None,
+        "enable_notifications_env_lower_set": env_lower_present,
         "enable_notifications_env_raw": env_raw,
         "enable_notifications_env_effective": env_effective,
         "enable_notifications_settings": settings_notifications,
