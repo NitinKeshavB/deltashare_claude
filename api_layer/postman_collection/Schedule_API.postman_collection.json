@@ -34,15 +34,19 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           }
         ],
         "url": {
-          "raw": "{{base_url}}/api/schedules?search_string=citibike&page_size=25",
-          "host": ["{{base_url}}"],
-          "path": ["api", "schedules"],
+          "raw": "{{base_url}}/schedules?search_string=citibike&page_size=25",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "schedules"
+          ],
           "query": [
             {
               "key": "search_string",
@@ -71,15 +75,21 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           }
         ],
         "url": {
-          "raw": "{{base_url}}/api/schedules/pipeline/:pipeline_name",
-          "host": ["{{base_url}}"],
-          "path": ["api", "schedules", "pipeline", ":pipeline_name"],
+          "raw": "{{base_url}}/schedules/pipeline/:pipeline_name",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "schedules",
+            "pipeline",
+            ":pipeline_name"
+          ],
           "variable": [
             {
               "key": "pipeline_name",
@@ -103,9 +113,9 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           },
           {
             "key": "Content-Type",
@@ -117,9 +127,15 @@
           "raw": "{\n  \"job_name\": \"citibike-daily-schedule\",\n  \"quartz_cron_expression\": \"0 0 8 * * ?\",\n  \"timezone_id\": \"America/New_York\",\n  \"pause_status\": \"UNPAUSED\",\n  \"full_refresh\": false,\n  \"notifications_list\": [\"admin@company.com\", \"data-team@company.com\"],\n  \"notification_type\": [\"on_failure\", \"on_success\"],\n  \"tags\": {\n    \"env\": \"prod\",\n    \"pipeline\": \"citibike\"\n  }\n}"
         },
         "url": {
-          "raw": "{{base_url}}/api/pipelines/:pipeline_name/schedules",
-          "host": ["{{base_url}}"],
-          "path": ["api", "pipelines", ":pipeline_name", "schedules"],
+          "raw": "{{base_url}}/pipelines/:pipeline_name/schedules",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "pipelines",
+            ":pipeline_name",
+            "schedules"
+          ],
           "variable": [
             {
               "key": "pipeline_name",
@@ -143,23 +159,30 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
-          },
-          {
-            "key": "Content-Type",
-            "value": "application/json"
+            "description": "API Management subscription key"
           }
         ],
-        "body": {
-          "mode": "raw",
-          "raw": "{\n  \"quartz_cron_expression\": \"0 0 12 * * ?\"\n}"
-        },
         "url": {
-          "raw": "{{base_url}}/api/pipelines/:pipeline_name/schedules/:job_name/cron",
-          "host": ["{{base_url}}"],
-          "path": ["api", "pipelines", ":pipeline_name", "schedules", ":job_name", "cron"],
+          "raw": "{{base_url}}/pipelines/:pipeline_name/schedules/:job_name/cron?cron_expression=0 0 12 * * ?",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "pipelines",
+            ":pipeline_name",
+            "schedules",
+            ":job_name",
+            "cron"
+          ],
+          "query": [
+            {
+              "key": "cron_expression",
+              "value": "0 0 12 * * ?",
+              "description": "New Quartz cron expression (6-7 fields: seconds minutes hours dayOfMonth month dayOfWeek [year])"
+            }
+          ],
           "variable": [
             {
               "key": "pipeline_name",
@@ -173,7 +196,7 @@
             }
           ]
         },
-        "description": "Update the cron expression for a pipeline schedule job. Uses Quartz cron format."
+        "description": "Update the cron expression for a pipeline schedule job. Uses Quartz cron format. The cron_expression is a query parameter, not a JSON body."
       },
       "response": []
     },
@@ -188,23 +211,30 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
-          },
-          {
-            "key": "Content-Type",
-            "value": "application/json"
+            "description": "API Management subscription key"
           }
         ],
-        "body": {
-          "mode": "raw",
-          "raw": "{\n  \"timezone_id\": \"Europe/London\"\n}"
-        },
         "url": {
-          "raw": "{{base_url}}/api/pipelines/:pipeline_name/schedules/:job_name/timezone",
-          "host": ["{{base_url}}"],
-          "path": ["api", "pipelines", ":pipeline_name", "schedules", ":job_name", "timezone"],
+          "raw": "{{base_url}}/pipelines/:pipeline_name/schedules/:job_name/timezone?time_zone=Europe/London",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "pipelines",
+            ":pipeline_name",
+            "schedules",
+            ":job_name",
+            "timezone"
+          ],
+          "query": [
+            {
+              "key": "time_zone",
+              "value": "Europe/London",
+              "description": "New IANA timezone identifier (e.g., 'America/New_York', 'UTC', 'Europe/London')"
+            }
+          ],
           "variable": [
             {
               "key": "pipeline_name",
@@ -218,7 +248,7 @@
             }
           ]
         },
-        "description": "Update the timezone for a pipeline schedule job. Uses IANA timezone identifiers."
+        "description": "Update the timezone for a pipeline schedule job. Uses IANA timezone identifiers. The time_zone is a query parameter, not a JSON body."
       },
       "response": []
     },
@@ -233,15 +263,22 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           }
         ],
         "url": {
-          "raw": "{{base_url}}/api/pipelines/:pipeline_name/schedules/:job_name",
-          "host": ["{{base_url}}"],
-          "path": ["api", "pipelines", ":pipeline_name", "schedules", ":job_name"],
+          "raw": "{{base_url}}/pipelines/:pipeline_name/schedules/:job_name",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "pipelines",
+            ":pipeline_name",
+            "schedules",
+            ":job_name"
+          ],
           "variable": [
             {
               "key": "pipeline_name",
@@ -270,15 +307,21 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           }
         ],
         "url": {
-          "raw": "{{base_url}}/api/pipelines/:pipeline_name/schedules",
-          "host": ["{{base_url}}"],
-          "path": ["api", "pipelines", ":pipeline_name", "schedules"],
+          "raw": "{{base_url}}/pipelines/:pipeline_name/schedules",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "pipelines",
+            ":pipeline_name",
+            "schedules"
+          ],
           "variable": [
             {
               "key": "pipeline_name",
@@ -302,9 +345,9 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           },
           {
             "key": "Content-Type",
@@ -313,12 +356,20 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"notifications_list\": [\"admin@company.com\", \"oncall-team\"],\n  \"notification_type\": [\"on_failure\", \"on_success\"]\n}"
+          "raw": "{\n  \"email_notifications\": [\"admin@company.com\", \"oncall-team\"],\n  \"email_notification_type\": [\"on_failure\", \"on_success\"]\n}"
         },
         "url": {
-          "raw": "{{base_url}}/api/pipelines/:pipeline_name/schedules/:job_name/notifications",
-          "host": ["{{base_url}}"],
-          "path": ["api", "pipelines", ":pipeline_name", "schedules", ":job_name", "notifications"],
+          "raw": "{{base_url}}/pipelines/:pipeline_name/schedules/:job_name/notifications",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "pipelines",
+            ":pipeline_name",
+            "schedules",
+            ":job_name",
+            "notifications"
+          ],
           "variable": [
             {
               "key": "pipeline_name",
@@ -347,9 +398,9 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           },
           {
             "key": "Content-Type",
@@ -358,12 +409,20 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"notifications_list\": [\"old-admin@company.com\"],\n  \"notification_type\": [\"on_failure\"]\n}"
+          "raw": "{\n  \"email_notifications\": [\"old-admin@company.com\"],\n  \"email_notification_type\": [\"on_failure\"]\n}"
         },
         "url": {
-          "raw": "{{base_url}}/api/pipelines/:pipeline_name/schedules/:job_name/notifications",
-          "host": ["{{base_url}}"],
-          "path": ["api", "pipelines", ":pipeline_name", "schedules", ":job_name", "notifications"],
+          "raw": "{{base_url}}/pipelines/:pipeline_name/schedules/:job_name/notifications",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "pipelines",
+            ":pipeline_name",
+            "schedules",
+            ":job_name",
+            "notifications"
+          ],
           "variable": [
             {
               "key": "pipeline_name",
@@ -392,9 +451,9 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           },
           {
             "key": "Content-Type",
@@ -406,9 +465,17 @@
           "raw": "{\n  \"pause_status\": \"PAUSED\"\n}"
         },
         "url": {
-          "raw": "{{base_url}}/api/pipelines/:pipeline_name/schedules/:job_name/pause",
-          "host": ["{{base_url}}"],
-          "path": ["api", "pipelines", ":pipeline_name", "schedules", ":job_name", "pause"],
+          "raw": "{{base_url}}/pipelines/:pipeline_name/schedules/:job_name/pause",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "pipelines",
+            ":pipeline_name",
+            "schedules",
+            ":job_name",
+            "pause"
+          ],
           "variable": [
             {
               "key": "pipeline_name",

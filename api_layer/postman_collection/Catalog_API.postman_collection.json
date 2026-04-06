@@ -34,9 +34,9 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           },
           {
             "key": "Content-Type",
@@ -48,9 +48,14 @@
           "raw": "{\n  \"comment\": \"Delta Share catalog for team analytics\",\n  \"external_location\": \"my_external_location\"\n}"
         },
         "url": {
-          "raw": "{{base_url}}/api/catalogs/:catalog_name",
-          "host": ["{{base_url}}"],
-          "path": ["api", "catalogs", ":catalog_name"],
+          "raw": "{{base_url}}/catalogs/:catalog_name",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "catalogs",
+            ":catalog_name"
+          ],
           "variable": [
             {
               "key": "catalog_name",
@@ -74,15 +79,20 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           }
         ],
         "url": {
-          "raw": "{{base_url}}/api/catalogs/:catalog_name",
-          "host": ["{{base_url}}"],
-          "path": ["api", "catalogs", ":catalog_name"],
+          "raw": "{{base_url}}/catalogs/:catalog_name",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "catalogs",
+            ":catalog_name"
+          ],
           "variable": [
             {
               "key": "catalog_name",
@@ -106,15 +116,19 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           }
         ],
         "url": {
-          "raw": "{{base_url}}/api/catalogs",
-          "host": ["{{base_url}}"],
-          "path": ["api", "catalogs"]
+          "raw": "{{base_url}}/catalogs",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "catalogs"
+          ]
         },
         "description": "List all Unity Catalogs visible to the service principal in the target Databricks workspace."
       },
@@ -131,15 +145,21 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           }
         ],
         "url": {
-          "raw": "{{base_url}}/api/catalogs/:catalog_name/binding?schema_name=02_silver",
-          "host": ["{{base_url}}"],
-          "path": ["api", "catalogs", ":catalog_name", "binding"],
+          "raw": "{{base_url}}/catalogs/:catalog_name/binding?schema_name=02_silver",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "catalogs",
+            ":catalog_name",
+            "binding"
+          ],
           "query": [
             {
               "key": "schema_name",
@@ -170,15 +190,21 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           }
         ],
         "url": {
-          "raw": "{{base_url}}/api/catalogs/:catalog_name/workspace-bindings?workspace=https://adb-1234567890123456.19.azuredatabricks.net",
-          "host": ["{{base_url}}"],
-          "path": ["api", "catalogs", ":catalog_name", "workspace-bindings"],
+          "raw": "{{base_url}}/catalogs/:catalog_name/workspace-bindings?workspace=https://adb-1234567890123456.19.azuredatabricks.net",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "catalogs",
+            ":catalog_name",
+            "workspace-bindings"
+          ],
           "query": [
             {
               "key": "workspace",

@@ -34,15 +34,21 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           }
         ],
         "url": {
-          "raw": "{{base_url}}/api/pipelines/:pipeline_name/metrics?start_timestamp=2026-01-23T10:30:00Z",
-          "host": ["{{base_url}}"],
-          "path": ["api", "pipelines", ":pipeline_name", "metrics"],
+          "raw": "{{base_url}}/pipelines/:pipeline_name/metrics?start_timestamp=2026-01-23T10:30:00Z",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "pipelines",
+            ":pipeline_name",
+            "metrics"
+          ],
           "query": [
             {
               "key": "start_timestamp",
@@ -73,15 +79,22 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           }
         ],
         "url": {
-          "raw": "{{base_url}}/api/pipelines/:pipeline_name/job-runs/metrics?start_timestamp=2026-01-23T10:30:00Z",
-          "host": ["{{base_url}}"],
-          "path": ["api", "pipelines", ":pipeline_name", "job-runs", "metrics"],
+          "raw": "{{base_url}}/pipelines/:pipeline_name/job-runs/metrics?start_timestamp=2026-01-23T10:30:00Z",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "pipelines",
+            ":pipeline_name",
+            "job-runs",
+            "metrics"
+          ],
           "query": [
             {
               "key": "start_timestamp",

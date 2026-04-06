@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import pytest
 from dbrx_api.routes import routes_pipelines
+from dbrx_api.routes.routes_pipelines import _resolve_target_table_for_db
 from dbrx_api.routes.routes_pipelines import _sync_pipeline_to_db
 from dbrx_api.routes.routes_pipelines import _tags_from_databricks_get_response
 from fastapi import status
@@ -1527,6 +1528,8 @@ class TestCreatePipelineEndpoint:
             assert response.status_code == status.HTTP_201_CREATED
             mock_upsert.assert_called_once()
             assert mock_upsert.call_args.kwargs.get("schedule_type") == "NO_SCHEDULE"
+            assert mock_upsert.call_args.kwargs.get("target_table") == "cat.schema.t_st"
+            mock_repo_cls.return_value.list_by_target_table.assert_awaited_once_with("cat.schema.t_st")
 
     def test_create_pipeline_workflow_db_continuous_uses_continuous_schedule_type(
         self,
@@ -1572,6 +1575,7 @@ class TestCreatePipelineEndpoint:
             assert response.status_code == status.HTTP_201_CREATED
             mock_upsert.assert_called_once()
             assert mock_upsert.call_args.kwargs.get("schedule_type") == "CONTINUOUS"
+            assert mock_upsert.call_args.kwargs.get("target_table") == "cat.schema.t_c"
 
     def test_create_pipeline_respects_notification_type(
         self,
@@ -1850,6 +1854,30 @@ class TestTagsFromDatabricksGetResponse:
         assert _tags_from_databricks_get_response(full) == {}
 
 
+class TestResolveTargetTableForDb:
+    """Unit tests for UC FQN resolution before persisting ``pipelines.target_table``."""
+
+    def test_short_name_with_catalog_schema_builds_fqn(self) -> None:
+        """Short table name plus catalog/schema yields ``catalog.schema.table``."""
+        assert (
+            _resolve_target_table_for_db("mytbl", "c1", "s1", "pipe-fallback", prev_target_table=None) == "c1.s1.mytbl"
+        )
+
+    def test_three_tier_passthrough(self) -> None:
+        """Already-qualified names are stored as-is."""
+        fqn = "ext.extsch.exttbl"
+        assert _resolve_target_table_for_db(fqn, None, None, "pipe", prev_target_table=None) == fqn
+
+    def test_unresolved_carries_forward_prev_fqn(self) -> None:
+        """When catalog/schema missing, reuse existing DB FQN if present."""
+        prev = "old.cat.schema.tbl"
+        assert _resolve_target_table_for_db("short", None, None, "p", prev_target_table=prev) == prev
+
+    def test_unresolved_falls_back_to_short(self) -> None:
+        """No catalog/schema and no 3-tier prev → keep config short name."""
+        assert _resolve_target_table_for_db("onlyshort", None, None, "p", prev_target_table=None) == "onlyshort"
+
+
 class TestSyncPipelineToDbTags:
     """Tests for _sync_pipeline_to_db tag carry-forward when Databricks merge is empty."""
 
@@ -1866,7 +1894,9 @@ class TestSyncPipelineToDbTags:
         mock_pl = MagicMock(pipeline_id="pid1")
         full = MagicMock()
         full.spec = MagicMock()
-        full.spec.configuration = {}
+        full.spec.configuration = {"pipelines.target_table": "tgt"}
+        full.spec.catalog = "uc"
+        full.spec.target = "sch"
         full.spec.tags = None
         full.spec.clusters = []
         full.spec.serverless = True
@@ -1875,6 +1905,8 @@ class TestSyncPipelineToDbTags:
         full.spec.libraries = []
 
         mock_repo_inst = MagicMock()
+        mock_repo_inst.entity_id_col = "pipeline_id"
+        mock_repo_inst.list_by_pipeline_name = AsyncMock(return_value=[])
         mock_repo_inst.create_or_upsert_from_api = AsyncMock()
 
         with patch.object(routes_pipelines, "get_pipeline_by_name_sdk", return_value=mock_pl):
@@ -1893,6 +1925,7 @@ class TestSyncPipelineToDbTags:
 
         call_kw = mock_repo_inst.create_or_upsert_from_api.call_args[1]
         assert call_kw["tags"] is None
+        assert call_kw["target_table"] == "uc.sch.tgt"
         assert call_kw["notification_emails"] is None
         assert call_kw["schedule_type"] == "NO_SCHEDULE"
 
@@ -1909,7 +1942,9 @@ class TestSyncPipelineToDbTags:
         mock_pl = MagicMock(pipeline_id="pid1")
         full = MagicMock()
         full.spec = MagicMock()
-        full.spec.configuration = {}
+        full.spec.configuration = {"pipelines.target_table": "tgt2"}
+        full.spec.catalog = "uc"
+        full.spec.target = "sch"
         full.spec.tags = None
         full.spec.clusters = []
         full.spec.serverless = True
@@ -1918,6 +1953,8 @@ class TestSyncPipelineToDbTags:
         full.spec.libraries = []
 
         mock_repo_inst = MagicMock()
+        mock_repo_inst.entity_id_col = "pipeline_id"
+        mock_repo_inst.list_by_pipeline_name = AsyncMock(return_value=[])
         mock_repo_inst.create_or_upsert_from_api = AsyncMock()
 
         with patch.object(routes_pipelines, "get_pipeline_by_name_sdk", return_value=mock_pl):
@@ -1936,4 +1973,5 @@ class TestSyncPipelineToDbTags:
 
         call_kw = mock_repo_inst.create_or_upsert_from_api.call_args[1]
         assert call_kw["notification_emails"] is None
+        assert call_kw["target_table"] == "uc.sch.tgt2"
         assert call_kw["schedule_type"] == "NO_SCHEDULE"
