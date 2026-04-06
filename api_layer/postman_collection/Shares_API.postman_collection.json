@@ -34,15 +34,20 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           }
         ],
         "url": {
-          "raw": "{{base_url}}/api/shares/:share_name",
-          "host": ["{{base_url}}"],
-          "path": ["api", "shares", ":share_name"],
+          "raw": "{{base_url}}/shares/:share_name",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "shares",
+            ":share_name"
+          ],
           "variable": [
             {
               "key": "share_name",
@@ -66,15 +71,19 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           }
         ],
         "url": {
-          "raw": "{{base_url}}/api/shares?prefix=analytics&page_size=50",
-          "host": ["{{base_url}}"],
-          "path": ["api", "shares"],
+          "raw": "{{base_url}}/shares?prefix=analytics&page_size=50",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "shares"
+          ],
           "query": [
             {
               "key": "prefix",
@@ -103,15 +112,20 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           }
         ],
         "url": {
-          "raw": "{{base_url}}/api/shares/:share_name",
-          "host": ["{{base_url}}"],
-          "path": ["api", "shares", ":share_name"],
+          "raw": "{{base_url}}/shares/:share_name",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "shares",
+            ":share_name"
+          ],
           "variable": [
             {
               "key": "share_name",
@@ -135,15 +149,20 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           }
         ],
         "url": {
-          "raw": "{{base_url}}/api/shares/:share_name?description=Shared analytics data for downstream consumers",
-          "host": ["{{base_url}}"],
-          "path": ["api", "shares", ":share_name"],
+          "raw": "{{base_url}}/shares/:share_name?description=Shared analytics data for downstream consumers",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "shares",
+            ":share_name"
+          ],
           "query": [
             {
               "key": "description",
@@ -174,9 +193,9 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           },
           {
             "key": "Content-Type",
@@ -188,9 +207,16 @@
           "raw": "{\n  \"tables\": [\"catalog.schema.table1\", \"catalog.schema.table2\"],\n  \"views\": [\"catalog.schema.view1\"],\n  \"schemas\": [\"catalog.schema\"]\n}"
         },
         "url": {
-          "raw": "{{base_url}}/api/shares/:share_name/dataobject/add",
-          "host": ["{{base_url}}"],
-          "path": ["api", "shares", ":share_name", "dataobject", "add"],
+          "raw": "{{base_url}}/shares/:share_name/dataobject/add",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "shares",
+            ":share_name",
+            "dataobject",
+            "add"
+          ],
           "variable": [
             {
               "key": "share_name",
@@ -214,9 +240,9 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           },
           {
             "key": "Content-Type",
@@ -228,9 +254,16 @@
           "raw": "{\n  \"tables\": [\"catalog.schema.table1\"],\n  \"views\": [\"catalog.schema.view1\"],\n  \"schemas\": []\n}"
         },
         "url": {
-          "raw": "{{base_url}}/api/shares/:share_name/dataobject/revoke",
-          "host": ["{{base_url}}"],
-          "path": ["api", "shares", ":share_name", "dataobject", "revoke"],
+          "raw": "{{base_url}}/shares/:share_name/dataobject/revoke",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "shares",
+            ":share_name",
+            "dataobject",
+            "revoke"
+          ],
           "variable": [
             {
               "key": "share_name",
@@ -254,15 +287,22 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           }
         ],
         "url": {
-          "raw": "{{base_url}}/api/shares/:share_name/recipients/add?recipient_name=acme-corp-d2d",
-          "host": ["{{base_url}}"],
-          "path": ["api", "shares", ":share_name", "recipients", "add"],
+          "raw": "{{base_url}}/shares/:share_name/recipients/add?recipient_name=acme-corp-d2d",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "shares",
+            ":share_name",
+            "recipients",
+            "add"
+          ],
           "query": [
             {
               "key": "recipient_name",
@@ -293,15 +333,22 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           }
         ],
         "url": {
-          "raw": "{{base_url}}/api/shares/:share_name/recipients/remove?recipient_name=acme-corp-d2d",
-          "host": ["{{base_url}}"],
-          "path": ["api", "shares", ":share_name", "recipients", "remove"],
+          "raw": "{{base_url}}/shares/:share_name/recipients/remove?recipient_name=acme-corp-d2d",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "shares",
+            ":share_name",
+            "recipients",
+            "remove"
+          ],
           "query": [
             {
               "key": "recipient_name",

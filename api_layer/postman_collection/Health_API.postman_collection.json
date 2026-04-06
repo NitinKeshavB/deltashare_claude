@@ -12,11 +12,6 @@
       "description": "Base URL of the Delta Share API"
     },
     {
-      "key": "workspace_url",
-      "value": "https://adb-0000000000000000.0.azuredatabricks.net",
-      "description": "Databricks workspace URL"
-    },
-    {
       "key": "subscription_key",
       "value": "your-subscription-key",
       "description": "Azure API Management subscription key"
@@ -29,20 +24,19 @@
         "method": "GET",
         "header": [
           {
-            "key": "X-Workspace-URL",
-            "value": "{{workspace_url}}",
-            "description": "Databricks workspace URL"
-          },
-          {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           }
         ],
         "url": {
-          "raw": "{{base_url}}/api/health",
-          "host": ["{{base_url}}"],
-          "path": ["api", "health"]
+          "raw": "{{base_url}}/health",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "health"
+          ]
         },
         "description": "Return application health and build metadata including version, build marker, git SHA, status, timestamp, and the configured reference workspace URL. No database or Databricks calls are made."
       },
@@ -54,20 +48,21 @@
         "method": "POST",
         "header": [
           {
-            "key": "X-Workspace-URL",
-            "value": "{{workspace_url}}",
-            "description": "Databricks workspace URL"
-          },
-          {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           }
         ],
         "url": {
-          "raw": "{{base_url}}/api/health/logging/test",
-          "host": ["{{base_url}}"],
-          "path": ["api", "health", "logging", "test"]
+          "raw": "{{base_url}}/health/logging/test",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "health",
+            "logging",
+            "test"
+          ]
         },
         "description": "Upload a test log blob to Azure Blob Storage to verify the logging sink is functional. Returns 503 if blob logging is not enabled, or 500 if the upload fails."
       },

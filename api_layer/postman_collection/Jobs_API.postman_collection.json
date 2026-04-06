@@ -34,15 +34,19 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           }
         ],
         "url": {
-          "raw": "{{base_url}}/api/jobs?search_string=merge&page_size=25",
-          "host": ["{{base_url}}"],
-          "path": ["api", "jobs"],
+          "raw": "{{base_url}}/jobs?search_string=merge&page_size=25",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "jobs"
+          ],
           "query": [
             {
               "key": "search_string",
@@ -71,9 +75,9 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           },
           {
             "key": "Content-Type",
@@ -85,9 +89,15 @@
           "raw": "{\n  \"target_catalog_name\": \"dltshr_prod\",\n  \"target_schema_name\": \"02_silver\",\n  \"configuration\": {\n    \"source_table\": \"dltshr_prod.01_bronze.orders\",\n    \"key_columns\": [\"order_id\"],\n    \"watermark_column\": \"updated_at\",\n    \"target_table\": \"orders_scd1\",\n    \"load_strategy\": \"scd1\"\n  },\n  \"notifications\": {\n    \"email_notifications\": {\n      \"on_failure\": [\"admin@company.com\"],\n      \"on_success\": [\"data-team@company.com\"]\n    }\n  },\n  \"schedule\": {\n    \"quartz_cron_expression\": \"0 0 8 * * ?\",\n    \"timezone_id\": \"America/New_York\",\n    \"pause_status\": \"UNPAUSED\"\n  },\n  \"tags\": {\n    \"env\": \"prod\",\n    \"team\": \"data-engineering\"\n  },\n  \"serverless\": true\n}"
         },
         "url": {
-          "raw": "{{base_url}}/api/jobs/merge-incremental/:job_name",
-          "host": ["{{base_url}}"],
-          "path": ["api", "jobs", "merge-incremental", ":job_name"],
+          "raw": "{{base_url}}/jobs/merge-incremental/:job_name",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "jobs",
+            "merge-incremental",
+            ":job_name"
+          ],
           "variable": [
             {
               "key": "job_name",
@@ -111,9 +121,9 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           },
           {
             "key": "Content-Type",
@@ -125,9 +135,15 @@
           "raw": "{\n  \"target_catalog_name\": \"dltshr_prod\",\n  \"target_schema_name\": \"02_silver\",\n  \"configuration\": {\n    \"source_table\": \"dltshr_prod.01_bronze.dim_products\",\n    \"target_table\": \"dim_products\"\n  },\n  \"notifications\": {\n    \"email_notifications\": {\n      \"on_failure\": [\"admin@company.com\"]\n    }\n  },\n  \"schedule\": {\n    \"quartz_cron_expression\": \"0 0 6 * * ?\",\n    \"timezone_id\": \"UTC\",\n    \"pause_status\": \"UNPAUSED\"\n  },\n  \"tags\": {\n    \"env\": \"prod\"\n  },\n  \"serverless\": true\n}"
         },
         "url": {
-          "raw": "{{base_url}}/api/jobs/merge-full-refresh/:job_name",
-          "host": ["{{base_url}}"],
-          "path": ["api", "jobs", "merge-full-refresh", ":job_name"],
+          "raw": "{{base_url}}/jobs/merge-full-refresh/:job_name",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "jobs",
+            "merge-full-refresh",
+            ":job_name"
+          ],
           "variable": [
             {
               "key": "job_name",
@@ -151,9 +167,9 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           },
           {
             "key": "Content-Type",
@@ -165,9 +181,15 @@
           "raw": "{\n  \"email_notifications\": {\n    \"on_failure\": [\"admin@company.com\", \"oncall@company.com\"],\n    \"on_success\": [\"data-team@company.com\"],\n    \"on_start\": [\"monitoring@company.com\"]\n  }\n}"
         },
         "url": {
-          "raw": "{{base_url}}/api/jobs/:job_name/notifications",
-          "host": ["{{base_url}}"],
-          "path": ["api", "jobs", ":job_name", "notifications"],
+          "raw": "{{base_url}}/jobs/:job_name/notifications",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "jobs",
+            ":job_name",
+            "notifications"
+          ],
           "variable": [
             {
               "key": "job_name",
@@ -191,9 +213,9 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           },
           {
             "key": "Content-Type",
@@ -205,9 +227,15 @@
           "raw": "{\n  \"email_notifications\": {\n    \"on_failure\": [\"old-admin@company.com\"],\n    \"on_success\": [\"old-team@company.com\"]\n  }\n}"
         },
         "url": {
-          "raw": "{{base_url}}/api/jobs/:job_name/notifications",
-          "host": ["{{base_url}}"],
-          "path": ["api", "jobs", ":job_name", "notifications"],
+          "raw": "{{base_url}}/jobs/:job_name/notifications",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "jobs",
+            ":job_name",
+            "notifications"
+          ],
           "variable": [
             {
               "key": "job_name",
@@ -231,9 +259,9 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           },
           {
             "key": "Content-Type",
@@ -245,9 +273,15 @@
           "raw": "{\n  \"notebook_path\": \"/Repos/data-engineering/merge-notebooks/scd1_merge\"\n}"
         },
         "url": {
-          "raw": "{{base_url}}/api/jobs/:job_name/libraries",
-          "host": ["{{base_url}}"],
-          "path": ["api", "jobs", ":job_name", "libraries"],
+          "raw": "{{base_url}}/jobs/:job_name/libraries",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "jobs",
+            ":job_name",
+            "libraries"
+          ],
           "variable": [
             {
               "key": "job_name",
@@ -271,9 +305,9 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           },
           {
             "key": "Content-Type",
@@ -285,9 +319,16 @@
           "raw": "{\n  \"quartz_cron_expression\": \"0 0 12 * * ?\"\n}"
         },
         "url": {
-          "raw": "{{base_url}}/api/jobs/:job_name/schedule/cron",
-          "host": ["{{base_url}}"],
-          "path": ["api", "jobs", ":job_name", "schedule", "cron"],
+          "raw": "{{base_url}}/jobs/:job_name/schedule/cron",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "jobs",
+            ":job_name",
+            "schedule",
+            "cron"
+          ],
           "variable": [
             {
               "key": "job_name",
@@ -311,9 +352,9 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           },
           {
             "key": "Content-Type",
@@ -325,9 +366,16 @@
           "raw": "{\n  \"timezone_id\": \"Europe/London\"\n}"
         },
         "url": {
-          "raw": "{{base_url}}/api/jobs/:job_name/schedule/timezone",
-          "host": ["{{base_url}}"],
-          "path": ["api", "jobs", ":job_name", "schedule", "timezone"],
+          "raw": "{{base_url}}/jobs/:job_name/schedule/timezone",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "jobs",
+            ":job_name",
+            "schedule",
+            "timezone"
+          ],
           "variable": [
             {
               "key": "job_name",
@@ -351,9 +399,9 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           },
           {
             "key": "Content-Type",
@@ -365,9 +413,16 @@
           "raw": "{\n  \"pause_status\": \"PAUSED\"\n}"
         },
         "url": {
-          "raw": "{{base_url}}/api/jobs/:job_name/schedule/pause",
-          "host": ["{{base_url}}"],
-          "path": ["api", "jobs", ":job_name", "schedule", "pause"],
+          "raw": "{{base_url}}/jobs/:job_name/schedule/pause",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "jobs",
+            ":job_name",
+            "schedule",
+            "pause"
+          ],
           "variable": [
             {
               "key": "job_name",

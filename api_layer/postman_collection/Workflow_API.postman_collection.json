@@ -12,11 +12,6 @@
       "description": "Base URL of the Delta Share API"
     },
     {
-      "key": "workspace_url",
-      "value": "https://adb-0000000000000000.0.azuredatabricks.net",
-      "description": "Databricks workspace URL"
-    },
-    {
       "key": "subscription_key",
       "value": "your-subscription-key",
       "description": "Azure API Management subscription key"
@@ -29,14 +24,9 @@
         "method": "POST",
         "header": [
           {
-            "key": "X-Workspace-URL",
-            "value": "{{workspace_url}}",
-            "description": "Databricks workspace URL"
-          },
-          {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           }
         ],
         "body": {
@@ -51,9 +41,15 @@
           ]
         },
         "url": {
-          "raw": "{{base_url}}/api/workflow/sharepack/upload_and_validate",
-          "host": ["{{base_url}}"],
-          "path": ["api", "workflow", "sharepack", "upload_and_validate"]
+          "raw": "{{base_url}}/workflow/sharepack/upload_and_validate",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "workflow",
+            "sharepack",
+            "upload_and_validate"
+          ]
         },
         "description": "Upload and validate a share pack (YAML or Excel). The workspace URL comes from the YAML metadata.workspace_url field, not the X-Workspace-URL header. Tenant must be onboarded first. If the YAML has a 'tenant' key, it is auto-detected as a tenant onboarding file. Returns 202 Accepted with a share_pack_id for status tracking."
       },
@@ -65,20 +61,21 @@
         "method": "GET",
         "header": [
           {
-            "key": "X-Workspace-URL",
-            "value": "{{workspace_url}}",
-            "description": "Databricks workspace URL"
-          },
-          {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           }
         ],
         "url": {
-          "raw": "{{base_url}}/api/workflow/sharepack/:share_pack_id",
-          "host": ["{{base_url}}"],
-          "path": ["api", "workflow", "sharepack", ":share_pack_id"],
+          "raw": "{{base_url}}/workflow/sharepack/:share_pack_id",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "workflow",
+            "sharepack",
+            ":share_pack_id"
+          ],
           "variable": [
             {
               "key": "share_pack_id",
@@ -97,20 +94,20 @@
         "method": "GET",
         "header": [
           {
-            "key": "X-Workspace-URL",
-            "value": "{{workspace_url}}",
-            "description": "Databricks workspace URL"
-          },
-          {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           }
         ],
         "url": {
-          "raw": "{{base_url}}/api/workflow/health",
-          "host": ["{{base_url}}"],
-          "path": ["api", "workflow", "health"]
+          "raw": "{{base_url}}/workflow/health",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "workflow",
+            "health"
+          ]
         },
         "description": "Check the health of the workflow system including PostgreSQL database connectivity and Azure Storage Queue availability."
       },
@@ -122,14 +119,9 @@
         "method": "POST",
         "header": [
           {
-            "key": "X-Workspace-URL",
-            "value": "{{workspace_url}}",
-            "description": "Databricks workspace URL"
-          },
-          {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           }
         ],
         "body": {
@@ -144,9 +136,15 @@
           ]
         },
         "url": {
-          "raw": "{{base_url}}/api/workflow/tenant/upload",
-          "host": ["{{base_url}}"],
-          "path": ["api", "workflow", "tenant", "upload"]
+          "raw": "{{base_url}}/workflow/tenant/upload",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "workflow",
+            "tenant",
+            "upload"
+          ]
         },
         "description": "Upload and queue a tenant onboarding YAML file. Creates/updates tenants, tenant_regions (AM/EMEA -> workspace_url), and projects. Returns 202 Accepted with a tenant_pack_id for status tracking."
       },
@@ -158,20 +156,21 @@
         "method": "GET",
         "header": [
           {
-            "key": "X-Workspace-URL",
-            "value": "{{workspace_url}}",
-            "description": "Databricks workspace URL"
-          },
-          {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           }
         ],
         "url": {
-          "raw": "{{base_url}}/api/workflow/tenant/:tenant_pack_id",
-          "host": ["{{base_url}}"],
-          "path": ["api", "workflow", "tenant", ":tenant_pack_id"],
+          "raw": "{{base_url}}/workflow/tenant/:tenant_pack_id",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "workflow",
+            "tenant",
+            ":tenant_pack_id"
+          ],
           "variable": [
             {
               "key": "tenant_pack_id",

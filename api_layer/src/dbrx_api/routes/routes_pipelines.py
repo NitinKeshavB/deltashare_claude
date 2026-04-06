@@ -9,6 +9,8 @@ from typing import Union
 from databricks.sdk.service.pipelines import CreatePipelineResponse
 from databricks.sdk.service.pipelines import GetPipelineResponse
 from dbrx_api.dependencies import get_workspace_url
+from dbrx_api.jobs.dbrx_pipelines import UnresolvedPipelineTargetFqnError
+from dbrx_api.jobs.dbrx_pipelines import build_uc_pipeline_target_fqn
 from dbrx_api.jobs.dbrx_pipelines import compute_snapshot_before_continuous_flip
 from dbrx_api.jobs.dbrx_pipelines import create_dlt_pipeline_cluster as create_pipeline_cluster_sdk
 from dbrx_api.jobs.dbrx_pipelines import create_dlt_pipeline_serverless as create_pipeline_serverless_sdk
@@ -50,6 +52,45 @@ from fastapi.responses import JSONResponse
 logger = get_module_logger(__name__)
 
 ROUTER_DBRX_PIPELINES = APIRouter(tags=["Pipelines"])
+
+
+def _dot_parts(name: str) -> list[str]:
+    """Non-empty segments of a dotted identifier (for FQN heuristics)."""
+    return [p for p in (name or "").split(".") if p.strip()]
+
+
+def _resolve_target_table_for_db(
+    short_from_config: str,
+    catalog: Optional[str],
+    schema_uc: Optional[str],
+    pipeline_name: str,
+    prev_target_table: Optional[str] = None,
+) -> str:
+    """Resolve workflow DB ``target_table`` to catalog.schema.table when possible.
+
+    Databricks ``pipelines.target_table`` is short; UC catalog/schema come from spec
+    or create request. DB stores the 3-tier FQN for collision checks and jobs API.
+
+    Args:
+        short_from_config: Value from ``pipelines.target_table`` (or pipeline name).
+        catalog: UC catalog (``spec.catalog`` or create request).
+        schema_uc: UC schema (``spec.target`` or create request target_schema).
+        pipeline_name: Fallback when short name is empty.
+        prev_target_table: Existing DB column; reused if FQN cannot be rebuilt.
+
+    Returns:
+        String to persist in ``deltashare.pipelines.target_table``.
+    """
+    s = (short_from_config or "").strip() or pipeline_name
+    if len(_dot_parts(s)) >= 3:
+        return s
+    try:
+        return build_uc_pipeline_target_fqn(catalog, schema_uc, s)
+    except UnresolvedPipelineTargetFqnError:
+        prev = (prev_target_table or "").strip()
+        if prev and len(_dot_parts(prev)) >= 3:
+            return prev
+        return s
 
 
 def _tags_from_databricks_get_response(full: GetPipelineResponse) -> dict[str, str]:
@@ -261,11 +302,33 @@ async def _sync_pipeline_to_db(
                         )
                         schedule_type = "CRON"
             # schedule_type=None only when spec missing → carry forward from DB
+            uc_catalog = full.spec.catalog if full.spec else None
+            uc_schema = full.spec.target if full.spec else None
+            prev_target_table: Optional[str] = None
+            try:
+                _prev_rows = await repo.list_by_pipeline_name(pipeline_name)
+                if _prev_rows:
+                    _prev_m = next(
+                        (r for r in _prev_rows if str(r.get("databricks_pipeline_id", "")) == pipeline.pipeline_id),
+                        _prev_rows[0],
+                    )
+                    _prev_cur = await repo.get_current(_prev_m[repo.entity_id_col])
+                    if _prev_cur:
+                        prev_target_table = _prev_cur.get("target_table")
+            except Exception:
+                pass
+            target_for_db = _resolve_target_table_for_db(
+                target_table,
+                uc_catalog,
+                uc_schema,
+                pipeline_name,
+                prev_target_table=prev_target_table,
+            )
             await repo.create_or_upsert_from_api(
                 pipeline_name=pipeline_name,
                 databricks_pipeline_id=pipeline.pipeline_id,
                 source_table=source_table,
-                target_table=target_table,
+                target_table=target_for_db,
                 serverless=serverless,
                 cluster_config=cluster_config,
                 key_columns=key_columns,
@@ -889,13 +952,19 @@ async def create_dlt_pipeline(
             from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
 
             _repo = PipelineRepository(request.app.state.domain_db_pool.pool)
-            _existing_by_target = await _repo.list_by_target_table(target_table)
+            _target_for_collision = _resolve_target_table_for_db(
+                target_table,
+                create_request.target_catalog_name,
+                create_request.target_schema_name,
+                pipeline_name,
+            )
+            _existing_by_target = await _repo.list_by_target_table(_target_for_collision)
             if _existing_by_target:
                 _existing_name = _existing_by_target[0].get("pipeline_name", "unknown")
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=(
-                        f"A pipeline already exists for target asset '{target_table}': "
+                        f"A pipeline already exists for target asset '{_target_for_collision}': "
                         f"'{_existing_name}'. Use a different target_table or delete the existing pipeline."
                     ),
                 )
@@ -956,7 +1025,12 @@ async def create_dlt_pipeline(
             repo = PipelineRepository(request.app.state.domain_db_pool.pool)
             config = create_request.configuration.model_dump(by_alias=True)
             _source = config.get("pipelines.source_table", pipeline_name) or pipeline_name
-            _target = config.get("pipelines.target_table", pipeline_name) or pipeline_name
+            _target = _resolve_target_table_for_db(
+                config.get("pipelines.target_table", pipeline_name) or pipeline_name,
+                create_request.target_catalog_name,
+                create_request.target_schema_name,
+                pipeline_name,
+            )
             _keys = config.get("pipelines.keys", "") or ""
             _scd = config.get("pipelines.scd_type", "2") or "2"
             _cluster = create_request.cluster_config.model_dump() if create_request.cluster_config else None

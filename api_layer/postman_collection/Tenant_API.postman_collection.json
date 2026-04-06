@@ -12,11 +12,6 @@
       "description": "Base URL of the Delta Share API"
     },
     {
-      "key": "workspace_url",
-      "value": "https://adb-0000000000000000.0.azuredatabricks.net",
-      "description": "Databricks workspace URL"
-    },
-    {
       "key": "subscription_key",
       "value": "your-subscription-key",
       "description": "Azure API Management subscription key"
@@ -32,20 +27,19 @@
             "method": "GET",
             "header": [
               {
-                "key": "X-Workspace-URL",
-                "value": "{{workspace_url}}",
-                "description": "Databricks workspace URL"
-              },
-              {
-                "key": "Ocp-Apim-Subscription-Key",
+                "key": "Subscription-Key",
                 "value": "{{subscription_key}}",
-                "description": "Azure APIM subscription key"
+                "description": "API Management subscription key"
               }
             ],
             "url": {
-              "raw": "{{base_url}}/api/tenants",
-              "host": ["{{base_url}}"],
-              "path": ["api", "tenants"]
+              "raw": "{{base_url}}/tenants",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "tenants"
+              ]
             },
             "description": "List all active tenants (business lines) in the Delta Share platform."
           },
@@ -57,20 +51,20 @@
             "method": "GET",
             "header": [
               {
-                "key": "X-Workspace-URL",
-                "value": "{{workspace_url}}",
-                "description": "Databricks workspace URL"
-              },
-              {
-                "key": "Ocp-Apim-Subscription-Key",
+                "key": "Subscription-Key",
                 "value": "{{subscription_key}}",
-                "description": "Azure APIM subscription key"
+                "description": "API Management subscription key"
               }
             ],
             "url": {
-              "raw": "{{base_url}}/api/tenants/:tenant_name",
-              "host": ["{{base_url}}"],
-              "path": ["api", "tenants", ":tenant_name"],
+              "raw": "{{base_url}}/tenants/:tenant_name",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "tenants",
+                ":tenant_name"
+              ],
               "variable": [
                 {
                   "key": "tenant_name",
@@ -89,14 +83,9 @@
             "method": "POST",
             "header": [
               {
-                "key": "X-Workspace-URL",
-                "value": "{{workspace_url}}",
-                "description": "Databricks workspace URL"
-              },
-              {
-                "key": "Ocp-Apim-Subscription-Key",
+                "key": "Subscription-Key",
                 "value": "{{subscription_key}}",
-                "description": "Azure APIM subscription key"
+                "description": "API Management subscription key"
               },
               {
                 "key": "Content-Type",
@@ -108,9 +97,13 @@
               "raw": "{\n  \"tenant_name\": \"Acme Corporation\",\n  \"short_name\": \"ACME\",\n  \"requestor_email\": \"john.doe@jll.com\",\n  \"executive_team\": [\"vp.data@acme.com\", \"cto@acme.com\"],\n  \"configurator_team\": [\"data-eng-team@jll.com\", \"jane.smith@jll.com\"],\n  \"source_workspace_urls\": [\"https://adb-1234567890123456.7.azuredatabricks.net\"],\n  \"source_workspace_ids\": [\"1234567890123456\"]\n}"
             },
             "url": {
-              "raw": "{{base_url}}/api/tenants",
-              "host": ["{{base_url}}"],
-              "path": ["api", "tenants"]
+              "raw": "{{base_url}}/tenants",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "tenants"
+              ]
             },
             "description": "Create a new tenant (business line) in the Delta Share platform. Source workspace IDs are auto-extracted from URLs if not provided."
           },
@@ -122,14 +115,9 @@
             "method": "PUT",
             "header": [
               {
-                "key": "X-Workspace-URL",
-                "value": "{{workspace_url}}",
-                "description": "Databricks workspace URL"
-              },
-              {
-                "key": "Ocp-Apim-Subscription-Key",
+                "key": "Subscription-Key",
                 "value": "{{subscription_key}}",
-                "description": "Azure APIM subscription key"
+                "description": "API Management subscription key"
               },
               {
                 "key": "Content-Type",
@@ -141,9 +129,14 @@
               "raw": "{\n  \"short_name\": \"ACME-US\",\n  \"requestor_email\": \"new.owner@jll.com\",\n  \"executive_team\": [\"new.vp@acme.com\"],\n  \"configurator_team\": [\"updated-team@jll.com\"],\n  \"source_workspace_urls\": [\"https://adb-9876543210987654.3.azuredatabricks.net\"],\n  \"source_workspace_ids\": [\"9876543210987654\"]\n}"
             },
             "url": {
-              "raw": "{{base_url}}/api/tenants/:tenant_name",
-              "host": ["{{base_url}}"],
-              "path": ["api", "tenants", ":tenant_name"],
+              "raw": "{{base_url}}/tenants/:tenant_name",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "tenants",
+                ":tenant_name"
+              ],
               "variable": [
                 {
                   "key": "tenant_name",
@@ -162,20 +155,20 @@
             "method": "DELETE",
             "header": [
               {
-                "key": "X-Workspace-URL",
-                "value": "{{workspace_url}}",
-                "description": "Databricks workspace URL"
-              },
-              {
-                "key": "Ocp-Apim-Subscription-Key",
+                "key": "Subscription-Key",
                 "value": "{{subscription_key}}",
-                "description": "Azure APIM subscription key"
+                "description": "API Management subscription key"
               }
             ],
             "url": {
-              "raw": "{{base_url}}/api/tenants/:tenant_name",
-              "host": ["{{base_url}}"],
-              "path": ["api", "tenants", ":tenant_name"],
+              "raw": "{{base_url}}/tenants/:tenant_name",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "tenants",
+                ":tenant_name"
+              ],
               "variable": [
                 {
                   "key": "tenant_name",
@@ -199,20 +192,21 @@
             "method": "GET",
             "header": [
               {
-                "key": "X-Workspace-URL",
-                "value": "{{workspace_url}}",
-                "description": "Databricks workspace URL"
-              },
-              {
-                "key": "Ocp-Apim-Subscription-Key",
+                "key": "Subscription-Key",
                 "value": "{{subscription_key}}",
-                "description": "Azure APIM subscription key"
+                "description": "API Management subscription key"
               }
             ],
             "url": {
-              "raw": "{{base_url}}/api/tenants/:tenant_name/regions",
-              "host": ["{{base_url}}"],
-              "path": ["api", "tenants", ":tenant_name", "regions"],
+              "raw": "{{base_url}}/tenants/:tenant_name/regions",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "tenants",
+                ":tenant_name",
+                "regions"
+              ],
               "variable": [
                 {
                   "key": "tenant_name",
@@ -231,14 +225,9 @@
             "method": "POST",
             "header": [
               {
-                "key": "X-Workspace-URL",
-                "value": "{{workspace_url}}",
-                "description": "Databricks workspace URL"
-              },
-              {
-                "key": "Ocp-Apim-Subscription-Key",
+                "key": "Subscription-Key",
                 "value": "{{subscription_key}}",
-                "description": "Azure APIM subscription key"
+                "description": "API Management subscription key"
               },
               {
                 "key": "Content-Type",
@@ -250,9 +239,15 @@
               "raw": "{\n  \"region\": \"AM\",\n  \"workspace_url\": \"https://adb-1234567890123456.7.azuredatabricks.net\"\n}"
             },
             "url": {
-              "raw": "{{base_url}}/api/tenants/:tenant_name/regions",
-              "host": ["{{base_url}}"],
-              "path": ["api", "tenants", ":tenant_name", "regions"],
+              "raw": "{{base_url}}/tenants/:tenant_name/regions",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "tenants",
+                ":tenant_name",
+                "regions"
+              ],
               "variable": [
                 {
                   "key": "tenant_name",
@@ -271,14 +266,9 @@
             "method": "PUT",
             "header": [
               {
-                "key": "X-Workspace-URL",
-                "value": "{{workspace_url}}",
-                "description": "Databricks workspace URL"
-              },
-              {
-                "key": "Ocp-Apim-Subscription-Key",
+                "key": "Subscription-Key",
                 "value": "{{subscription_key}}",
-                "description": "Azure APIM subscription key"
+                "description": "API Management subscription key"
               },
               {
                 "key": "Content-Type",
@@ -290,9 +280,16 @@
               "raw": "{\n  \"workspace_url\": \"https://adb-9876543210987654.3.azuredatabricks.net\"\n}"
             },
             "url": {
-              "raw": "{{base_url}}/api/tenants/:tenant_name/regions/:region",
-              "host": ["{{base_url}}"],
-              "path": ["api", "tenants", ":tenant_name", "regions", ":region"],
+              "raw": "{{base_url}}/tenants/:tenant_name/regions/:region",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "tenants",
+                ":tenant_name",
+                "regions",
+                ":region"
+              ],
               "variable": [
                 {
                   "key": "tenant_name",
@@ -316,20 +313,22 @@
             "method": "DELETE",
             "header": [
               {
-                "key": "X-Workspace-URL",
-                "value": "{{workspace_url}}",
-                "description": "Databricks workspace URL"
-              },
-              {
-                "key": "Ocp-Apim-Subscription-Key",
+                "key": "Subscription-Key",
                 "value": "{{subscription_key}}",
-                "description": "Azure APIM subscription key"
+                "description": "API Management subscription key"
               }
             ],
             "url": {
-              "raw": "{{base_url}}/api/tenants/:tenant_name/regions/:region",
-              "host": ["{{base_url}}"],
-              "path": ["api", "tenants", ":tenant_name", "regions", ":region"],
+              "raw": "{{base_url}}/tenants/:tenant_name/regions/:region",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "tenants",
+                ":tenant_name",
+                "regions",
+                ":region"
+              ],
               "variable": [
                 {
                   "key": "tenant_name",
@@ -358,20 +357,21 @@
             "method": "GET",
             "header": [
               {
-                "key": "X-Workspace-URL",
-                "value": "{{workspace_url}}",
-                "description": "Databricks workspace URL"
-              },
-              {
-                "key": "Ocp-Apim-Subscription-Key",
+                "key": "Subscription-Key",
                 "value": "{{subscription_key}}",
-                "description": "Azure APIM subscription key"
+                "description": "API Management subscription key"
               }
             ],
             "url": {
-              "raw": "{{base_url}}/api/tenants/:tenant_name/projects",
-              "host": ["{{base_url}}"],
-              "path": ["api", "tenants", ":tenant_name", "projects"],
+              "raw": "{{base_url}}/tenants/:tenant_name/projects",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "tenants",
+                ":tenant_name",
+                "projects"
+              ],
               "variable": [
                 {
                   "key": "tenant_name",
@@ -390,20 +390,22 @@
             "method": "GET",
             "header": [
               {
-                "key": "X-Workspace-URL",
-                "value": "{{workspace_url}}",
-                "description": "Databricks workspace URL"
-              },
-              {
-                "key": "Ocp-Apim-Subscription-Key",
+                "key": "Subscription-Key",
                 "value": "{{subscription_key}}",
-                "description": "Azure APIM subscription key"
+                "description": "API Management subscription key"
               }
             ],
             "url": {
-              "raw": "{{base_url}}/api/tenants/:tenant_name/projects/:project_name",
-              "host": ["{{base_url}}"],
-              "path": ["api", "tenants", ":tenant_name", "projects", ":project_name"],
+              "raw": "{{base_url}}/tenants/:tenant_name/projects/:project_name",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "tenants",
+                ":tenant_name",
+                "projects",
+                ":project_name"
+              ],
               "variable": [
                 {
                   "key": "tenant_name",
@@ -427,14 +429,9 @@
             "method": "POST",
             "header": [
               {
-                "key": "X-Workspace-URL",
-                "value": "{{workspace_url}}",
-                "description": "Databricks workspace URL"
-              },
-              {
-                "key": "Ocp-Apim-Subscription-Key",
+                "key": "Subscription-Key",
                 "value": "{{subscription_key}}",
-                "description": "Azure APIM subscription key"
+                "description": "API Management subscription key"
               },
               {
                 "key": "Content-Type",
@@ -446,9 +443,15 @@
               "raw": "{\n  \"project_name\": \"Q1 Financial Reporting\",\n  \"description\": \"Quarterly financial data share for Acme Corp analytics team\",\n  \"client\": \"Acme Corporation\",\n  \"requestor_email\": \"john.doe@jll.com\",\n  \"approver\": [\"manager@jll.com\", \"director@jll.com\"],\n  \"configurator\": [\"data.engineer@jll.com\"]\n}"
             },
             "url": {
-              "raw": "{{base_url}}/api/tenants/:tenant_name/projects",
-              "host": ["{{base_url}}"],
-              "path": ["api", "tenants", ":tenant_name", "projects"],
+              "raw": "{{base_url}}/tenants/:tenant_name/projects",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "tenants",
+                ":tenant_name",
+                "projects"
+              ],
               "variable": [
                 {
                   "key": "tenant_name",
@@ -467,14 +470,9 @@
             "method": "PUT",
             "header": [
               {
-                "key": "X-Workspace-URL",
-                "value": "{{workspace_url}}",
-                "description": "Databricks workspace URL"
-              },
-              {
-                "key": "Ocp-Apim-Subscription-Key",
+                "key": "Subscription-Key",
                 "value": "{{subscription_key}}",
-                "description": "Azure APIM subscription key"
+                "description": "API Management subscription key"
               },
               {
                 "key": "Content-Type",
@@ -486,9 +484,16 @@
               "raw": "{\n  \"description\": \"Updated project scope to include EMEA regions\",\n  \"requestor_email\": \"new.lead@jll.com\",\n  \"approver\": [\"senior.manager@jll.com\"],\n  \"configurator\": [\"data.engineer@jll.com\", \"devops@jll.com\"]\n}"
             },
             "url": {
-              "raw": "{{base_url}}/api/tenants/:tenant_name/projects/:project_name",
-              "host": ["{{base_url}}"],
-              "path": ["api", "tenants", ":tenant_name", "projects", ":project_name"],
+              "raw": "{{base_url}}/tenants/:tenant_name/projects/:project_name",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "tenants",
+                ":tenant_name",
+                "projects",
+                ":project_name"
+              ],
               "variable": [
                 {
                   "key": "tenant_name",
@@ -512,20 +517,22 @@
             "method": "DELETE",
             "header": [
               {
-                "key": "X-Workspace-URL",
-                "value": "{{workspace_url}}",
-                "description": "Databricks workspace URL"
-              },
-              {
-                "key": "Ocp-Apim-Subscription-Key",
+                "key": "Subscription-Key",
                 "value": "{{subscription_key}}",
-                "description": "Azure APIM subscription key"
+                "description": "API Management subscription key"
               }
             ],
             "url": {
-              "raw": "{{base_url}}/api/tenants/:tenant_name/projects/:project_name",
-              "host": ["{{base_url}}"],
-              "path": ["api", "tenants", ":tenant_name", "projects", ":project_name"],
+              "raw": "{{base_url}}/tenants/:tenant_name/projects/:project_name",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "tenants",
+                ":tenant_name",
+                "projects",
+                ":project_name"
+              ],
               "variable": [
                 {
                   "key": "tenant_name",

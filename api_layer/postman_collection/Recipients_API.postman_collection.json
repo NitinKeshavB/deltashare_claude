@@ -34,15 +34,20 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           }
         ],
         "url": {
-          "raw": "{{base_url}}/api/recipients/:recipient_name",
-          "host": ["{{base_url}}"],
-          "path": ["api", "recipients", ":recipient_name"],
+          "raw": "{{base_url}}/recipients/:recipient_name",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "recipients",
+            ":recipient_name"
+          ],
           "variable": [
             {
               "key": "recipient_name",
@@ -66,15 +71,19 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           }
         ],
         "url": {
-          "raw": "{{base_url}}/api/recipients?prefix=acme&page_size=50",
-          "host": ["{{base_url}}"],
-          "path": ["api", "recipients"],
+          "raw": "{{base_url}}/recipients?prefix=acme&page_size=50",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "recipients"
+          ],
           "query": [
             {
               "key": "prefix",
@@ -103,15 +112,20 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           }
         ],
         "url": {
-          "raw": "{{base_url}}/api/recipients/:recipient_name",
-          "host": ["{{base_url}}"],
-          "path": ["api", "recipients", ":recipient_name"],
+          "raw": "{{base_url}}/recipients/:recipient_name",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "recipients",
+            ":recipient_name"
+          ],
           "variable": [
             {
               "key": "recipient_name",
@@ -135,15 +149,21 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           }
         ],
         "url": {
-          "raw": "{{base_url}}/api/recipients/d2d/:recipient_name?recipient_identifier=azure:westus:12345678-abcd-efgh-ijkl-123456789abc&description=D2D recipient for Acme Corp&sharing_code=optional-sharing-code",
-          "host": ["{{base_url}}"],
-          "path": ["api", "recipients", "d2d", ":recipient_name"],
+          "raw": "{{base_url}}/recipients/d2d/:recipient_name?recipient_identifier=azure:westus:12345678-abcd-efgh-ijkl-123456789abc&description=D2D recipient for Acme Corp&sharing_code=optional-sharing-code",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "recipients",
+            "d2d",
+            ":recipient_name"
+          ],
           "query": [
             {
               "key": "recipient_identifier",
@@ -184,15 +204,21 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           }
         ],
         "url": {
-          "raw": "{{base_url}}/api/recipients/d2o/:recipient_name?description=External client for open sharing&ip_access_list=192.168.1.1,10.0.0.0/24",
-          "host": ["{{base_url}}"],
-          "path": ["api", "recipients", "d2o", ":recipient_name"],
+          "raw": "{{base_url}}/recipients/d2o/:recipient_name?description=External client for open sharing&ip_access_list=192.168.1.1,10.0.0.0/24",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "recipients",
+            "d2o",
+            ":recipient_name"
+          ],
           "query": [
             {
               "key": "description",
@@ -228,15 +254,22 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           }
         ],
         "url": {
-          "raw": "{{base_url}}/api/recipients/:recipient_name/tokens/rotate",
-          "host": ["{{base_url}}"],
-          "path": ["api", "recipients", ":recipient_name", "tokens", "rotate"],
+          "raw": "{{base_url}}/recipients/:recipient_name/tokens/rotate",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "recipients",
+            ":recipient_name",
+            "tokens",
+            "rotate"
+          ],
           "variable": [
             {
               "key": "recipient_name",
@@ -260,15 +293,22 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           }
         ],
         "url": {
-          "raw": "{{base_url}}/api/recipients/:recipient_name/ipaddress/add?ip_access_list=10.0.1.0/24,172.16.0.5",
-          "host": ["{{base_url}}"],
-          "path": ["api", "recipients", ":recipient_name", "ipaddress", "add"],
+          "raw": "{{base_url}}/recipients/:recipient_name/ipaddress/add?ip_access_list=10.0.1.0/24,172.16.0.5",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "recipients",
+            ":recipient_name",
+            "ipaddress",
+            "add"
+          ],
           "query": [
             {
               "key": "ip_access_list",
@@ -299,15 +339,22 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           }
         ],
         "url": {
-          "raw": "{{base_url}}/api/recipients/:recipient_name/ipaddress/revoke?ip_access_list=172.16.0.5",
-          "host": ["{{base_url}}"],
-          "path": ["api", "recipients", ":recipient_name", "ipaddress", "revoke"],
+          "raw": "{{base_url}}/recipients/:recipient_name/ipaddress/revoke?ip_access_list=172.16.0.5",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "recipients",
+            ":recipient_name",
+            "ipaddress",
+            "revoke"
+          ],
           "query": [
             {
               "key": "ip_access_list",
@@ -338,15 +385,22 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           }
         ],
         "url": {
-          "raw": "{{base_url}}/api/recipients/:recipient_name/description/update?description=Updated description for external client",
-          "host": ["{{base_url}}"],
-          "path": ["api", "recipients", ":recipient_name", "description", "update"],
+          "raw": "{{base_url}}/recipients/:recipient_name/description/update?description=Updated description for external client",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "recipients",
+            ":recipient_name",
+            "description",
+            "update"
+          ],
           "query": [
             {
               "key": "description",
@@ -377,15 +431,22 @@
             "description": "Databricks workspace URL"
           },
           {
-            "key": "Ocp-Apim-Subscription-Key",
+            "key": "Subscription-Key",
             "value": "{{subscription_key}}",
-            "description": "Azure APIM subscription key"
+            "description": "API Management subscription key"
           }
         ],
         "url": {
-          "raw": "{{base_url}}/api/recipients/:recipient_name/expiration_time/update?expiration_time=2027-12-31T23:59:59Z",
-          "host": ["{{base_url}}"],
-          "path": ["api", "recipients", ":recipient_name", "expiration_time", "update"],
+          "raw": "{{base_url}}/recipients/:recipient_name/expiration_time/update?expiration_time=2027-12-31T23:59:59Z",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "recipients",
+            ":recipient_name",
+            "expiration_time",
+            "update"
+          ],
           "query": [
             {
               "key": "expiration_time",
