@@ -11,11 +11,15 @@ import base64
 import html as html_module
 from datetime import datetime
 from datetime import timezone
+from typing import TYPE_CHECKING
 from typing import Any
 from typing import Dict
 from typing import List
 from typing import Optional
 from typing import Tuple
+
+if TYPE_CHECKING:
+    from dbrx_api.settings import Settings
 from uuid import UUID
 from uuid import uuid4
 
@@ -27,39 +31,79 @@ logger = get_module_logger(__name__)
 SENDER_EMAIL = "deltashare-noreply@jll.com"
 SENDER_NAME = "JLL Delta Share"
 
+# Match ``Settings`` validation aliases + common Azure App Service / container variants.
+_ENABLE_NOTIFICATION_ENV_KEYS = (
+    "ENABLE_NOTIFICATIONS",
+    "enable_notifications",
+    "APPSETTING_ENABLE_NOTIFICATIONS",
+)
+_SENDGRID_ENV_KEYS = (
+    "SENDGRID_API_KEY",
+    "sendgrid_api_key",
+    "APPSETTING_SENDGRID_API_KEY",
+)
 
-def notifications_runtime_flags() -> Dict[str, Any]:
+
+def _first_os_env_value(*keys: str) -> Optional[str]:
+    import os
+
+    for key in keys:
+        if key in os.environ:
+            return os.environ.get(key)
+    return None
+
+
+def notifications_runtime_flags(settings: Optional["Settings"] = None) -> Dict[str, Any]:
     """Snapshot of notification-related config for diagnostics and logging (no secrets).
 
-    ``enable_notifications_effective`` is true only when ``ENABLE_NOTIFICATIONS`` is set in the
-    environment to a truthy value (``true``, ``1``, ``yes``); Settings / lowercase env are not used
-    for that flag (but ``enable_notifications_settings`` still reports Settings for diagnostics).
+    ``enable_notifications_effective`` is true when either:
+
+    - ``ENABLE_NOTIFICATIONS``, ``enable_notifications``, or ``APPSETTING_ENABLE_NOTIFICATIONS`` is
+      set in the **process environment** to a truthy value (``true``, ``1``, ``yes``, ``on``), or
+    - ``Settings.enable_notifications`` is true (from ``api_layer/.env`` via pydantic-settings, or
+      from env vars that pydantic reads — **note:** values read only from the ``.env`` file are not
+      injected into ``os.environ``, so the env-only snapshot fields below can be false while
+      settings is true during local dev).
+
+    When ``settings`` is provided (e.g. from the queue worker), it avoids a second ``Settings()``
+    load and matches the same values that process already validated.
 
     Returns JSON-serializable primitives only.
     """
     import os
 
-    env_raw = os.environ.get("ENABLE_NOTIFICATIONS")
-    env_effective = (env_raw or "").strip().lower() in ("true", "1", "yes")
-    effective_enabled = env_effective
+    env_upper = os.environ.get("ENABLE_NOTIFICATIONS")
+    env_lower = os.environ.get("enable_notifications")
+    env_appsetting = os.environ.get("APPSETTING_ENABLE_NOTIFICATIONS")
+    env_raw = _first_os_env_value(*_ENABLE_NOTIFICATION_ENV_KEYS)
+    env_effective = (env_raw or "").strip().lower() in ("true", "1", "yes", "on")
 
     settings_notifications: Optional[bool] = None
     settings_sendgrid_configured = False
     settings_notification_from: Optional[str] = None
     settings_load_error: Optional[str] = None
-    try:
-        from dbrx_api.settings import Settings
+    if settings is not None:
+        settings_notifications = bool(settings.enable_notifications)
+        settings_sendgrid_configured = bool(settings.sendgrid_api_key)
+        settings_notification_from = settings.notification_from_email
+    else:
+        try:
+            from dbrx_api.settings import Settings as SettingsCls
 
-        _s = Settings()
-        settings_notifications = bool(_s.enable_notifications)
-        settings_sendgrid_configured = bool(_s.sendgrid_api_key)
-        settings_notification_from = _s.notification_from_email
-    except Exception as ex:
-        settings_load_error = f"{type(ex).__name__}: {ex}"
+            _s = SettingsCls()
+            settings_notifications = bool(_s.enable_notifications)
+            settings_sendgrid_configured = bool(_s.sendgrid_api_key)
+            settings_notification_from = _s.notification_from_email
+        except Exception as ex:
+            settings_load_error = f"{type(ex).__name__}: {ex}"
 
-    env_lower_present = os.environ.get("enable_notifications") is not None
+    effective_enabled = env_effective or bool(settings_notifications)
 
-    sg_env = bool(os.environ.get("SENDGRID_API_KEY") or os.environ.get("sendgrid_api_key"))
+    env_lower_present = env_lower is not None
+    env_appsetting_present = env_appsetting is not None
+
+    sg_raw = _first_os_env_value(*_SENDGRID_ENV_KEYS)
+    sg_env = bool((sg_raw or "").strip())
     effective_sendgrid = sg_env or settings_sendgrid_configured
 
     from_resolved = SENDER_EMAIL
@@ -70,8 +114,9 @@ def notifications_runtime_flags() -> Dict[str, Any]:
         from_resolved = _cfg
 
     return {
-        "enable_notifications_env_upper_set": env_raw is not None,
+        "enable_notifications_env_upper_set": env_upper is not None,
         "enable_notifications_env_lower_set": env_lower_present,
+        "enable_notifications_env_appsetting_set": env_appsetting_present,
         "enable_notifications_env_raw": env_raw,
         "enable_notifications_env_effective": env_effective,
         "enable_notifications_settings": settings_notifications,
@@ -79,6 +124,7 @@ def notifications_runtime_flags() -> Dict[str, Any]:
         "settings_load_error": settings_load_error,
         "sendgrid_key_env_SENDGRID_API_KEY": bool(os.environ.get("SENDGRID_API_KEY")),
         "sendgrid_key_env_sendgrid_api_key": bool(os.environ.get("sendgrid_api_key")),
+        "sendgrid_key_env_APPSETTING_SENDGRID_API_KEY": bool(os.environ.get("APPSETTING_SENDGRID_API_KEY")),
         "sendgrid_key_settings_configured": settings_sendgrid_configured,
         "sendgrid_configured_effective": effective_sendgrid,
         "notification_from_email_resolved": from_resolved,

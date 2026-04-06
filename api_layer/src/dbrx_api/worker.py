@@ -68,14 +68,19 @@ async def main():
 
     from dbrx_api.workflow.email.email_service import notifications_runtime_flags
 
-    _nf = notifications_runtime_flags()
+    _nf = notifications_runtime_flags(settings)
     logger.info(
         "Worker notification and workflow config snapshot",
         enable_workflow=settings.enable_workflow,
         domain_db_configured=bool(settings.domain_db_connection_string),
         azure_queue_configured=bool(settings.azure_queue_connection_string),
         enable_notifications_effective=_nf["enable_notifications_effective"],
+        enable_notifications_settings=_nf["enable_notifications_settings"],
+        enable_notifications_env_raw=_nf["enable_notifications_env_raw"],
+        enable_notifications_env_appsetting_set=_nf["enable_notifications_env_appsetting_set"],
         sendgrid_configured_effective=_nf["sendgrid_configured_effective"],
+        sendgrid_key_settings_configured=_nf["sendgrid_key_settings_configured"],
+        settings_load_error=_nf["settings_load_error"],
         notification_from_email=_nf["notification_from_email_resolved"],
     )
 
@@ -118,7 +123,12 @@ async def main():
     try:
         from dbrx_api.workflow.queue.queue_consumer import start_queue_consumer
 
-        await start_queue_consumer(queue_client, db_pool, shutdown_event=shutdown_event)
+        await start_queue_consumer(
+            queue_client,
+            db_pool,
+            shutdown_event=shutdown_event,
+            settings=settings,
+        )
     finally:
         await db_pool.close()
         logger.info("Worker shut down cleanly")

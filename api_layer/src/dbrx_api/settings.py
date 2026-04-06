@@ -3,6 +3,8 @@
 from pathlib import Path
 from typing import Optional
 
+from pydantic import AliasChoices
+from pydantic import Field
 from pydantic_settings import BaseSettings
 from pydantic_settings import SettingsConfigDict
 
@@ -175,10 +177,24 @@ class Settings(BaseSettings):
     """From email address for notifications."""
 
     # SendGrid Settings
-    sendgrid_api_key: Optional[str] = None
+    sendgrid_api_key: Optional[str] = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "SENDGRID_API_KEY",
+            "sendgrid_api_key",
+            "APPSETTING_SENDGRID_API_KEY",
+        ),
+    )
     """SendGrid API key for email notifications."""
 
-    enable_notifications: bool = False
+    enable_notifications: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "ENABLE_NOTIFICATIONS",
+            "enable_notifications",
+            "APPSETTING_ENABLE_NOTIFICATIONS",
+        ),
+    )
     """Enable email notifications via SendGrid (disabled by default). When false, all outbound emails are suppressed."""
 
     allow_workflow_email_test: bool = False
