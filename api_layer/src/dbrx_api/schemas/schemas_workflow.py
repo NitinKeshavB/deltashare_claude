@@ -409,12 +409,20 @@ class EmailDiagnosticsResponse(BaseModel):
     NotificationsEnabledEffective: bool
     EnableNotificationsEnvUpperSet: bool
     EnableNotificationsEnvLowerSet: bool
+    EnableNotificationsEnvAppsettingSet: bool = Field(
+        default=False,
+        description="True when APPSETTING_ENABLE_NOTIFICATIONS is present in the process environment.",
+    )
     EnableNotificationsEnvRaw: Optional[str] = None
     EnableNotificationsEnvEffective: bool
     EnableNotificationsFromSettings: Optional[bool] = None
     SettingsLoadError: Optional[str] = None
     SendgridKeyEnvUpperSet: bool
     SendgridKeyEnvLowerSet: bool
+    SendgridKeyEnvAppsettingSet: bool = Field(
+        default=False,
+        description="True when APPSETTING_SENDGRID_API_KEY is present in the process environment.",
+    )
     SendgridKeySettingsConfigured: bool
     SendgridConfiguredEffective: bool
     NotificationFromEmailResolved: str

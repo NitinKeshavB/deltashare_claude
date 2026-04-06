@@ -223,7 +223,7 @@ async def _process_tenant_pack_message(body: dict, db_pool, queue_client, msg) -
         # Retryable errors: message stays in queue, becomes visible after timeout
 
 
-async def start_queue_consumer(queue_client, db_pool, shutdown_event=None):
+async def start_queue_consumer(queue_client, db_pool, shutdown_event=None, settings=None):
     """
     Start queue consumer for share pack and tenant pack provisioning.
 
@@ -239,11 +239,16 @@ async def start_queue_consumer(queue_client, db_pool, shutdown_event=None):
     logger.info("Share pack queue consumer started")
     from dbrx_api.workflow.email.email_service import notifications_runtime_flags
 
-    _nf = notifications_runtime_flags()
+    _nf = notifications_runtime_flags(settings)
     logger.info(
         "Queue consumer notification config snapshot",
         enable_notifications_effective=_nf["enable_notifications_effective"],
+        enable_notifications_settings=_nf["enable_notifications_settings"],
+        enable_notifications_env_raw=_nf["enable_notifications_env_raw"],
+        enable_notifications_env_appsetting_set=_nf["enable_notifications_env_appsetting_set"],
         sendgrid_configured_effective=_nf["sendgrid_configured_effective"],
+        sendgrid_key_settings_configured=_nf["sendgrid_key_settings_configured"],
+        settings_load_error=_nf["settings_load_error"],
         notification_from_email=_nf["notification_from_email_resolved"],
     )
 

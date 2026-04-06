@@ -890,7 +890,7 @@ async def workflow_email_diagnostics(
     """Return effective notification/SendGrid flags and queue presence (no secrets)."""
     from dbrx_api.workflow.email.email_service import notifications_runtime_flags
 
-    _flags = notifications_runtime_flags()
+    _flags = notifications_runtime_flags(settings)
     qc = getattr(request.app.state, "queue_client", None)
     q_count = 0
     q_ok = qc is not None
@@ -906,12 +906,14 @@ async def workflow_email_diagnostics(
         NotificationsEnabledEffective=bool(_flags["enable_notifications_effective"]),
         EnableNotificationsEnvUpperSet=_flags["enable_notifications_env_upper_set"],
         EnableNotificationsEnvLowerSet=_flags["enable_notifications_env_lower_set"],
+        EnableNotificationsEnvAppsettingSet=_flags["enable_notifications_env_appsetting_set"],
         EnableNotificationsEnvRaw=_flags["enable_notifications_env_raw"],
         EnableNotificationsEnvEffective=_flags["enable_notifications_env_effective"],
         EnableNotificationsFromSettings=_flags["enable_notifications_settings"],
         SettingsLoadError=_flags["settings_load_error"],
         SendgridKeyEnvUpperSet=_flags["sendgrid_key_env_SENDGRID_API_KEY"],
         SendgridKeyEnvLowerSet=_flags["sendgrid_key_env_sendgrid_api_key"],
+        SendgridKeyEnvAppsettingSet=_flags["sendgrid_key_env_APPSETTING_SENDGRID_API_KEY"],
         SendgridKeySettingsConfigured=_flags["sendgrid_key_settings_configured"],
         SendgridConfiguredEffective=_flags["sendgrid_configured_effective"],
         NotificationFromEmailResolved=str(_flags["notification_from_email_resolved"]),
