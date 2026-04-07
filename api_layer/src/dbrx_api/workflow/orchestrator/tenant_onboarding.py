@@ -284,6 +284,7 @@ async def process_tenant_onboarding(
             _created_project_ids,
             _updated_project_ids,
             _deleted_project_ids,
+            settings,
         )
     except Exception as e:
         # ── ROLLBACK: undo all DB changes made during this run ───────────
@@ -361,6 +362,7 @@ async def _execute_tenant_onboarding(
     _created_project_ids,
     _updated_project_ids,
     _deleted_project_ids,
+    settings: Optional["Settings"] = None,
 ):
     """Execute tenant onboarding DB operations with change tracking for rollback."""
 
