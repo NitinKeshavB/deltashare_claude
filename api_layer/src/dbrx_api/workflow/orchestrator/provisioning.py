@@ -7,10 +7,15 @@ Tracks all resources in database with rollback support.
 
 import asyncio
 import copy
+from typing import TYPE_CHECKING
 from typing import Any
 from typing import Dict
 from typing import List
+from typing import Optional
 from urllib.parse import urlparse
+
+if TYPE_CHECKING:
+    from dbrx_api.settings import Settings
 
 import requests
 from dbrx_api.dltshr.share import all_share_asset_fqns
@@ -2577,7 +2582,11 @@ def _scrub_removed_targets(
             sde["share_assets"] = _after
 
 
-async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
+async def provision_sharepack_new(
+    pool,
+    share_pack: Dict[str, Any],
+    settings: Optional["Settings"] = None,
+):
     """
     Provision a share pack using NEW strategy (create all entities from scratch).
 
@@ -3164,26 +3173,30 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                 deferred_token_ops, workspace_url, activation_token_entries, recipient_db_entries
             )
 
-        # Inject configurator_emails into recipient_db_entries for D2O activation email
-        _configurator_str = config.get("metadata", {}).get("configurator", "")
+        # Inject configurator_emails for D2O activation (metadata.configurator + DB project configurators)
+        from dbrx_api.workflow.email.sharepack_notifier import resolve_d2o_configurator_emails
+
+        _d2o_cfg_emails = await resolve_d2o_configurator_emails(pool, config.get("metadata") or {})
         logger.info(
-            f"D2O email injection: configurator='{_configurator_str}', "
+            f"D2O email injection: resolved {len(_d2o_cfg_emails)} configurator email(s), "
             f"recipient_db_entries={len(recipient_db_entries)}, "
             f"activation_tokens={len(activation_token_entries)}"
         )
-        if _configurator_str and recipient_db_entries:
-            _config_emails = [e.strip() for e in _configurator_str.split(",") if e.strip() and "@" in e]
-            if _config_emails:
-                for _re in recipient_db_entries:
-                    if not _re.get("configurator_emails"):
-                        _re["configurator_emails"] = _config_emails
+        if _d2o_cfg_emails and recipient_db_entries:
+            for _re in recipient_db_entries:
+                if not _re.get("configurator_emails"):
+                    _re["configurator_emails"] = list(_d2o_cfg_emails)
 
         # Persist activation tokens to DB after token ops
         if activation_token_entries:
             current_step = "Step 9/11: Persisting activation tokens to database"
             await tracker.update(current_step)
             _tids, _email_warns = await persist_activation_tokens_to_db(
-                activation_token_entries, recipient_db_entries, activation_token_repo, created_by
+                activation_token_entries,
+                recipient_db_entries,
+                activation_token_repo,
+                created_by,
+                settings=settings,
             )
             persisted_db_ids["activation_token_ids"].extend(_tids)
             token_warnings.extend(_email_warns)
@@ -3296,6 +3309,7 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                 "NEW",
                 all_warnings,
                 created_resources=created_resources,
+                settings=settings,
             )
         except Exception as email_err:
             logger.warning(f"Failed to send share pack email: {email_err}")
@@ -3326,7 +3340,11 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
 
                 if activation_token_entries and not persisted_db_ids["activation_token_ids"]:
                     _tids, _email_warns = await persist_activation_tokens_to_db(
-                        activation_token_entries, recipient_db_entries, activation_token_repo, created_by
+                        activation_token_entries,
+                        recipient_db_entries,
+                        activation_token_repo,
+                        created_by,
+                        settings=settings,
                     )
                     persisted_db_ids["activation_token_ids"].extend(_tids)
                     token_warnings.extend(_email_warns)
@@ -3353,6 +3371,7 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                     all_warnings,
                     error_message=str(e),
                     created_resources=created_resources,
+                    settings=settings,
                 )
             except Exception as notify_err:
                 logger.warning(
@@ -3374,6 +3393,7 @@ async def provision_sharepack_new(pool, share_pack: Dict[str, Any]):
                 "NEW",
                 [],
                 error_message=str(e),
+                settings=settings,
             )
         except Exception as notify_err:
             logger.warning(

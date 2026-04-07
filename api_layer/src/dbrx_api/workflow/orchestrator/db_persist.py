@@ -10,11 +10,15 @@ import json
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
+from typing import TYPE_CHECKING
 from typing import Any
 from typing import Dict
 from typing import List
 from typing import Optional
 from uuid import UUID
+
+if TYPE_CHECKING:
+    from dbrx_api.settings import Settings
 
 from dbrx_api.monitoring.structured_log import get_module_logger
 
@@ -222,6 +226,7 @@ async def persist_activation_tokens_to_db(
     recipient_db_entries: List[Dict[str, Any]],
     activation_token_repo: Any,
     created_by: str = "orchestrator",
+    settings: Optional["Settings"] = None,
 ) -> tuple:
     """Persist D2O activation token entries.
 
@@ -238,6 +243,7 @@ async def persist_activation_tokens_to_db(
         recipient_db_entries: Recipient db_entries (to resolve recipient_id)
         activation_token_repo: RecipientActivationTokenRepository instance
         created_by: Who triggered the operation (requestor email for share packs, 'api' for API)
+        settings: Optional merged Settings for D2O email / SendGrid (queue worker)
     """
     persisted_ids: List[UUID] = []
     email_warnings: List[str] = []
@@ -443,6 +449,7 @@ async def persist_activation_tokens_to_db(
                                     requestor=created_by,
                                     configurator_emails=_config_emails,
                                     activation_token_id=_entity_activation_token_id,
+                                    settings=settings,
                                 )
                                 _emailed_recipients.add(recipient_name)
                         except Exception as email_err:

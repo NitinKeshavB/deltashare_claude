@@ -56,17 +56,16 @@ def _first_os_env_value(*keys: str) -> Optional[str]:
 def notifications_runtime_flags(settings: Optional["Settings"] = None) -> Dict[str, Any]:
     """Snapshot of notification-related config for diagnostics and logging (no secrets).
 
-    ``enable_notifications_effective`` is true when either:
+    ``enable_notifications_effective`` is derived **only** from merged pydantic ``Settings``:
 
-    - ``ENABLE_NOTIFICATIONS``, ``enable_notifications``, or ``APPSETTING_ENABLE_NOTIFICATIONS`` is
-      set in the **process environment** to a truthy value (``true``, ``1``, ``yes``, ``on``), or
-    - ``Settings.enable_notifications`` is true (from ``api_layer/.env`` via pydantic-settings, or
-      from env vars that pydantic reads — **note:** values read only from the ``.env`` file are not
-      injected into ``os.environ``, so the env-only snapshot fields below can be false while
-      settings is true during local dev).
+    - When ``settings`` is passed (worker, FastAPI ``Depends(get_settings)``), it is
+      ``bool(settings.enable_notifications)`` (App Settings + ``.env`` + defaults already merged).
+    - When ``settings`` is omitted, a fresh ``Settings()`` is loaded; on success the effective flag
+      is ``bool(Settings.enable_notifications)``; on failure it is ``False`` and
+      ``settings_load_error`` is set.
 
-    When ``settings`` is provided (e.g. from the queue worker), it avoids a second ``Settings()``
-    load and matches the same values that process already validated.
+    Raw ``os.environ`` keys (``ENABLE_NOTIFICATIONS``, ``APPSETTING_*``, etc.) are still reported
+    in separate fields for Splunk/debug; they are **not** OR-ed into the effective boolean.
 
     Returns JSON-serializable primitives only.
     """
@@ -86,6 +85,7 @@ def notifications_runtime_flags(settings: Optional["Settings"] = None) -> Dict[s
         settings_notifications = bool(settings.enable_notifications)
         settings_sendgrid_configured = bool(settings.sendgrid_api_key)
         settings_notification_from = settings.notification_from_email
+        effective_enabled = bool(settings.enable_notifications)
     else:
         try:
             from dbrx_api.settings import Settings as SettingsCls
@@ -94,10 +94,10 @@ def notifications_runtime_flags(settings: Optional["Settings"] = None) -> Dict[s
             settings_notifications = bool(_s.enable_notifications)
             settings_sendgrid_configured = bool(_s.sendgrid_api_key)
             settings_notification_from = _s.notification_from_email
+            effective_enabled = bool(settings_notifications)
         except Exception as ex:
             settings_load_error = f"{type(ex).__name__}: {ex}"
-
-    effective_enabled = env_effective or bool(settings_notifications)
+            effective_enabled = False
 
     env_lower_present = env_lower is not None
     env_appsetting_present = env_appsetting is not None
@@ -161,8 +161,9 @@ async def send_email(
     notification_type: str = "GENERAL",
     related_entity_type: Optional[str] = None,
     related_entity_id: Optional[UUID] = None,
-    db_pool=None,
+    db_pool: Any = None,
     sendgrid_api_key: Optional[str] = None,
+    settings: Optional["Settings"] = None,
 ) -> bool:
     """Send email via SendGrid and log to deltashare.notifications.
 
@@ -176,13 +177,15 @@ async def send_email(
         related_entity_type: Entity type (share_pack, tenant_pack, etc.)
         related_entity_id: Entity UUID
         db_pool: DB pool for logging (optional)
+        sendgrid_api_key: Optional explicit API key (overrides env/settings)
+        settings: Optional merged Settings (worker / FastAPI); avoids redundant Settings() load
 
     Returns:
         True if sent, False if failed
     """
     import os
 
-    _flags = notifications_runtime_flags()
+    _flags = notifications_runtime_flags(settings)
     _notifications_enabled = bool(_flags["enable_notifications_effective"])
     if not _notifications_enabled:
         logger.warning(
@@ -198,8 +201,10 @@ async def send_email(
         )
         return False
 
-    # Priority: passed param > os.environ (Azure Web App)
-    api_key = sendgrid_api_key or os.environ.get("SENDGRID_API_KEY") or os.environ.get("sendgrid_api_key")
+    # Priority: passed param > process env (Azure) > explicit settings > fresh Settings()
+    api_key = sendgrid_api_key or _first_os_env_value(*_SENDGRID_ENV_KEYS)
+    if not api_key and settings is not None:
+        api_key = settings.sendgrid_api_key
     if not api_key:
         try:
             from dbrx_api.settings import Settings
@@ -222,9 +227,11 @@ async def send_email(
         )
         return False
 
-    # Resolve sender email: env var / Settings override the hardcoded default
+    # Resolve sender email: env var / merged settings / fresh Settings()
     if from_email == SENDER_EMAIL:
         _configured = os.environ.get("NOTIFICATION_FROM_EMAIL") or os.environ.get("notification_from_email")
+        if not _configured and settings is not None:
+            _configured = settings.notification_from_email
         if not _configured:
             try:
                 from dbrx_api.settings import Settings
@@ -335,7 +342,7 @@ async def send_email(
 # ── Email Builders ───────────────────────────────────────────────────────────
 
 
-def _build_row(label: str, value, is_alt: bool = False) -> str:
+def _build_row(label: str, value: Any, is_alt: bool = False) -> str:
     """Build a single table row with alternating background."""
     bg = "#f8f9fa" if is_alt else "#ffffff"
     return (

@@ -964,6 +964,7 @@ async def workflow_email_test(
         html_body,
         notification_type="GENERAL",
         db_pool=pool,
+        settings=settings,
     )
     msg = (
         "Email accepted by SendGrid (check logs and deltashare.notifications if DB logging is enabled)."
@@ -1506,6 +1507,7 @@ async def _do_tenant_onboarding(
 async def upload_tenant_onboarding(
     request: Request,
     file: UploadFile = File(..., description="Tenant onboarding YAML file"),
+    settings: Settings = Depends(get_settings),
 ):
     """Upload a tenant onboarding YAML and enqueue it for processing.
 
@@ -1678,7 +1680,12 @@ async def upload_tenant_onboarding(
         try:
             from dbrx_api.workflow.orchestrator.tenant_onboarding import process_tenant_onboarding
 
-            await process_tenant_onboarding(pool=db_pool.pool, config=parsed, tenant_pack_id=tenant_pack_id)
+            await process_tenant_onboarding(
+                pool=db_pool.pool,
+                config=parsed,
+                tenant_pack_id=tenant_pack_id,
+                settings=settings,
+            )
         except Exception as sync_err:
             logger.opt(exception=True).error(f"Sync tenant onboarding failed: {sync_err}")
             if db_pool:

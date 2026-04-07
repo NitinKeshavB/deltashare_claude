@@ -301,6 +301,7 @@ async def _send_d2o_activation_email(
             configurator_emails=configurator_emails,
             activation_token_id=activation_token_id,
             sendgrid_api_key=sg_key,
+            settings=getattr(request.app.state, "settings", None),
         )
     except Exception as e:
         logger.debug(f"D2O activation email skipped for '{recipient_name}': {e}")

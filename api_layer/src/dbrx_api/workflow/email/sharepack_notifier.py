@@ -7,6 +7,7 @@ after each provisioning run completes or fails.
 
 import json
 import os
+from typing import TYPE_CHECKING
 from typing import Any
 from typing import Dict
 from typing import List
@@ -14,6 +15,9 @@ from typing import Optional
 from typing import Tuple
 from typing import cast
 from uuid import UUID
+
+if TYPE_CHECKING:
+    from dbrx_api.settings import Settings
 
 from dbrx_api.monitoring.structured_log import get_module_logger
 
@@ -105,6 +109,13 @@ async def _resolve_db_configurator_emails(pool: Any, metadata: Dict[str, Any]) -
         return []
 
 
+async def resolve_d2o_configurator_emails(pool: Any, metadata: Dict[str, Any]) -> List[str]:
+    """Configurator addresses for D2O activation emails (YAML ``metadata.configurator`` + DB project)."""
+    meta_cfg = _emails_from_metadata_field(metadata.get("configurator"))
+    db_cfg = await _resolve_db_configurator_emails(pool, metadata)
+    return _dedupe_emails_preserve_order(meta_cfg + db_cfg)
+
+
 def _notification_labels(status: str, warnings: List[str]) -> Tuple[str, str]:
     """Map provisioning outcome to (email_status, notification_type)."""
     if status == "FAILED":
@@ -131,11 +142,17 @@ def _result_data_for_email(
     return result_data
 
 
-def _resolve_sendgrid_api_key() -> Optional[str]:
-    """Return SendGrid API key from environment or Settings."""
-    key = os.environ.get("SENDGRID_API_KEY") or os.environ.get("sendgrid_api_key")
+def _resolve_sendgrid_api_key(settings: Optional["Settings"] = None) -> Optional[str]:
+    """Return SendGrid API key from environment, optional merged Settings, or fresh Settings()."""
+    key = (
+        os.environ.get("SENDGRID_API_KEY")
+        or os.environ.get("sendgrid_api_key")
+        or os.environ.get("APPSETTING_SENDGRID_API_KEY")
+    )
     if key:
         return key
+    if settings is not None and settings.sendgrid_api_key:
+        return cast(Optional[str], settings.sendgrid_api_key)
     try:
         from dbrx_api.settings import Settings
 
@@ -153,6 +170,7 @@ async def _send_share_pack_email_dispatch(
     html: str,
     yaml_bytes: bytes,
     share_pack_id: Any,
+    settings: Optional["Settings"] = None,
 ) -> bool:
     """Invoke ``send_email`` for a share pack attachment; return whether it was sent."""
     from dbrx_api.workflow.email.email_service import send_email
@@ -171,7 +189,8 @@ async def _send_share_pack_email_dispatch(
         related_entity_type="share_pack",
         related_entity_id=UUID(str(share_pack_id)) if share_pack_id else None,
         db_pool=pool,
-        sendgrid_api_key=_resolve_sendgrid_api_key(),
+        sendgrid_api_key=_resolve_sendgrid_api_key(settings),
+        settings=settings,
     )
     if not sent:
         logger.warning(
@@ -191,6 +210,7 @@ async def notify_sharepack_result(
     warnings: List[str],
     error_message: str = "",
     created_resources: Optional[Dict[str, Any]] = None,
+    settings: Optional["Settings"] = None,
 ) -> bool:
     """Email requestor/configurators after provisioning; return True if SendGrid accepted."""
     try:
@@ -249,6 +269,7 @@ async def notify_sharepack_result(
             html,
             yaml_bytes,
             share_pack_id,
+            settings=settings,
         )
 
     except Exception as e:

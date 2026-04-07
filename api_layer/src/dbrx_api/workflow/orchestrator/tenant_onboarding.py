@@ -7,11 +7,15 @@ Creates/updates tenants, tenant_regions, and projects.
 
 import json
 import re
+from typing import TYPE_CHECKING
 from typing import Any
 from typing import Dict
 from typing import Optional
 from uuid import UUID
 from uuid import uuid4
+
+if TYPE_CHECKING:
+    from dbrx_api.settings import Settings
 
 from dbrx_api.monitoring.structured_log import get_module_logger
 
@@ -22,6 +26,7 @@ async def process_tenant_onboarding(
     pool,
     config: Dict[str, Any],
     tenant_pack_id: Optional[UUID] = None,
+    settings: Optional["Settings"] = None,
 ) -> Dict[str, Any]:
     """Process tenant onboarding configuration.
 
@@ -33,6 +38,7 @@ async def process_tenant_onboarding(
         pool: asyncpg connection pool
         config: Parsed tenant onboarding YAML config dict
         tenant_pack_id: Optional tenant pack ID for status tracking
+        settings: Optional merged Settings for notifications (queue worker / API)
 
     Returns:
         Dict with results (tenant_id, counts, warnings)
@@ -567,7 +573,7 @@ async def _execute_tenant_onboarding(
         # Step 1: Check notifications enabled (same resolution as send_email)
         from dbrx_api.workflow.email.email_service import notifications_runtime_flags
 
-        _nf = notifications_runtime_flags()
+        _nf = notifications_runtime_flags(settings)
         _notif_enabled = bool(_nf["enable_notifications_effective"])
         if not _notif_enabled:
             _email_result = "NOTIFICATIONS_DISABLED"
@@ -642,6 +648,7 @@ async def _execute_tenant_onboarding(
                         related_entity_id=tenant_pack_id,
                         db_pool=pool,
                         sendgrid_api_key=_sg_key,
+                        settings=settings,
                     )
                     _email_result = "SENT" if sent else "SEND_FAILED"
                     logger.info(

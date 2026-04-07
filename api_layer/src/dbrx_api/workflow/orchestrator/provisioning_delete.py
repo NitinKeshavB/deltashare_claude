@@ -15,6 +15,7 @@ Order: pipelines -> shares -> recipients.
 """
 
 import json
+from typing import TYPE_CHECKING
 from typing import Any
 from typing import Dict
 from typing import List
@@ -22,6 +23,9 @@ from typing import Optional
 from typing import Set
 from typing import Tuple
 from uuid import UUID
+
+if TYPE_CHECKING:
+    from dbrx_api.settings import Settings
 
 from dbrx_api.dltshr.recipient import delete_recipient
 from dbrx_api.dltshr.recipient import get_recipients
@@ -892,7 +896,11 @@ def _build_delete_summary(
     return summary
 
 
-async def provision_sharepack_delete(pool: Any, share_pack: Dict[str, Any]) -> None:
+async def provision_sharepack_delete(
+    pool: Any,
+    share_pack: Dict[str, Any],
+    settings: Optional["Settings"] = None,
+) -> None:
     """
     Provision a share pack using DELETE strategy (name-only config).
 
@@ -989,7 +997,14 @@ async def provision_sharepack_delete(pool: Any, share_pack: Dict[str, Any]) -> N
         try:
             from dbrx_api.workflow.email.sharepack_notifier import notify_sharepack_result
 
-            await notify_sharepack_result(pool, share_pack, "COMPLETED", "DELETE", [])
+            await notify_sharepack_result(
+                pool,
+                share_pack,
+                "COMPLETED",
+                "DELETE",
+                [],
+                settings=settings,
+            )
         except Exception as email_err:
             logger.warning(f"Failed to send share pack DELETE email: {email_err}")
 
@@ -999,7 +1014,15 @@ async def provision_sharepack_delete(pool: Any, share_pack: Dict[str, Any]) -> N
         try:
             from dbrx_api.workflow.email.sharepack_notifier import notify_sharepack_result
 
-            await notify_sharepack_result(pool, share_pack, "FAILED", "DELETE", [], error_message=str(e))
+            await notify_sharepack_result(
+                pool,
+                share_pack,
+                "FAILED",
+                "DELETE",
+                [],
+                error_message=str(e),
+                settings=settings,
+            )
         except Exception as notify_err:
             logger.warning(
                 "Failed to send share pack DELETE failure email: {}",
