@@ -7,6 +7,7 @@ Creates/updates tenants, tenant_regions, and projects.
 
 import json
 import re
+import traceback
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import Dict
@@ -284,7 +285,7 @@ async def process_tenant_onboarding(
             _created_project_ids,
             _updated_project_ids,
             _deleted_project_ids,
-            settings,
+            app_settings=settings,
         )
     except Exception as e:
         # ── ROLLBACK: undo all DB changes made during this run ───────────
@@ -362,9 +363,14 @@ async def _execute_tenant_onboarding(
     _created_project_ids,
     _updated_project_ids,
     _deleted_project_ids,
-    settings: Optional["Settings"] = None,
+    *,
+    app_settings: Optional["Settings"] = None,
 ):
-    """Execute tenant onboarding DB operations with change tracking for rollback."""
+    """Execute tenant onboarding DB operations with change tracking for rollback.
+
+    ``app_settings`` is keyword-only so a positional-argument mismatch cannot shift
+    values onto the wrong parameter (which previously surfaced as confusing email errors).
+    """
 
     # ── Process regions ──────────────────────────────────────────────────
     regions_created = 0
@@ -575,7 +581,7 @@ async def _execute_tenant_onboarding(
         # Step 1: Check notifications enabled (same resolution as send_email)
         from dbrx_api.workflow.email.email_service import notifications_runtime_flags
 
-        _nf = notifications_runtime_flags(settings)
+        _nf = notifications_runtime_flags(app_settings)
         _notif_enabled = bool(_nf["enable_notifications_effective"])
         if not _notif_enabled:
             _email_result = "NOTIFICATIONS_DISABLED"
@@ -650,7 +656,7 @@ async def _execute_tenant_onboarding(
                         related_entity_id=tenant_pack_id,
                         db_pool=pool,
                         sendgrid_api_key=_sg_key,
-                        settings=settings,
+                        settings=app_settings,
                     )
                     _email_result = "SENT" if sent else "SEND_FAILED"
                     logger.info(
@@ -660,8 +666,13 @@ async def _execute_tenant_onboarding(
                     )
 
     except Exception as email_err:
-        _email_result = f"ERROR: {type(email_err).__name__}: {email_err}"
-        logger.opt(exception=True).error(f"Failed to send tenant onboarding email: {email_err}")
+        _tb = traceback.format_exc()
+        _email_result = f"ERROR: {type(email_err).__name__}: {email_err} | traceback_tail={_tb[-1200:]}"
+        logger.opt(exception=True).error(
+            "Failed to send tenant onboarding email: %s | tenant_pack_id=%s",
+            email_err,
+            str(tenant_pack_id) if tenant_pack_id else None,
+        )
 
     # Persist email outcome to DB (safe — preserves all existing fields)
     if tenant_pack_id and _email_result and _email_result != "SENT":
