@@ -198,7 +198,7 @@ class Settings(BaseSettings):
     """Enable email notifications via SendGrid (disabled by default). When false, all outbound emails are suppressed."""
 
     allow_workflow_email_test: bool = False
-    """When true, ``POST /api/workflow/email/test`` is allowed (SendGrid connectivity probe). Set via App Settings in UAT/dev only."""
+    """Reserved; the workflow email test route is hard-disabled (403) in the application router."""
 
     # Azure Cost Management
     azure_subscription_id: Optional[str] = None

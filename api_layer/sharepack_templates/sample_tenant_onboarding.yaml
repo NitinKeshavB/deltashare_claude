@@ -1,0 +1,129 @@
+# ============================================================================
+# Tenant Onboarding YAML Template
+# ============================================================================
+#
+# Upload via: POST /api/workflow/tenant/upload
+#   OR: POST /api/workflow/sharepack/upload_and_validate (auto-detected when
+#       top-level "tenant" key is present)
+#
+# Tenant onboarding is a PREREQUISITE for share pack uploads. The tenant and
+# at least one region must be onboarded before a share pack can reference them.
+#
+# Field-level update rules:
+#   - tenant_name / business_line: identifies the tenant (required, immutable key)
+#   - short_name, requestor_email: OVERWRITE on update
+#   - executive_team, configurator_team, source_workspace_urls: APPEND-ONLY
+#     (use *_to_remove lists to remove entries)
+#   - project.client: IMMUTABLE after creation
+#   - project.approver, project.configurator: APPEND-ONLY (use *_to_remove)
+#
+# Regions: AM (Americas) and EMEA (Europe/Middle East/Africa)
+#   - Each region maps to exactly one Databricks workspace URL
+#   - workspace_url must be HTTPS and a valid Databricks URL
+#   - workspace_url must be reachable (DNS + HTTP check)
+#
+# ============================================================================
+
+# ── Tenant (Business Line) ──────────────────────────────────────────────────
+tenant:
+  # REQUIRED: tenant_name or business_line (either works, same field)
+  tenant_name: "Acme Corporation"
+
+  # Optional short identifier for the tenant
+  short_name: "ACME"
+
+  # Requestor email — who is onboarding this tenant
+  requestor_email: "john.doe@jll.com"
+
+  # Executive team — list of executive stakeholder emails
+  # On update: new entries are APPENDED (existing entries preserved)
+  executive_team:
+    - "vp.data@acme.com"
+    - "cto@acme.com"
+
+  # To remove executive team members on update (uncomment when needed):
+  # executive_team_to_remove:
+  #   - "old.vp@acme.com"
+
+  # Configurator team — data engineers who manage share packs
+  # On update: new entries are APPENDED (existing entries preserved)
+  # Also accepted as: configurator_ad_group
+  configurator_team:
+    - "data-eng-team@jll.com"
+    - "jane.smith@jll.com"
+
+  # To remove configurators on update (uncomment when needed):
+  # configurator_team_to_remove:
+  #   - "old.engineer@jll.com"
+
+  # Source workspace URLs — Databricks workspaces this tenant reads data from
+  # Must be valid HTTPS Databricks URLs (reachability is verified)
+  # On update: new entries are APPENDED
+  source_workspace_urls:
+    - "https://adb-1234567890123456.7.azuredatabricks.net"
+
+  # To remove source workspace URLs on update (uncomment when needed):
+  # source_workspace_urls_to_remove:
+  #   - "https://adb-old-workspace.7.azuredatabricks.net"
+
+# ── Regions ─────────────────────────────────────────────────────────────────
+# Maps geographic regions to Databricks workspace URLs.
+# Valid regions: AM, EMEA
+# workspace_url must be a reachable Databricks workspace (HTTPS required)
+regions:
+  - region: "AM"
+    workspace_url: "https://adb-1234567890123456.7.azuredatabricks.net"
+
+  - region: "EMEA"
+    workspace_url: "https://adb-9876543210987654.3.azuredatabricks.net"
+
+# To delete regions on update (uncomment when needed):
+# regions_to_delete:
+#   - "EMEA"
+
+# ── Projects ────────────────────────────────────────────────────────────────
+# Projects are logical groupings under a tenant for organizing share packs.
+# A project is auto-created during share pack upload if it doesn't exist,
+# but pre-creating here allows setting approver/configurator/client upfront.
+projects:
+  - name: "Q1 Financial Reporting"
+    description: "Quarterly financial data share for analytics team"
+
+    # Client name — IMMUTABLE after creation (cannot be changed on update)
+    client: "Acme Corporation"
+
+    # Requestor email for this project (falls back to tenant requestor_email)
+    requestor_email: "john.doe@jll.com"
+
+    # Approver list — who can approve share packs for this project
+    # On update: new entries are APPENDED
+    approver:
+      - "manager@jll.com"
+      - "director@jll.com"
+
+    # To remove approvers on update (uncomment when needed):
+    # approver_to_remove:
+    #   - "old.manager@jll.com"
+
+    # Configurator list — data engineers for this specific project
+    # On update: new entries are APPENDED
+    configurator:
+      - "data.engineer@jll.com"
+      - "jane.smith@jll.com"
+
+    # To remove configurators on update (uncomment when needed):
+    # configurator_to_remove:
+    #   - "old.engineer@jll.com"
+
+  - name: "Customer Analytics Platform"
+    description: "Customer behavioral data sharing with external partners"
+    client: "Acme Corporation"
+    requestor_email: "analytics.lead@jll.com"
+    approver:
+      - "analytics.director@jll.com"
+    configurator:
+      - "data.engineer@jll.com"
+
+# To delete projects on update (uncomment when needed):
+# projects_to_delete:
+#   - "Old Deprecated Project"
