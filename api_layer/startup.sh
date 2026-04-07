@@ -61,7 +61,7 @@ WORKER_PID=$!
 echo "Queue worker started (PID $WORKER_PID)"
 
 # Start uvicorn in background
-"${DDTRACE_RUN[@]}" uvicorn app:app --host 0.0.0.0 --port 8000 --workers 3 --timeout-keep-alive 12 --log-level info &
+"${DDTRACE_RUN[@]}" uvicorn app:app --host 0.0.0.0 --port 8000 --workers 2 --timeout-keep-alive 12 --log-level info &
 UVICORN_PID=$!
 echo "Uvicorn started (PID $UVICORN_PID)"
 
