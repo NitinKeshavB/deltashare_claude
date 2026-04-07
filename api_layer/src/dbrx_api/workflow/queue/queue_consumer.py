@@ -6,9 +6,15 @@ Background task that polls the queue and triggers provisioning.
 
 import asyncio
 import json
+from typing import TYPE_CHECKING
+from typing import Any
+from typing import Optional
 from uuid import UUID
 
 from dbrx_api.monitoring.structured_log import get_module_logger
+
+if TYPE_CHECKING:
+    from dbrx_api.settings import Settings
 
 logger = get_module_logger(__name__)
 
@@ -76,7 +82,13 @@ def is_retryable_error(error: Exception) -> bool:
     return False
 
 
-async def fail_share_pack_unknown_strategy(db_pool, repo, share_pack_id: UUID, strategy: str) -> None:
+async def fail_share_pack_unknown_strategy(
+    db_pool: Any,
+    repo: Any,
+    share_pack_id: UUID,
+    strategy: str,
+    settings: Optional["Settings"] = None,
+) -> None:
     """Mark share pack FAILED for an invalid strategy and email requestor/configurators."""
     logger.error("Unknown strategy %r for share pack %s", strategy, share_pack_id)
     await repo.update_status(
@@ -101,6 +113,7 @@ async def fail_share_pack_unknown_strategy(db_pool, repo, share_pack_id: UUID, s
             strat_label,
             [],
             error_message=f"Strategy must be NEW, UPDATE, or DELETE, got: {strategy}",
+            settings=settings,
         )
     except Exception as notify_err:
         logger.opt(exception=True).error(
@@ -109,7 +122,13 @@ async def fail_share_pack_unknown_strategy(db_pool, repo, share_pack_id: UUID, s
         )
 
 
-async def _process_tenant_pack_message(body: dict, db_pool, queue_client, msg) -> None:
+async def _process_tenant_pack_message(
+    body: dict,
+    db_pool: Any,
+    queue_client: Any,
+    msg: Any,
+    settings: Optional["Settings"] = None,
+) -> None:
     """Process a tenant pack message from the queue.
 
     Runs tenant onboarding asynchronously — same stages as sync path
@@ -145,6 +164,7 @@ async def _process_tenant_pack_message(body: dict, db_pool, queue_client, msg) -
             pool=db_pool.pool,
             config=config,
             tenant_pack_id=UUID(tenant_pack_id),
+            settings=settings,
         )
         logger.success(f"Tenant pack {tenant_pack_id} onboarded successfully: {result}")
         await queue_client.delete_message_async(msg)
@@ -214,6 +234,7 @@ async def _process_tenant_pack_message(body: dict, db_pool, queue_client, msg) -
                     related_entity_id=UUID(tenant_pack_id),
                     db_pool=db_pool,
                     sendgrid_api_key=_sg_key,
+                    settings=settings,
                 )
         except Exception as email_err:
             logger.opt(exception=True).error(f"Failed to send tenant onboarding failure email: {email_err}")
@@ -223,7 +244,12 @@ async def _process_tenant_pack_message(body: dict, db_pool, queue_client, msg) -
         # Retryable errors: message stays in queue, becomes visible after timeout
 
 
-async def start_queue_consumer(queue_client, db_pool, shutdown_event=None, settings=None):
+async def start_queue_consumer(
+    queue_client: Any,
+    db_pool: Any,
+    shutdown_event: Any = None,
+    settings: Optional["Settings"] = None,
+) -> None:
     """
     Start queue consumer for share pack and tenant pack provisioning.
 
@@ -264,7 +290,7 @@ async def start_queue_consumer(queue_client, db_pool, shutdown_event=None, setti
 
                     # ── Route: Tenant Pack ────────────────────────────────
                     if message_type == "tenant_pack":
-                        await _process_tenant_pack_message(body, db_pool, queue_client, msg)
+                        await _process_tenant_pack_message(body, db_pool, queue_client, msg, settings)
                         continue
 
                     # ── Route: Share Pack (default) ───────────────────────
@@ -303,16 +329,19 @@ async def start_queue_consumer(queue_client, db_pool, shutdown_event=None, setti
                                 await provision_sharepack_new(
                                     pool=db_pool.pool,
                                     share_pack=share_pack,
+                                    settings=settings,
                                 )
                             elif strategy == "UPDATE":
                                 await provision_sharepack_update(
                                     pool=db_pool.pool,
                                     share_pack=share_pack,
+                                    settings=settings,
                                 )
                             elif strategy == "DELETE":
                                 await provision_sharepack_delete(
                                     pool=db_pool.pool,
                                     share_pack=share_pack,
+                                    settings=settings,
                                 )
                             else:
                                 await fail_share_pack_unknown_strategy(
@@ -320,6 +349,7 @@ async def start_queue_consumer(queue_client, db_pool, shutdown_event=None, setti
                                     repo,
                                     UUID(share_pack_id),
                                     strategy,
+                                    settings,
                                 )
                                 break
 

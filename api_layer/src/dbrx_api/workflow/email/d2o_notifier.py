@@ -5,9 +5,14 @@ Sends activation URL emails to configurators when D2O tokens are created/rotated
 Logs email_sent + emailed_at to recipient_activation_tokens table.
 """
 
+from typing import TYPE_CHECKING
+from typing import Any
 from typing import List
 from typing import Optional
 from uuid import UUID
+
+if TYPE_CHECKING:
+    from dbrx_api.settings import Settings
 
 from dbrx_api.monitoring.structured_log import get_module_logger
 
@@ -15,7 +20,7 @@ logger = get_module_logger(__name__)
 
 
 async def notify_d2o_activation(
-    pool,
+    pool: Any,
     recipient_name: str,
     activation_url: str,
     token_expiry: Optional[str],
@@ -26,6 +31,7 @@ async def notify_d2o_activation(
     configurator_emails: Optional[List[str]] = None,
     activation_token_id: Optional[UUID] = None,
     sendgrid_api_key: Optional[str] = None,
+    settings: Optional["Settings"] = None,
 ) -> None:
     """Send D2O activation URL email to configurators and log to DB.
 
@@ -41,6 +47,7 @@ async def notify_d2o_activation(
         configurator_emails: List of configurator emails to notify
         activation_token_id: UUID of the activation token record (for DB logging)
         sendgrid_api_key: SendGrid API key
+        settings: Merged app settings (optional; avoids extra Settings() in worker path)
     """
     if not activation_url:
         logger.warning(
@@ -75,7 +82,13 @@ async def notify_d2o_activation(
         if not sendgrid_api_key:
             import os
 
-            sendgrid_api_key = os.environ.get("SENDGRID_API_KEY") or os.environ.get("sendgrid_api_key")
+            sendgrid_api_key = (
+                os.environ.get("SENDGRID_API_KEY")
+                or os.environ.get("sendgrid_api_key")
+                or os.environ.get("APPSETTING_SENDGRID_API_KEY")
+            )
+            if not sendgrid_api_key and settings is not None:
+                sendgrid_api_key = settings.sendgrid_api_key
             if not sendgrid_api_key:
                 try:
                     from dbrx_api.settings import Settings
@@ -92,6 +105,7 @@ async def notify_d2o_activation(
             related_entity_type="recipient",
             db_pool=pool,
             sendgrid_api_key=sendgrid_api_key,
+            settings=settings,
         )
 
         # Log email_sent to activation_tokens table (using recipient_name for reliable matching)
