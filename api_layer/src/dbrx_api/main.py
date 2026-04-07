@@ -96,11 +96,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         datadog_ddtrace_patched=datadog_ddtrace_patched,
     )
 
-    # Log startup (workspace URL is per-request via X-Workspace-URL header).
-    # Bump this string on each deploy you want to verify; optional override: DELTASHARE_BUILD_MARKER App Setting.
-    _build_default = "2026-04-06-A"
-    BUILD_MARKER = (os.environ.get("DELTASHARE_BUILD_MARKER") or _build_default).strip() or _build_default
-
     # App version: ``api_layer/version.txt`` (see ``dbrx_api.version_info``).
     _VERSION = read_app_version()
 
@@ -109,7 +104,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     logger.info(
         "Starting DeltaShare API application",
-        build_marker=BUILD_MARKER,
         version=_VERSION,
         git_sha=_GIT_SHA,
         workspace_url_mode="per-request-header",
@@ -142,7 +136,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         },
     )
     app.state.settings = settings
-    app.state.build_marker = BUILD_MARKER
     app.state.git_sha = _GIT_SHA
 
     # Initialize TokenManager for in-memory token caching (thread-safe)

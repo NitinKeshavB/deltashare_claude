@@ -19,8 +19,8 @@
         "tags": [
           "Health"
         ],
-        "summary": "Return application health and build metadata",
-        "description": "Check application health.\n\nReturns version, build marker, git SHA, status, timestamp,\nand the configured reference workspace URL. No database or\nDatabricks calls are made.",
+        "summary": "Return application health and metadata",
+        "description": "Check application health.\n\nReturns version, git SHA, status, timestamp,\nand the configured reference workspace URL. No database or\nDatabricks calls are made.",
         "operationId": "Health-health_check",
         "responses": {
           "200": {
@@ -33,7 +33,6 @@
                   "timestamp": "2026-01-05T12:00:00+00:00",
                   "service": "Delta Share API",
                   "version": "v1",
-                  "build_marker": "2026-04-04-A",
                   "git_sha": "abc123def",
                   "workspace_url": "https://adb-0000000000000000.0.azuredatabricks.net"
                 }

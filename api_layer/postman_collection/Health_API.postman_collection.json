@@ -38,7 +38,7 @@
             "health"
           ]
         },
-        "description": "Return application health and build metadata including version, build marker, git SHA, status, timestamp, and the configured reference workspace URL. No database or Databricks calls are made."
+        "description": "Return application health metadata including version, git SHA, status, timestamp, and the configured reference workspace URL. No database or Databricks calls are made."
       },
       "response": []
     },
