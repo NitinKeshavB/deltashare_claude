@@ -44,6 +44,8 @@ from dbrx_api.jobs.dbrx_schedule import update_schedule_tags
 from dbrx_api.jobs.dbrx_schedule import update_timezone_for_schedule
 from dbrx_api.jobs.email_notification_types import normalize_email_notification_types
 from dbrx_api.monitoring.structured_log import get_module_logger
+from dbrx_api.schemas.schemas import DEFAULT_DLT_PIPELINE_DELETE_EXPR
+from dbrx_api.schemas.schemas import DEFAULT_DLT_PIPELINE_SEQUENCE_BY
 from dbrx_api.workflow.db.pipeline_notification_structured import NOTIFICATION_STRUCTURED_KEYS
 from dbrx_api.workflow.db.pipeline_notification_structured import collect_schedule_notification_structured
 from dbrx_api.workflow.db.pipeline_notification_structured import merge_notification_add
@@ -865,6 +867,8 @@ def _create_pipeline_and_schedule(
         "pipelines.target_table": target_asset,
         "pipelines.keys": pipeline_config.get("key_columns", ""),
         "pipelines.scd_type": pipeline_config.get("scd_type", "2"),
+        "pipelines.sequence_by": DEFAULT_DLT_PIPELINE_SEQUENCE_BY,
+        "pipelines.delete_expr": DEFAULT_DLT_PIPELINE_DELETE_EXPR,
     }
 
     # Merge notification + notification_to_add into a single deduplicated list.

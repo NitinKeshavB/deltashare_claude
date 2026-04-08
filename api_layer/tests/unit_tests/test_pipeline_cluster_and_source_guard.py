@@ -22,6 +22,8 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
+from dbrx_api.schemas.schemas import DEFAULT_DLT_PIPELINE_DELETE_EXPR
+from dbrx_api.schemas.schemas import DEFAULT_DLT_PIPELINE_SEQUENCE_BY
 from dbrx_api.workflow.models.share_pack import PipelineConfig
 
 # ---------------------------------------------------------------------------
@@ -217,6 +219,9 @@ class TestCreatePipelineAndScheduleContinuous:
 
         mock_create.assert_called_once()
         call_kwargs = mock_create.call_args[1]
+        cfg = call_kwargs["configuration"]
+        assert cfg["pipelines.sequence_by"] == DEFAULT_DLT_PIPELINE_SEQUENCE_BY
+        assert cfg["pipelines.delete_expr"] == DEFAULT_DLT_PIPELINE_DELETE_EXPR
         # Pipeline is created as non-continuous; flip happens after refresh.
         # schedule_type is CONTINUOUS (intent); serverless is the compute column.
         assert call_kwargs["continuous"] is False
@@ -260,6 +265,9 @@ class TestCreatePipelineAndScheduleContinuous:
         mock_create.assert_called_once()
         call_kwargs = mock_create.call_args[1]
         assert "continuous" not in call_kwargs
+        cfg = call_kwargs["configuration"]
+        assert cfg["pipelines.sequence_by"] == DEFAULT_DLT_PIPELINE_SEQUENCE_BY
+        assert cfg["pipelines.delete_expr"] == DEFAULT_DLT_PIPELINE_DELETE_EXPR
 
 
 # ---------------------------------------------------------------------------
