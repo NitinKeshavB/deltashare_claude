@@ -214,6 +214,11 @@ class DeleteRecipientResponse(BaseModel):
     )
 
 
+# Fixed DLT pipeline ``configuration`` entries (API + share-pack provisioning).
+DEFAULT_DLT_PIPELINE_SEQUENCE_BY = "_commit_version"
+DEFAULT_DLT_PIPELINE_DELETE_EXPR = "_change_type = 'delete'"
+
+
 class PipelineConfigurationModel(BaseModel):
     """
     Validation model for DLT pipeline configuration.
@@ -228,8 +233,8 @@ class PipelineConfigurationModel(BaseModel):
         pipelines.scd_type: SCD type (valid values: "1", "2")
 
     Fixed Keys (auto-set):
-        pipelines.sequence_by: Fixed to "_commit_version"
-        pipelines.delete_expr: Fixed to "_change_type = 'delete'"
+        pipelines.sequence_by: Fixed to DEFAULT_DLT_PIPELINE_SEQUENCE_BY
+        pipelines.delete_expr: Fixed to DEFAULT_DLT_PIPELINE_DELETE_EXPR
     """
 
     source_table: str = Field(..., alias="pipelines.source_table", description="Source table (catalog.schema.table)")
@@ -237,10 +242,14 @@ class PipelineConfigurationModel(BaseModel):
     target_table: str = Field(..., alias="pipelines.target_table", description="Target table name")
     scd_type: str = Field(..., alias="pipelines.scd_type", description="SCD type (1 or 2)")
     sequence_by: str = Field(
-        default="_commit_version", alias="pipelines.sequence_by", description="Sequence column (fixed)"
+        default=DEFAULT_DLT_PIPELINE_SEQUENCE_BY,
+        alias="pipelines.sequence_by",
+        description="Sequence column (fixed)",
     )
     delete_expr: str = Field(
-        default="_change_type = 'delete'", alias="pipelines.delete_expr", description="Delete expression (fixed)"
+        default=DEFAULT_DLT_PIPELINE_DELETE_EXPR,
+        alias="pipelines.delete_expr",
+        description="Delete expression (fixed)",
     )
 
     model_config = ConfigDict(
@@ -334,8 +343,8 @@ class PipelineConfigurationModel(BaseModel):
     @model_validator(mode="after")
     def ensure_fixed_defaults(self) -> "PipelineConfigurationModel":
         """Ensure fixed fields have the correct default values."""
-        self.sequence_by = "_commit_version"
-        self.delete_expr = "_change_type = 'delete'"
+        self.sequence_by = DEFAULT_DLT_PIPELINE_SEQUENCE_BY
+        self.delete_expr = DEFAULT_DLT_PIPELINE_DELETE_EXPR
         return self
 
 
@@ -614,17 +623,21 @@ class UpdatePipelineConfigurationModel(BaseModel):
         pipelines.scd_type: SCD type (set during creation, immutable)
 
     Fixed Keys (auto-set):
-        pipelines.sequence_by: Fixed to "_commit_version"
-        pipelines.delete_expr: Fixed to "_change_type = 'delete'"
+        pipelines.sequence_by: Fixed to DEFAULT_DLT_PIPELINE_SEQUENCE_BY
+        pipelines.delete_expr: Fixed to DEFAULT_DLT_PIPELINE_DELETE_EXPR
     """
 
     keys: Optional[str] = Field(None, alias="pipelines.keys", description="Primary key column(s)")
     target_table: Optional[str] = Field(None, alias="pipelines.target_table", description="Target table name")
     sequence_by: str = Field(
-        default="_commit_version", alias="pipelines.sequence_by", description="Sequence column (fixed)"
+        default=DEFAULT_DLT_PIPELINE_SEQUENCE_BY,
+        alias="pipelines.sequence_by",
+        description="Sequence column (fixed)",
     )
     delete_expr: str = Field(
-        default="_change_type = 'delete'", alias="pipelines.delete_expr", description="Delete expression (fixed)"
+        default=DEFAULT_DLT_PIPELINE_DELETE_EXPR,
+        alias="pipelines.delete_expr",
+        description="Delete expression (fixed)",
     )
 
     model_config = ConfigDict(
@@ -687,8 +700,8 @@ class UpdatePipelineConfigurationModel(BaseModel):
             )
 
         # Ensure fixed fields have the correct default values
-        self.sequence_by = "_commit_version"
-        self.delete_expr = "_change_type = 'delete'"
+        self.sequence_by = DEFAULT_DLT_PIPELINE_SEQUENCE_BY
+        self.delete_expr = DEFAULT_DLT_PIPELINE_DELETE_EXPR
         return self
 
 

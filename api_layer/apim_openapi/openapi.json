@@ -20,7 +20,7 @@
           "Health"
         ],
         "summary": "Return application health and metadata",
-        "description": "Check application health.\n\nReturns version, git SHA, status, timestamp,\nand the configured reference workspace URL. No database or\nDatabricks calls are made.",
+        "description": "Check application health.\n\nReturns API version (same as OpenAPI ``info.version``, from ``version.txt``),\ngit SHA, status, timestamp, and the configured reference\nworkspace URL. No database or Databricks calls are made.",
         "operationId": "Health-health_check",
         "responses": {
           "200": {
@@ -6868,6 +6868,382 @@
           }
         ]
       }
+    },
+    "/api/workflow/sharepack/upload_and_validate": {
+      "post": {
+        "tags": [
+          "Workflow"
+        ],
+        "summary": "Upload and queue share pack",
+        "description": "Upload, validate, and enqueue a share pack for asynchronous provisioning.\n\nAccepts a YAML or Excel share pack configuration file and performs the following\nsteps synchronously before returning a 202 Accepted response:\n\n1. **Tenant YAML guard** -- If the uploaded YAML contains a top-level ``tenant``\n   key it is rejected with 400; the caller should use\n   ``POST /api/workflow/tenant/upload`` instead.\n2. **Parsing** -- The file is parsed via ``parser_factory.parse_sharepack_file``.\n   Excel (``.xlsx``) and YAML (``.yaml``/``.yml``) formats are supported.\n3. **Workspace URL validation** -- ``metadata.workspace_url`` from the YAML is\n   compared against the whitelisted URL registered for the tenant's region during\n   tenant onboarding.  A mismatch returns 400 with guidance.\n4. **Strategy detection** -- For NEW and UPDATE strategies, the system auto-detects\n   whether the declared strategy matches existing Databricks resources and may\n   auto-correct it (e.g. NEW -> UPDATE if resources already exist).  DELETE\n   bypasses detection.\n5. **Schema-level job expansion** -- 2-tier ``source_asset`` entries in job configs\n   are expanded to concrete objects for naming-collision and cross-mechanism overlap\n   checks.  Expansion failures that are fatal return 400; transient SDK failures\n   produce warnings and defer expansion to provisioning time.\n6. **DB persistence** -- A ``deltashare.share_packs`` row is created (or an\n   existing row with the same stable name is versioned).  Optional fields\n   (``configurator``, ``approver``, ``executive_team``, ``contact_email``,\n   ``client``, ``description``) are auto-populated from the tenant/project DB\n   when not supplied in the YAML.  A ``deltashare.requests`` record is also\n   created for approval tracking.\n7. **Queue enqueue** -- The share pack ID is sent to the Azure Storage Queue for\n   background provisioning by the queue consumer.\n\nParameters\n----------\nrequest : Request\n    FastAPI request; ``app.state.domain_db_pool`` and ``app.state.queue_client``\n    must be initialized (workflow feature flag enabled).\nfile : UploadFile\n    YAML (``.yaml``/``.yml``) or Excel (``.xlsx``) share pack configuration file.\nsettings : Settings\n    Injected application settings (unused directly but required by dependency chain).\n\nRequest body\n------------\n``multipart/form-data`` with a single ``file`` field.\n\n**Example success response (202 Accepted):**\n\n.. code-block:: json\n\n    {\n        \"Message\": \"Share pack uploaded successfully and queued for provisioning\",\n        \"SharePackId\": \"550e8400-e29b-41d4-a716-446655440000\",\n        \"SharePackName\": \"SharePack_jdoe_acme_default\",\n        \"Status\": \"IN_PROGRESS\",\n        \"ValidationErrors\": [],\n        \"ValidationWarnings\": []\n    }\n\n**Example success response with strategy auto-correction (202 Accepted):**\n\n.. code-block:: json\n\n    {\n        \"Message\": \"Share pack uploaded and queued. Strategy auto-corrected from NEW to UPDATE based on existing resources.\",\n        \"SharePackId\": \"550e8400-e29b-41d4-a716-446655440000\",\n        \"SharePackName\": \"SharePack_jdoe_acme_default\",\n        \"Status\": \"IN_PROGRESS\",\n        \"ValidationErrors\": [],\n        \"ValidationWarnings\": [\n            \"Recipient 'acme_d2d' already exists in Databricks. Strategy changed to UPDATE.\"\n        ]\n    }\n\n**Example validation error -- tenant not onboarded (400):**\n\n.. code-block:: json\n\n    {\n        \"detail\": \"Tenant 'acme' not found. Please onboard the tenant first by uploading a tenant onboarding YAML via the same upload endpoint.\"\n    }\n\n**Example validation error -- workspace URL mismatch (400):**\n\n.. code-block:: json\n\n    {\n        \"detail\": \"Workspace URL mismatch for tenant 'acme' in region 'AM'. You provided: https://adb-wrong.azuredatabricks.net -- but the whitelisted workspace URL for this tenant is: https://adb-123456.azuredatabricks.net. Please use the whitelisted workspace URL registered during tenant onboarding. If the workspace URL has changed, update the tenant onboarding YAML first.\"\n    }\n\n**Example validation error -- tenant YAML on wrong endpoint (400):**\n\n.. code-block:: json\n\n    {\n        \"detail\": \"This file is a tenant onboarding YAML (contains 'tenant' key). Please upload it via the Tenant Onboarding API: POST /api/workflow/tenant/upload\"\n    }\n\n**Example validation error -- schema expansion failure (400):**\n\n.. code-block:: json\n\n    {\n        \"detail\": \"Schema expansion validation failed: Job 'orders_sync' source_asset 'catalog.sales' contains objects that collide with pipeline targets in the same share\"\n    }\n\nSide effects\n------------\n- Creates or updates a row in ``deltashare.share_packs``.\n- Creates a row in ``deltashare.requests`` for approval tracking.\n- Auto-creates the project under the tenant if it does not exist.\n- Enqueues a message on the provisioning queue for async processing.",
+        "operationId": "Workflow-upload_and_validate_sharepack",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_Workflow-upload_and_validate_sharepack"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Validated and queued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharePackUploadResponse"
+                },
+                "example": {
+                  "Message": "Share pack uploaded successfully and queued for provisioning",
+                  "SharePackId": "550e8400-e29b-41d4-a716-446655440000",
+                  "SharePackName": "SharePack_requestor_acme_default",
+                  "Status": "IN_PROGRESS",
+                  "ValidationErrors": [],
+                  "ValidationWarnings": []
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Parse error, wrong endpoint, or tenant/workspace validation failed",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "tenant_file_here": {
+                    "summary": "Tenant YAML on share pack path",
+                    "value": {
+                      "detail": "This file is a tenant onboarding YAML (contains 'tenant' key). Please upload it via the Tenant Onboarding API: POST /api/workflow/tenant/upload"
+                    }
+                  },
+                  "parse": {
+                    "summary": "Unreadable or invalid share pack",
+                    "value": {
+                      "detail": "Invalid share pack content (ValueError): <reason> — or Share pack schema validation failed (ValidationError): … — or Share pack processing failed (NameError): …"
+                    }
+                  },
+                  "workspace_required": {
+                    "value": {
+                      "detail": "metadata.workspace_url is required in the share pack YAML."
+                    }
+                  },
+                  "tenant_unknown": {
+                    "value": {
+                      "detail": "Tenant 'acme' not found. Please onboard the tenant first by uploading a tenant onboarding YAML via the same upload endpoint."
+                    }
+                  },
+                  "workspace_mismatch": {
+                    "value": {
+                      "detail": "Workspace URL mismatch for tenant 'acme' in region 'AM'. You provided: https://wrong — but the whitelisted workspace URL for this tenant is: https://adb-xxx.azuredatabricks.net. Please use the whitelisted workspace URL registered during tenant onboarding. If the workspace URL has changed, update the tenant onboarding YAML first."
+                    }
+                  },
+                  "schema_jobs": {
+                    "value": {
+                      "detail": "Schema expansion validation failed: <reason>"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "apimSubscriptionKey": [],
+            "workspaceUrl": []
+          }
+        ]
+      }
+    },
+    "/api/workflow/sharepack/{share_pack_id}": {
+      "get": {
+        "tags": [
+          "Workflow"
+        ],
+        "summary": "Get share pack status",
+        "description": "Retrieve the current provisioning status of a share pack.\n\nLooks up the most recent SCD Type 2 row for the given ``share_pack_id`` in\n``deltashare.share_packs`` and returns its status, strategy, provisioning\nprogress, and any error message.  This is the primary polling endpoint used\nafter ``POST /workflow/sharepack/upload_and_validate`` to track whether the\nasynchronous provisioning has completed, failed, or is still in progress.\n\nParameters\n----------\nrequest : Request\n    FastAPI request; ``app.state.domain_db_pool`` must be initialized.\nshare_pack_id : str\n    UUID of the share pack to query.  Must be a valid UUID string; invalid\n    values or unknown IDs return 404.\n\n**Example response -- provisioning in progress (200):**\n\n.. code-block:: json\n\n    {\n        \"SharePackId\": \"550e8400-e29b-41d4-a716-446655440000\",\n        \"SharePackName\": \"SharePack_jdoe_acme_default\",\n        \"Status\": \"IN_PROGRESS\",\n        \"Strategy\": \"NEW\",\n        \"ProvisioningStatus\": \"Step 3/7: Creating pipelines\",\n        \"ErrorMessage\": \"\",\n        \"RequestedBy\": \"jdoe@example.com\",\n        \"CreatedAt\": \"2026-04-01T12:00:00Z\",\n        \"LastUpdated\": \"2026-04-01T12:05:30Z\"\n    }\n\n**Example response -- provisioning completed (200):**\n\n.. code-block:: json\n\n    {\n        \"SharePackId\": \"550e8400-e29b-41d4-a716-446655440000\",\n        \"SharePackName\": \"SharePack_jdoe_acme_default\",\n        \"Status\": \"COMPLETED\",\n        \"Strategy\": \"NEW\",\n        \"ProvisioningStatus\": \"All resources provisioned successfully\",\n        \"ErrorMessage\": \"\",\n        \"RequestedBy\": \"jdoe@example.com\",\n        \"CreatedAt\": \"2026-04-01T12:00:00Z\",\n        \"LastUpdated\": \"2026-04-01T12:08:45Z\"\n    }\n\n**Example response -- provisioning failed (200):**\n\n.. code-block:: json\n\n    {\n        \"SharePackId\": \"550e8400-e29b-41d4-a716-446655440000\",\n        \"SharePackName\": \"SharePack_jdoe_acme_default\",\n        \"Status\": \"FAILED\",\n        \"Strategy\": \"UPDATE\",\n        \"ProvisioningStatus\": \"Rolled back after pipeline creation failure\",\n        \"ErrorMessage\": \"Pipeline 'acme_pl' failed: source table 'catalog.schema.orders' not found in workspace\",\n        \"RequestedBy\": \"jdoe@example.com\",\n        \"CreatedAt\": \"2026-04-01T12:00:00Z\",\n        \"LastUpdated\": \"2026-04-01T12:06:12Z\"\n    }\n\n**Example response -- not found (404):**\n\n.. code-block:: json\n\n    {\n        \"detail\": \"Share pack not found: 550e8400-e29b-41d4-a716-446655440000\"\n    }\n\nSide effects\n------------\nNone -- read-only operation.",
+        "operationId": "Workflow-get_sharepack_status",
+        "parameters": [
+          {
+            "name": "share_pack_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Share Pack Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Share pack found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharePackStatusResponse"
+                },
+                "example": {
+                  "SharePackId": "550e8400-e29b-41d4-a716-446655440000",
+                  "SharePackName": "SharePack_user_acme_proj",
+                  "Status": "IN_PROGRESS",
+                  "Strategy": "NEW",
+                  "ProvisioningStatus": "",
+                  "ErrorMessage": "",
+                  "RequestedBy": "user@example.com",
+                  "CreatedAt": "2026-04-01T12:00:00Z",
+                  "LastUpdated": "2026-04-01T12:00:00Z"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown id or invalid UUID",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Share pack not found: 550e8400-e29b-41d4-a716-446655440000"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "apimSubscriptionKey": [],
+            "workspaceUrl": []
+          }
+        ]
+      }
+    },
+    "/api/workflow/health": {
+      "get": {
+        "tags": [
+          "Workflow"
+        ],
+        "summary": "Check workflow DB and queue",
+        "description": "Check the health of the workflow subsystem (database and queue).\n\nPerforms two reachability checks and returns their results in a single\nresponse:\n\n1. **Database** -- Calls ``db_pool.health_check()`` to verify the PostgreSQL\n   connection pool is alive and responsive.\n2. **Queue** -- Calls ``queue_client.get_queue_length()`` to confirm the Azure\n   Storage Queue is accessible and returns the current pending message count.\n\nAdditionally retrieves the count of ``deltashare.*`` tables via\n``db_pool.get_table_counts()`` as a schema-integrity signal.\n\nReturns 200 when both database and queue are healthy, or 503 Service\nUnavailable when either check fails.  The response body has the same JSON\nshape in both cases so callers can parse it uniformly.\n\nParameters\n----------\nrequest : Request\n    FastAPI request; ``app.state.domain_db_pool`` and ``app.state.queue_client``\n    must be initialized.\n\n**Example healthy response (200):**\n\n.. code-block:: json\n\n    {\n        \"Message\": \"Workflow system healthy\",\n        \"DatabaseConnected\": true,\n        \"QueueConnected\": true,\n        \"TablesCount\": 18,\n        \"QueueMessageCount\": 3\n    }\n\n**Example unhealthy response -- database down (503):**\n\n.. code-block:: json\n\n    {\n        \"Message\": \"Workflow system unhealthy\",\n        \"DatabaseConnected\": false,\n        \"QueueConnected\": true,\n        \"TablesCount\": 0,\n        \"QueueMessageCount\": 3\n    }\n\n**Example unhealthy response -- queue unreachable (503):**\n\n.. code-block:: json\n\n    {\n        \"Message\": \"Workflow system unhealthy\",\n        \"DatabaseConnected\": true,\n        \"QueueConnected\": false,\n        \"TablesCount\": 18,\n        \"QueueMessageCount\": 0\n    }\n\nSide effects\n------------\nNone -- read-only health probe.",
+        "operationId": "Workflow-workflow_health",
+        "responses": {
+          "200": {
+            "description": "DB and queue OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowHealthResponse"
+                },
+                "example": {
+                  "Message": "Workflow system healthy",
+                  "DatabaseConnected": true,
+                  "QueueConnected": true,
+                  "TablesCount": 17,
+                  "QueueMessageCount": 0
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "DB or queue unhealthy",
+            "content": {
+              "application/json": {
+                "example": {
+                  "Message": "Workflow system unhealthy",
+                  "DatabaseConnected": false,
+                  "QueueConnected": true,
+                  "TablesCount": 0,
+                  "QueueMessageCount": 0
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "apimSubscriptionKey": [],
+            "workspaceUrl": []
+          }
+        ]
+      }
+    },
+    "/api/workflow/tenant/upload": {
+      "post": {
+        "tags": [
+          "Workflow"
+        ],
+        "summary": "Upload and queue tenant onboarding YAML",
+        "description": "Upload a tenant onboarding YAML and enqueue it for processing.\n\nTenant onboarding is a prerequisite for share pack provisioning.  This\nendpoint accepts a YAML file with a top-level ``tenant`` key and performs\nthe following steps:\n\n1. **Format validation** -- Only ``.yaml``/``.yml`` files are accepted.\n   If the YAML contains a ``metadata`` key instead of ``tenant``, the\n   caller is redirected to the share pack upload endpoint with a 400 error.\n2. **Stale cleanup** -- Any ``deltashare.tenant_packs`` rows stuck in\n   ``IN_PROGRESS`` for more than 5 minutes are marked ``FAILED`` to prevent\n   stale lock-ups from previous crashes.\n3. **DB persistence** -- A new ``deltashare.tenant_packs`` row is created\n   with status ``IN_PROGRESS``.\n4. **Queue enqueue** -- The tenant pack ID is sent to the Azure Storage\n   Queue for background processing by the queue consumer.  If no queue is\n   configured (development mode), processing falls back to synchronous\n   execution via ``process_tenant_onboarding``; a failure in this path\n   returns 500.\n\nThe background processor (or synchronous fallback) creates or updates\ntenants, tenant regions (AM/EMEA mapped to workspace URLs), and projects\naccording to field-level update rules:\n\n- ``short_name`` / ``requestor_email``: overwrite on update.\n- ``executive_team`` / ``configurator_team`` / ``source_workspace_ids``:\n  append-only with ``_to_remove`` support.\n- Project ``client``: immutable after creation.\n- Project ``approver`` / ``configurator``: append-only with ``_to_remove``.\n\nParameters\n----------\nrequest : Request\n    FastAPI request; ``app.state.domain_db_pool`` and optionally\n    ``app.state.queue_client`` must be initialized.\nfile : UploadFile\n    Tenant onboarding YAML file (``.yaml`` or ``.yml``).\n\nRequest body\n------------\n``multipart/form-data`` with a single ``file`` field.\n\n**Example success response (202 Accepted):**\n\n.. code-block:: json\n\n    {\n        \"Message\": \"Tenant pack uploaded and queued for processing\",\n        \"TenantPackId\": \"550e8400-e29b-41d4-a716-446655440000\",\n        \"TenantName\": \"acme\",\n        \"Status\": \"IN_PROGRESS\"\n    }\n\n**Example validation error -- share pack on wrong endpoint (400):**\n\n.. code-block:: json\n\n    {\n        \"detail\": \"This file is a share pack YAML (contains 'metadata' key). Please upload it via the Share Pack API: POST /api/workflow/sharepack/upload_and_validate\"\n    }\n\n**Example validation error -- missing tenant key (400):**\n\n.. code-block:: json\n\n    {\n        \"detail\": \"Not a tenant onboarding file: missing 'tenant' key\"\n    }\n\n**Example validation error -- non-YAML file (400):**\n\n.. code-block:: json\n\n    {\n        \"detail\": \"Only YAML files supported for tenant onboarding currently\"\n    }\n\n**Example synchronous fallback failure (500):**\n\n.. code-block:: json\n\n    {\n        \"detail\": \"Tenant onboarding failed: connection refused to PostgreSQL at host:5432\"\n    }\n\nSide effects\n------------\n- Creates a row in ``deltashare.tenant_packs`` with status ``IN_PROGRESS``.\n- Enqueues a message on the tenant processing queue (or processes\n  synchronously if no queue is configured).\n- Marks stale ``IN_PROGRESS`` tenant packs older than 5 minutes as ``FAILED``.",
+        "operationId": "Workflow-upload_tenant_onboarding",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_Workflow-upload_tenant_onboarding"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Tenant pack record created and queued",
+            "content": {
+              "application/json": {
+                "schema": {},
+                "example": {
+                  "Message": "Tenant pack uploaded and queued for processing",
+                  "TenantPackId": "550e8400-e29b-41d4-a716-446655440000",
+                  "TenantName": "acme",
+                  "Status": "IN_PROGRESS"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not YAML, wrong file type, or wrong endpoint",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "not_yaml": {
+                    "value": {
+                      "detail": "Only YAML files supported for tenant onboarding currently"
+                    }
+                  },
+                  "sharepack_here": {
+                    "summary": "Share pack on tenant path",
+                    "value": {
+                      "detail": "This file is a share pack YAML (contains 'metadata' key). Please upload it via the Share Pack API: POST /api/workflow/sharepack/upload_and_validate"
+                    }
+                  },
+                  "missing_tenant": {
+                    "value": {
+                      "detail": "Not a tenant onboarding file: missing 'tenant' key"
+                    }
+                  },
+                  "bad_parse": {
+                    "value": {
+                      "detail": "Invalid tenant YAML (YAMLError): <reason>"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Synchronous fallback failed when queue unavailable",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Tenant onboarding failed: <error>"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "apimSubscriptionKey": [],
+            "workspaceUrl": []
+          }
+        ]
+      }
+    },
+    "/api/workflow/tenant/{tenant_pack_id}": {
+      "get": {
+        "tags": [
+          "Workflow"
+        ],
+        "summary": "Get tenant pack status",
+        "description": "Retrieve the current status and result counters for a tenant pack.\n\nLooks up the most recent row for the given ``tenant_pack_id`` in\n``deltashare.tenant_packs`` and returns its processing status, associated\ntenant ID, and onboarding counters (regions created, projects created/updated).\nThis is the primary polling endpoint used after\n``POST /workflow/tenant/upload`` to track whether the tenant onboarding has\ncompleted, failed, or is still in progress.\n\nParameters\n----------\nrequest : Request\n    FastAPI request; ``app.state.domain_db_pool`` must be initialized.\ntenant_pack_id : str\n    UUID of the tenant pack to query.  Must be a valid UUID string; invalid\n    values or unknown IDs return 404.\n\n**Example response -- onboarding in progress (200):**\n\n.. code-block:: json\n\n    {\n        \"TenantPackId\": \"550e8400-e29b-41d4-a716-446655440000\",\n        \"Status\": \"IN_PROGRESS\",\n        \"TenantId\": \"\",\n        \"RequestedBy\": \"admin@example.com\",\n        \"RegionsCreated\": 0,\n        \"ProjectsCreated\": 0,\n        \"ProjectsUpdated\": 0,\n        \"ErrorMessage\": \"\",\n        \"CreatedAt\": \"2026-04-01T12:00:00Z\"\n    }\n\n**Example response -- onboarding completed (200):**\n\n.. code-block:: json\n\n    {\n        \"TenantPackId\": \"550e8400-e29b-41d4-a716-446655440000\",\n        \"Status\": \"COMPLETED\",\n        \"TenantId\": \"660e8400-e29b-41d4-a716-446655440001\",\n        \"RequestedBy\": \"admin@example.com\",\n        \"RegionsCreated\": 2,\n        \"ProjectsCreated\": 3,\n        \"ProjectsUpdated\": 1,\n        \"ErrorMessage\": \"\",\n        \"CreatedAt\": \"2026-04-01T12:00:00Z\"\n    }\n\n**Example response -- onboarding failed (200):**\n\n.. code-block:: json\n\n    {\n        \"TenantPackId\": \"550e8400-e29b-41d4-a716-446655440000\",\n        \"Status\": \"FAILED\",\n        \"TenantId\": \"660e8400-e29b-41d4-a716-446655440001\",\n        \"RequestedBy\": \"admin@example.com\",\n        \"RegionsCreated\": 1,\n        \"ProjectsCreated\": 0,\n        \"ProjectsUpdated\": 0,\n        \"ErrorMessage\": \"Region 'EMEA': workspace_url must be HTTPS: http://wrong-url\",\n        \"CreatedAt\": \"2026-04-01T12:00:00Z\"\n    }\n\n**Example response -- not found (404):**\n\n.. code-block:: json\n\n    {\n        \"detail\": \"Tenant pack not found: 550e8400-e29b-41d4-a716-446655440000\"\n    }\n\nSide effects\n------------\nNone -- read-only operation.",
+        "operationId": "Workflow-get_tenant_pack_status",
+        "parameters": [
+          {
+            "name": "tenant_pack_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Tenant Pack Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tenant pack row",
+            "content": {
+              "application/json": {
+                "schema": {},
+                "example": {
+                  "TenantPackId": "550e8400-e29b-41d4-a716-446655440000",
+                  "Status": "COMPLETED",
+                  "TenantId": "660e8400-e29b-41d4-a716-446655440001",
+                  "RequestedBy": "admin@example.com",
+                  "RegionsCreated": 2,
+                  "ProjectsCreated": 1,
+                  "ProjectsUpdated": 0,
+                  "ErrorMessage": "",
+                  "CreatedAt": "2026-04-01T12:00:00Z"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown tenant_pack_id",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Tenant pack not found: 550e8400-e29b-41d4-a716-446655440000"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "apimSubscriptionKey": [],
+            "workspaceUrl": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -6979,24 +7355,6 @@
         ],
         "title": "AuthenticationType",
         "description": "The delta sharing authentication type."
-      },
-      "AutoFullRefreshPolicy": {
-        "properties": {
-          "enabled": {
-            "type": "boolean",
-            "title": "Enabled"
-          },
-          "min_interval_hours": {
-            "title": "Min Interval Hours",
-            "type": "integer",
-            "nullable": true
-          }
-        },
-        "type": "object",
-        "required": [
-          "enabled"
-        ],
-        "title": "AutoFullRefreshPolicy"
       },
       "AutoScaleModel": {
         "properties": {
@@ -7131,6 +7489,36 @@
         "title": "AzureAvailability",
         "description": "Availability type used for all subsequent nodes past the `first_on_demand` ones. Note: If\n`first_on_demand` is zero, this availability type will be used for the entire cluster."
       },
+      "Body_Workflow-upload_and_validate_sharepack": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "format": "binary",
+            "title": "File",
+            "description": "YAML or Excel share pack configuration file"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_Workflow-upload_and_validate_sharepack"
+      },
+      "Body_Workflow-upload_tenant_onboarding": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "format": "binary",
+            "title": "File",
+            "description": "Tenant onboarding YAML file"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_Workflow-upload_tenant_onboarding"
+      },
       "ClusterConfigurationModel": {
         "properties": {
           "node_type_id": {
@@ -7184,15 +7572,6 @@
         },
         "type": "object",
         "title": "ConnectionParameters"
-      },
-      "ConnectorType": {
-        "type": "string",
-        "enum": [
-          "CDC",
-          "QUERY_BASED"
-        ],
-        "title": "ConnectorType",
-        "description": "For certain database sources LakeFlow Connect offers both query based and cdc ingestion,\nConnectorType can bse used to convey the type of ingestion. If connection_name is provided for\ndatabase sources, we default to Query Based ingestion"
       },
       "CreateCatalogRequest": {
         "properties": {
@@ -7732,29 +8111,6 @@
         "type": "object",
         "title": "CronTrigger"
       },
-      "DataStagingOptions": {
-        "properties": {
-          "catalog_name": {
-            "type": "string",
-            "title": "Catalog Name"
-          },
-          "schema_name": {
-            "type": "string",
-            "title": "Schema Name"
-          },
-          "volume_name": {
-            "title": "Volume Name",
-            "type": "string",
-            "nullable": true
-          }
-        },
-        "type": "object",
-        "required": [
-          "catalog_name",
-          "schema_name"
-        ],
-        "title": "DataStagingOptions"
-      },
       "DayOfWeek": {
         "type": "string",
         "enum": [
@@ -7938,10 +8294,6 @@
             "type": "string",
             "nullable": true
           },
-          "effective_publishing_mode": {
-            "$ref": "#/components/schemas/PublishingMode",
-            "nullable": true
-          },
           "health": {
             "$ref": "#/components/schemas/GetPipelineResponseHealth",
             "nullable": true
@@ -8072,18 +8424,6 @@
           "connection_name": {
             "title": "Connection Name",
             "type": "string",
-            "nullable": true
-          },
-          "connector_type": {
-            "$ref": "#/components/schemas/ConnectorType",
-            "nullable": true
-          },
-          "data_staging_options": {
-            "$ref": "#/components/schemas/DataStagingOptions",
-            "nullable": true
-          },
-          "full_refresh_window": {
-            "$ref": "#/components/schemas/OperationTimeWindow",
             "nullable": true
           },
           "ingest_from_uc_foreign_catalog": {
@@ -8576,32 +8916,6 @@
         },
         "type": "object",
         "title": "Notifications"
-      },
-      "OperationTimeWindow": {
-        "properties": {
-          "start_hour": {
-            "type": "integer",
-            "title": "Start Hour"
-          },
-          "days_of_week": {
-            "title": "Days Of Week",
-            "items": {
-              "$ref": "#/components/schemas/DayOfWeek"
-            },
-            "type": "array",
-            "nullable": true
-          },
-          "time_zone_id": {
-            "title": "Time Zone Id",
-            "type": "string",
-            "nullable": true
-          }
-        },
-        "type": "object",
-        "required": [
-          "start_hour"
-        ],
-        "title": "OperationTimeWindow"
       },
       "Partition": {
         "properties": {
@@ -9111,11 +9425,6 @@
             },
             "type": "array",
             "nullable": true
-          },
-          "environment_version": {
-            "title": "Environment Version",
-            "type": "string",
-            "nullable": true
           }
         },
         "type": "object",
@@ -9217,15 +9526,6 @@
         "type": "object",
         "title": "PrivilegeAssignment"
       },
-      "PublishingMode": {
-        "type": "string",
-        "enum": [
-          "DEFAULT_PUBLISHING_MODE",
-          "LEGACY_PUBLISHING_MODE"
-        ],
-        "title": "PublishingMode",
-        "description": "Enum representing the publishing mode of a pipeline."
-      },
       "RecipientInfo": {
         "properties": {
           "activated": {
@@ -9270,11 +9570,6 @@
           "expiration_time": {
             "title": "Expiration Time",
             "type": "integer",
-            "nullable": true
-          },
-          "id": {
-            "title": "Id",
-            "type": "string",
             "nullable": true
           },
           "ip_access_list": {
@@ -9635,6 +9930,126 @@
         "type": "object",
         "title": "ShareInfo"
       },
+      "SharePackStatusResponse": {
+        "properties": {
+          "SharePackId": {
+            "type": "string",
+            "title": "Sharepackid"
+          },
+          "SharePackName": {
+            "type": "string",
+            "title": "Sharepackname"
+          },
+          "Status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "Strategy": {
+            "type": "string",
+            "title": "Strategy"
+          },
+          "ProvisioningStatus": {
+            "type": "string",
+            "title": "Provisioningstatus"
+          },
+          "ErrorMessage": {
+            "type": "string",
+            "title": "Errormessage"
+          },
+          "RequestedBy": {
+            "type": "string",
+            "title": "Requestedby"
+          },
+          "CreatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Createdat"
+          },
+          "LastUpdated": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Lastupdated"
+          }
+        },
+        "type": "object",
+        "required": [
+          "SharePackId",
+          "SharePackName",
+          "Status",
+          "Strategy",
+          "ProvisioningStatus",
+          "ErrorMessage",
+          "RequestedBy",
+          "CreatedAt",
+          "LastUpdated"
+        ],
+        "title": "SharePackStatusResponse",
+        "description": "Share pack status details.",
+        "example": {
+          "CreatedAt": "2026-03-15T10:30:00Z",
+          "ErrorMessage": "",
+          "LastUpdated": "2026-03-15T10:35:42Z",
+          "ProvisioningStatus": "All recipients, shares, and pipelines provisioned successfully",
+          "RequestedBy": "john.doe@jll.com",
+          "SharePackId": "sp-a1b2c3d4-5678-9012-ef34-567890abcdef",
+          "SharePackName": "acme_corp_q1_data_share",
+          "Status": "COMPLETED",
+          "Strategy": "NEW"
+        }
+      },
+      "SharePackUploadResponse": {
+        "properties": {
+          "Message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "SharePackId": {
+            "type": "string",
+            "title": "Sharepackid"
+          },
+          "SharePackName": {
+            "type": "string",
+            "title": "Sharepackname"
+          },
+          "Status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "ValidationErrors": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Validationerrors"
+          },
+          "ValidationWarnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Validationwarnings"
+          }
+        },
+        "type": "object",
+        "required": [
+          "Message",
+          "SharePackId",
+          "SharePackName",
+          "Status"
+        ],
+        "title": "SharePackUploadResponse",
+        "description": "Response after share pack upload.",
+        "example": {
+          "Message": "Share pack uploaded and queued for provisioning",
+          "SharePackId": "sp-a1b2c3d4-5678-9012-ef34-567890abcdef",
+          "SharePackName": "acme_corp_q1_data_share",
+          "Status": "IN_PROGRESS",
+          "ValidationErrors": [],
+          "ValidationWarnings": [
+            "Recipient 'acme_external' IP list is empty; access will be unrestricted"
+          ]
+        }
+      },
       "SharedDataObject": {
         "properties": {
           "name": {
@@ -9810,10 +10225,6 @@
       },
       "TableSpecificConfig": {
         "properties": {
-          "auto_full_refresh_policy": {
-            "$ref": "#/components/schemas/AutoFullRefreshPolicy",
-            "nullable": true
-          },
           "exclude_columns": {
             "title": "Exclude Columns",
             "items": {
@@ -10258,13 +10669,6 @@
           "type": {
             "type": "string",
             "title": "Error Type"
-          },
-          "input": {
-            "title": "Input"
-          },
-          "ctx": {
-            "type": "object",
-            "title": "Context"
           }
         },
         "type": "object",
@@ -10287,6 +10691,48 @@
           "destination"
         ],
         "title": "VolumesStorageInfo"
+      },
+      "WorkflowHealthResponse": {
+        "properties": {
+          "Message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "DatabaseConnected": {
+            "type": "boolean",
+            "title": "Databaseconnected"
+          },
+          "QueueConnected": {
+            "type": "boolean",
+            "title": "Queueconnected"
+          },
+          "TablesCount": {
+            "type": "integer",
+            "title": "Tablescount"
+          },
+          "QueueMessageCount": {
+            "type": "integer",
+            "title": "Queuemessagecount",
+            "description": "Approximate queue depth when QueueConnected is true; 0 if unavailable.",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "Message",
+          "DatabaseConnected",
+          "QueueConnected",
+          "TablesCount"
+        ],
+        "title": "WorkflowHealthResponse",
+        "description": "Workflow system health check.",
+        "example": {
+          "DatabaseConnected": true,
+          "Message": "Workflow system is healthy",
+          "QueueConnected": true,
+          "QueueMessageCount": 3,
+          "TablesCount": 18
+        }
       },
       "WorkspaceStorageInfo": {
         "properties": {

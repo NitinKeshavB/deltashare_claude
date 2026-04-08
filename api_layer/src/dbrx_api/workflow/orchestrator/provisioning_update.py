@@ -34,6 +34,8 @@ from dbrx_api.jobs.dbrx_schedule import pause_schedule
 from dbrx_api.jobs.dbrx_schedule import update_schedule_for_pipeline
 from dbrx_api.jobs.dbrx_schedule import update_timezone_for_schedule
 from dbrx_api.monitoring.structured_log import get_module_logger
+from dbrx_api.schemas.schemas import DEFAULT_DLT_PIPELINE_DELETE_EXPR
+from dbrx_api.schemas.schemas import DEFAULT_DLT_PIPELINE_SEQUENCE_BY
 from dbrx_api.workflow.db.repository_activation_token import RecipientActivationTokenRepository
 from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
 from dbrx_api.workflow.db.repository_recipient import RecipientRepository
@@ -1311,6 +1313,8 @@ async def _create_pipeline(
             "pipelines.target_table": target_asset,
             "pipelines.keys": pipeline_config.get("key_columns", ""),
             "pipelines.scd_type": pipeline_config.get("scd_type", "2"),
+            "pipelines.sequence_by": DEFAULT_DLT_PIPELINE_SEQUENCE_BY,
+            "pipelines.delete_expr": DEFAULT_DLT_PIPELINE_DELETE_EXPR,
         }
 
         if "apply_changes" in pipeline_config:
