@@ -469,6 +469,18 @@ async def provision_sharepack_update(
                 job_repo=job_repo_preflight,
             )
 
+            from dbrx_api.workflow.orchestrator.uc_target_guard import UcTargetDeleteRunContext
+
+            job_repo_removal_uc = JobRepository(pool) if hasattr(pool, "acquire") else None
+            uc_ctx_asset_removal: Optional[UcTargetDeleteRunContext] = None
+            if pipeline_repo and job_repo_removal_uc:
+                uc_ctx_asset_removal = UcTargetDeleteRunContext(
+                    pipeline_repo=pipeline_repo,
+                    job_repo=job_repo_removal_uc,
+                    deleted_databricks_pipeline_ids=set(),
+                    deleted_databricks_job_ids=set(),
+                )
+
             # Step 5.5: Delete pipelines AND jobs for removed assets (DB-first, Databricks fallback)
             for item in removed_assets_per_share:
                 _resolved_targets = list(
@@ -489,6 +501,7 @@ async def provision_sharepack_update(
                     share_repo=share_repo,
                     target_assets=_resolved_targets or None,
                     yaml_pipelines=_share_cfg_pipes.get("pipelines") if _share_cfg_pipes else None,
+                    uc_ctx=uc_ctx_asset_removal,
                 )
                 if deleted_pipelines:
                     updated_resources.setdefault("deleted_pipelines", []).extend(deleted_pipelines)
@@ -514,13 +527,11 @@ async def provision_sharepack_update(
                 _delta_for_jobs = (_share_cfg_matched.get("delta_share") or {}) if _share_cfg_matched else {}
                 _prefix_jobs = (_delta_for_jobs.get("prefix_assetname") or "").strip()
                 try:
-                    from dbrx_api.workflow.db.repository_job import JobRepository
                     from dbrx_api.workflow.orchestrator.job_flow import delete_jobs_for_removed_assets
                 except ImportError:
                     pass  # Job repository / job flow optional in minimal installs
                 else:
-                    job_repo = JobRepository(pool) if hasattr(pool, "acquire") else None
-                    if job_repo:
+                    if job_repo_removal_uc:
                         _job_removal_share_id = await _resolve_share_id_for_job_removal(
                             share_repo,
                             share_pack_id,
@@ -532,13 +543,14 @@ async def provision_sharepack_update(
                             share_name=item["share_name"],
                             removed_assets=item["removed_assets"],
                             target_assets=_resolved_targets_jobs or None,
-                            job_repo=job_repo,
+                            job_repo=job_repo_removal_uc,
                             delete_all=_share_delete_all,
                             share_id=_job_removal_share_id,
                             yaml_jobs=_share_cfg_matched.get("jobs") if _share_cfg_matched else None,
                             ext_catalog_name=str(item.get("ext_catalog_name") or ""),
                             ext_schema_name=str(item.get("ext_schema_name") or ""),
                             prefix_assetname=_prefix_jobs,
+                            uc_ctx=uc_ctx_asset_removal,
                         )
                         if deleted_jobs:
                             updated_resources.setdefault("deleted_jobs", []).extend(deleted_jobs)

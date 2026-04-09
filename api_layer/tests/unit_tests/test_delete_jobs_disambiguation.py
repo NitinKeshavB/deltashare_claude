@@ -41,6 +41,7 @@ async def test_phase1_skips_after_phase0_when_target_assets_narrow() -> None:
         job_repo_arg,
         share_ids_being_deleted=None,
         processed_job_ids=None,
+        **kwargs,
     ) -> None:
         """Mirror _delete_single_job duplicate tracking so Phase 1 respects processed_job_ids."""
         jid = row.get("job_id")
@@ -108,6 +109,7 @@ async def test_yaml_narrows_when_multiple_jobs_same_source() -> None:
         job_repo_arg,
         share_ids_being_deleted=None,
         processed_job_ids=None,
+        **kwargs,
     ) -> None:
         jid = row.get("job_id")
         if processed_job_ids is not None and jid is not None:

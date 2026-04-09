@@ -36,6 +36,8 @@ from uuid import uuid4
 
 from dbrx_api.jobs.email_notification_types import normalize_email_notification_types
 from dbrx_api.monitoring.structured_log import get_module_logger
+from dbrx_api.workflow.orchestrator.uc_target_guard import UcTargetDeleteRunContext
+from dbrx_api.workflow.orchestrator.uc_target_guard import delete_uc_target_table_if_allowed
 
 logger = get_module_logger(__name__)
 
@@ -2747,6 +2749,8 @@ async def _phase1_delete_schema_level_asset(
     processed_job_ids: Set[Any],
     deleted: List[str],
     job_repo,
+    *,
+    uc_ctx: Optional[UcTargetDeleteRunContext] = None,
 ) -> None:
     """Phase 1: remove jobs tied to a 2-tier schema removal string."""
     schema_matches = _db_job_rows_matching_schema_removal_string(db_jobs, asset_lower)
@@ -2768,7 +2772,13 @@ async def _phase1_delete_schema_level_asset(
     logger.info(f"Schema bulk removal '{asset}': {len(schema_matches)} job(s)")
     for row in schema_matches:
         await _delete_single_job(
-            workspace_url, row, share_name, deleted, job_repo, processed_job_ids=processed_job_ids
+            workspace_url,
+            row,
+            share_name,
+            deleted,
+            job_repo,
+            processed_job_ids=processed_job_ids,
+            uc_ctx=uc_ctx,
         )
 
 
@@ -2786,6 +2796,8 @@ async def _phase1_delete_three_tier_source_asset(
     prefix_g: str,
     deleted: List[str],
     job_repo,
+    *,
+    uc_ctx: Optional[UcTargetDeleteRunContext] = None,
 ) -> None:
     """Phase 1: match DB jobs by 3-tier ``source_asset`` (or target == source string), then delete."""
     source_matches = _db_job_rows_for_three_tier_removed_asset(db_jobs, asset, asset_lower, share_name)
@@ -2814,7 +2826,13 @@ async def _phase1_delete_three_tier_source_asset(
 
     for row in source_matches:
         await _delete_single_job(
-            workspace_url, row, share_name, deleted, job_repo, processed_job_ids=processed_job_ids
+            workspace_url,
+            row,
+            share_name,
+            deleted,
+            job_repo,
+            processed_job_ids=processed_job_ids,
+            uc_ctx=uc_ctx,
         )
 
 
@@ -2858,6 +2876,8 @@ async def _phase0_delete_jobs_by_resolved_targets(
     deleted: List[str],
     job_repo,
     processed_job_ids: Set[Any],
+    *,
+    uc_ctx: Optional[UcTargetDeleteRunContext] = None,
 ) -> None:
     """Delete jobs whose ``target_asset`` is listed in ``target_assets`` (Phase 0)."""
     for tgt in target_assets or []:
@@ -2868,7 +2888,13 @@ async def _phase0_delete_jobs_by_resolved_targets(
             continue
         for row in matches:
             await _delete_single_job(
-                workspace_url, row, share_name, deleted, job_repo, processed_job_ids=processed_job_ids
+                workspace_url,
+                row,
+                share_name,
+                deleted,
+                job_repo,
+                processed_job_ids=processed_job_ids,
+                uc_ctx=uc_ctx,
             )
 
 
@@ -2886,6 +2912,8 @@ async def _phase1_process_removed_assets_list(
     prefix_g: str,
     deleted: List[str],
     job_repo,
+    *,
+    uc_ctx: Optional[UcTargetDeleteRunContext] = None,
 ) -> None:
     """Phase 1: iterate ``removed_assets`` and delete matching job rows."""
     for asset in removed_assets or []:
@@ -2903,6 +2931,7 @@ async def _phase1_process_removed_assets_list(
                 processed_job_ids,
                 deleted,
                 job_repo,
+                uc_ctx=uc_ctx,
             )
 
         else:
@@ -2920,6 +2949,7 @@ async def _phase1_process_removed_assets_list(
                 prefix_g,
                 deleted,
                 job_repo,
+                uc_ctx=uc_ctx,
             )
 
 
@@ -2935,6 +2965,8 @@ async def delete_jobs_for_removed_assets(
     ext_catalog_name: str = "",
     ext_schema_name: str = "",
     prefix_assetname: str = "",
+    *,
+    uc_ctx: Optional[UcTargetDeleteRunContext] = None,
 ) -> List[str]:
     """Delete jobs for removed share assets (targets first, then sources).
 
@@ -2952,7 +2984,14 @@ async def delete_jobs_for_removed_assets(
 
     # ── Phase 0: target_assets_to_remove (precise) ────────────────────
     await _phase0_delete_jobs_by_resolved_targets(
-        workspace_url, share_name, target_assets, db_jobs, deleted, job_repo, processed_job_ids
+        workspace_url,
+        share_name,
+        target_assets,
+        db_jobs,
+        deleted,
+        job_repo,
+        processed_job_ids,
+        uc_ctx=uc_ctx,
     )
 
     # ── Phase 1: removed_assets (source match) ────────────────────────
@@ -2970,6 +3009,7 @@ async def delete_jobs_for_removed_assets(
         prefix_g,
         deleted,
         job_repo,
+        uc_ctx=uc_ctx,
     )
 
     return deleted
@@ -2983,6 +3023,8 @@ async def _delete_single_job(
     job_repo,
     share_ids_being_deleted: Optional[Set[UUID]] = None,
     processed_job_ids: Optional[Set[Any]] = None,
+    *,
+    uc_ctx: Optional[UcTargetDeleteRunContext] = None,
 ) -> None:
     """Delete a single job with cross-share protection.
 
@@ -3096,21 +3138,38 @@ async def _delete_single_job(
         else:
             logger.info(f"Job '{job_name}': No cross-share protection. Full cleanup.")
 
-            # Drop target table from Databricks
             if target_asset:
-                try:
-                    from databricks.sdk import WorkspaceClient
-                    from dbrx_api.dbrx_auth.token_gen import get_auth_token
+                _tgt_job = (target_asset or "").strip()
+                _exclude_job_uuid: Optional[UUID] = None
+                if job_id is not None:
+                    try:
+                        _exclude_job_uuid = job_id if isinstance(job_id, UUID) else UUID(str(job_id))
+                    except (ValueError, TypeError):
+                        _exclude_job_uuid = None
+                if uc_ctx is not None and _exclude_job_uuid is not None and _tgt_job and len(_tgt_job.split(".")) == 3:
+                    await delete_uc_target_table_if_allowed(
+                        workspace_url,
+                        _tgt_job,
+                        exclude_pipeline_id=None,
+                        exclude_job_id=_exclude_job_uuid,
+                        ctx=uc_ctx,
+                    )
+                elif uc_ctx is None and target_asset:
+                    try:
+                        from databricks.sdk import WorkspaceClient
+                        from dbrx_api.dbrx_auth.token_gen import get_auth_token
 
-                    session_token = get_auth_token(datetime.now(timezone.utc))[0]
-                    w_client = WorkspaceClient(host=workspace_url, token=session_token)
-                    w_client.tables.delete(full_name=target_asset)
-                    logger.info(f"Deleted target table '{target_asset}' from Databricks")
-                except Exception as e:
-                    logger.warning(f"Failed to delete target table '{target_asset}': {e}")
+                        session_token = get_auth_token(datetime.now(timezone.utc))[0]
+                        w_client = WorkspaceClient(host=workspace_url, token=session_token)
+                        w_client.tables.delete(full_name=target_asset)
+                        logger.info(f"Deleted target table '{target_asset}' from Databricks")
+                    except Exception as e:
+                        logger.warning(f"Failed to delete target table '{target_asset}': {e}")
 
             # Delete Databricks job
             _delete_databricks_job(workspace_url, databricks_job_id)
+            if uc_ctx is not None and databricks_job_id:
+                uc_ctx.deleted_databricks_job_ids.add(str(databricks_job_id))
 
             if job_id:
                 await job_repo.soft_delete(

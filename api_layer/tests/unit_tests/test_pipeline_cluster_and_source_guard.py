@@ -5521,6 +5521,70 @@ class TestCrossSharePipelineSync:
 
         pipeline_repo.upsert_from_config.assert_not_called()
 
+    def test_sync_skips_when_source_pipeline_id_none(self):
+        """Without a resolved source pipeline_id, do not treat every row as a sibling."""
+        from dbrx_api.workflow.orchestrator.db_persist import _sync_cross_share_pipeline_entries
+
+        pipeline_repo = AsyncMock()
+        pipeline_repo.list_by_databricks_pipeline_id.return_value = [
+            _make_pipeline_rec(),
+            _make_pipeline_rec(),
+        ]
+        entry = {
+            "pipeline_name": "shared_pipe",
+            "databricks_pipeline_id": "dbrx-pipe-123",
+            "schedule_type": "CRON",
+            "cron_expression": "0 0 * * *",
+            "timezone": "UTC",
+            "serverless": True,
+            "cluster_config": None,
+            "tags": {},
+            "notification_emails": [],
+        }
+
+        asyncio.run(
+            _sync_cross_share_pipeline_entries(
+                pipeline_repo=pipeline_repo,
+                databricks_pipeline_id="dbrx-pipe-123",
+                source_pipeline_id=None,
+                entry=entry,
+            )
+        )
+
+        pipeline_repo.upsert_from_config.assert_not_called()
+
+    def test_sync_normalizes_uuid_types_for_source_exclusion(self):
+        """str vs UUID for the same pipeline_id must exclude the source row (no self-upsert)."""
+        from dbrx_api.workflow.orchestrator.db_persist import _sync_cross_share_pipeline_entries
+
+        source_pid = uuid4()
+        pipeline_repo = AsyncMock()
+        pipeline_repo.list_by_databricks_pipeline_id.return_value = [
+            _make_pipeline_rec(pipeline_id=str(source_pid)),
+        ]
+        entry = {
+            "pipeline_name": "shared_pipe",
+            "databricks_pipeline_id": "dbrx-pipe-123",
+            "schedule_type": "CRON",
+            "cron_expression": "0 0 * * *",
+            "timezone": "UTC",
+            "serverless": True,
+            "cluster_config": None,
+            "tags": {},
+            "notification_emails": [],
+        }
+
+        asyncio.run(
+            _sync_cross_share_pipeline_entries(
+                pipeline_repo=pipeline_repo,
+                databricks_pipeline_id="dbrx-pipe-123",
+                source_pipeline_id=source_pid,
+                entry=entry,
+            )
+        )
+
+        pipeline_repo.upsert_from_config.assert_not_called()
+
     def test_sync_cluster_switch_propagated(self):
         """Switching from serverless to cluster should propagate cluster_config to siblings."""
         from dbrx_api.workflow.orchestrator.db_persist import _sync_cross_share_pipeline_entries
@@ -5639,6 +5703,105 @@ class TestCrossSharePipelineSync:
                 entry=entry,
             )
         )
+
+
+class TestCrossShareJobSync:
+    """Verify _sync_cross_share_job_entries and persist_jobs_to_db sibling resolution."""
+
+    def test_job_sync_skips_when_source_job_id_none(self):
+        """Without source_job_id, do not upsert every list_by row as a sibling."""
+        from dbrx_api.workflow.orchestrator.db_persist import _sync_cross_share_job_entries
+
+        job_repo = AsyncMock()
+        job_repo.list_by_databricks_job_id.return_value = [
+            {"job_id": uuid4(), "share_id": uuid4(), "job_name": "j1"},
+            {"job_id": uuid4(), "share_id": uuid4(), "job_name": "j1"},
+        ]
+        entry = {"job_type": "FULL_REFRESH", "load_strategy": "full_refresh"}
+
+        asyncio.run(
+            _sync_cross_share_job_entries(
+                job_repo=job_repo,
+                databricks_job_id="12345",
+                source_job_id=None,
+                entry=entry,
+            )
+        )
+
+        job_repo.upsert_from_config.assert_not_called()
+
+    def test_job_sync_normalizes_uuid_types_for_source_exclusion(self):
+        """str job_id on the source row must match UUID source_job_id (no self-upsert)."""
+        from dbrx_api.workflow.orchestrator.db_persist import _sync_cross_share_job_entries
+
+        source_jid = uuid4()
+        job_repo = AsyncMock()
+        job_repo.list_by_databricks_job_id.return_value = [
+            {"job_id": str(source_jid), "share_id": uuid4(), "job_name": "sync_job"},
+        ]
+        entry = {"job_type": "FULL_REFRESH", "load_strategy": "full_refresh"}
+
+        asyncio.run(
+            _sync_cross_share_job_entries(
+                job_repo=job_repo,
+                databricks_job_id="999",
+                source_job_id=source_jid,
+                entry=entry,
+            )
+        )
+
+        job_repo.upsert_from_config.assert_not_called()
+
+    def test_persist_jobs_resolves_job_id_before_cross_share_sync(self):
+        """After create_from_config, canonical job_id is loaded for sibling sync."""
+        from dbrx_api.workflow.orchestrator.db_persist import persist_jobs_to_db
+
+        share_pack_id = uuid4()
+        share_id = uuid4()
+        canonical_job_id = uuid4()
+        sibling_job_id = uuid4()
+
+        entry = {
+            "action": "created",
+            "job_name": "merge_orders",
+            "share_name": "share_a",
+            "databricks_job_id": "dbrx-job-1",
+            "source_asset": "c.s.t",
+            "target_asset": "c.s.x",
+            "job_type": "MERGE_INCREMENTAL",
+            "load_strategy": "scd1",
+        }
+
+        job_repo = AsyncMock()
+        job_repo.create_from_config.return_value = uuid4()
+        job_repo.find_job_row_for_share_and_name.return_value = {"job_id": canonical_job_id}
+        job_repo.list_by_databricks_job_id.return_value = [
+            {"job_id": canonical_job_id, "share_id": share_id, "job_name": "merge_orders"},
+            {
+                "job_id": sibling_job_id,
+                "share_id": uuid4(),
+                "job_name": "merge_orders",
+                "source_asset": "c.s.t",
+                "target_asset": "c.s.y",
+            },
+        ]
+
+        share_repo = AsyncMock()
+
+        asyncio.run(
+            persist_jobs_to_db(
+                db_entries=[entry],
+                share_pack_id=share_pack_id,
+                share_name_to_id={"share_a": share_id},
+                share_repo=share_repo,
+                job_repo=job_repo,
+                created_by="test",
+            )
+        )
+
+        job_repo.find_job_row_for_share_and_name.assert_called_once()
+        job_repo.upsert_from_config.assert_called_once()
+        assert job_repo.upsert_from_config.call_args.kwargs["job_id"] == sibling_job_id
 
 
 class TestCrossShareSyncTagSafety:

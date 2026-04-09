@@ -5,7 +5,6 @@ from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
-
 from dbrx_api.workflow.orchestrator.uc_target_guard import UcTargetDeleteRunContext
 from dbrx_api.workflow.orchestrator.uc_target_guard import normalize_uc_target_fqn
 from dbrx_api.workflow.orchestrator.uc_target_guard import should_delete_uc_target_in_databricks

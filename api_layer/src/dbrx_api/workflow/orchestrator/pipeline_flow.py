@@ -58,6 +58,8 @@ from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
 from dbrx_api.workflow.enums import ScheduleType
 from dbrx_api.workflow.orchestrator.share_flow import _assets_to_objects_dict
 from dbrx_api.workflow.orchestrator.share_flow import classify_single_asset_for_share_add
+from dbrx_api.workflow.orchestrator.uc_target_guard import UcTargetDeleteRunContext
+from dbrx_api.workflow.orchestrator.uc_target_guard import delete_uc_target_table_if_allowed
 from dbrx_api.workflow.pipeline_continuous import CONTINUOUS_CLUSTER_TO_SERVERLESS_CHANGE_REASON
 from dbrx_api.workflow.pipeline_continuous import completion_warning_cluster_to_serverless_continuous
 from dbrx_api.workflow.pipeline_continuous import pipeline_effective_continuous
@@ -2659,6 +2661,8 @@ async def delete_pipelines_for_removed_assets(
     share_repo: Optional[Any] = None,
     target_assets: Optional[List[str]] = None,
     yaml_pipelines: Optional[List[Dict[str, Any]]] = None,
+    *,
+    uc_ctx: Optional[UcTargetDeleteRunContext] = None,
 ) -> List[str]:
     """Delete pipelines for removed share assets (target match, then source, optional Databricks)."""
     if not removed_assets and not target_assets:
@@ -2710,6 +2714,7 @@ async def delete_pipelines_for_removed_assets(
                 share_repo=share_repo,
                 current_share_name=share_name,
                 target_table=tgt_asset,
+                uc_ctx=uc_ctx,
             )
             already_deleted_db_ids.add(db_id)
 
@@ -2781,6 +2786,7 @@ async def delete_pipelines_for_removed_assets(
                     share_repo=share_repo,
                     current_share_name=share_name,
                     target_table=_row_target,
+                    uc_ctx=uc_ctx,
                 )
                 already_deleted_db_ids.add(db_id)
 
@@ -2854,6 +2860,7 @@ async def delete_pipelines_for_removed_assets(
                         share_repo=share_repo,
                         current_share_name=share_name,
                         target_table=_p_full_target,
+                        uc_ctx=uc_ctx,
                     )
 
     return deleted
@@ -2870,6 +2877,8 @@ async def _delete_single_pipeline(
     share_repo: Optional[Any] = None,
     current_share_name: Optional[str] = None,
     target_table: Optional[str] = None,
+    *,
+    uc_ctx: Optional[UcTargetDeleteRunContext] = None,
 ) -> None:
     """Delete schedule + pipeline for one pipeline; appends name to deleted on success.
 
@@ -2880,6 +2889,10 @@ async def _delete_single_pipeline(
 
     Both paths (cross-share protected AND full delete) always soft-delete the
     DB record for the current share.
+
+    Full Databricks path (after cross-share passes): stop schedules, revoke target
+    from share, optional guarded UC table drop when ``uc_ctx`` is set, then delete
+    the DLT pipeline.
 
     Args:
         target_table: Fully qualified target table name (ext_catalog.ext_schema.target).
@@ -2975,13 +2988,34 @@ async def _delete_single_pipeline(
             )
             return
 
-    _revoke_target()
-
     try:
         delete_schedule_for_pipeline(dltshr_workspace_url=workspace_url, pipeline_id=pipeline_id)
         logger.info(f"Deleted schedule(s) for pipeline '{pipeline_name}'")
     except Exception as e:
         logger.warning(f"Could not delete schedule for pipeline '{pipeline_name}': {e}")
+
+    _revoke_target()
+
+    _exclude_pipe_uuid: Optional[UUID] = None
+    if current_pipeline_db_id is not None:
+        try:
+            _exclude_pipe_uuid = (
+                current_pipeline_db_id
+                if isinstance(current_pipeline_db_id, UUID)
+                else UUID(str(current_pipeline_db_id))
+            )
+        except (ValueError, TypeError):
+            _exclude_pipe_uuid = None
+
+    _tgt_norm = (target_table or "").strip()
+    if uc_ctx is not None and _exclude_pipe_uuid is not None and _tgt_norm and len(_tgt_norm.split(".")) == 3:
+        await delete_uc_target_table_if_allowed(
+            workspace_url,
+            _tgt_norm,
+            exclude_pipeline_id=_exclude_pipe_uuid,
+            exclude_job_id=None,
+            ctx=uc_ctx,
+        )
 
     try:
         result = delete_pipeline(dltshr_workspace_url=workspace_url, pipeline_id=pipeline_id)
@@ -2990,6 +3024,8 @@ async def _delete_single_pipeline(
         else:
             logger.success(f"Deleted pipeline '{pipeline_name}' (source_table={source_table})")
             deleted.append(pipeline_name)
+            if uc_ctx is not None and pipeline_id:
+                uc_ctx.deleted_databricks_pipeline_ids.add(str(pipeline_id))
     except Exception as e:
         logger.error(f"Failed to delete pipeline '{pipeline_name}': {e}")
 
