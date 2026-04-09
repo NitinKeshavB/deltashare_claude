@@ -4,6 +4,7 @@ Share Repository
 Repository for Delta Share CRUD operations with SCD Type 2 tracking.
 """
 
+import json
 from typing import Any
 from typing import Dict
 from typing import List
@@ -231,6 +232,73 @@ class ShareRepository(BaseRepository):
             "request_source": "api",
         }
         return await self.create_or_update(share_id, fields, created_by, change_reason)
+
+    async def remove_share_asset_fqn_case_insensitive(
+        self,
+        share_id: UUID,
+        asset_fqn: str,
+        *,
+        created_by: str = "api",
+        change_reason: str = "Pipeline API delete removed share asset",
+    ) -> bool:
+        """Drop one entry from ``share_assets`` (case-insensitive FQN match).
+
+        Args:
+            share_id: Business key of the share row.
+            asset_fqn: 3-tier (or list) asset string to remove.
+            created_by: Audit actor.
+            change_reason: SCD2 change reason.
+
+        Returns:
+            True if the current share row was found and ``create_or_update`` ran.
+            False if there is no current non-deleted row for ``share_id``.
+        """
+        prev = await self.get_current(share_id)
+        if not prev or prev.get("is_deleted"):
+            return False
+
+        raw_assets = prev.get("share_assets")
+        if isinstance(raw_assets, str):
+            try:
+                raw_assets = json.loads(raw_assets)
+            except (json.JSONDecodeError, TypeError, ValueError):
+                raw_assets = []
+        if not isinstance(raw_assets, list):
+            raw_assets = []
+
+        needle = (asset_fqn or "").strip().lower()
+        new_assets = [a for a in raw_assets if str(a).strip().lower() != needle]
+
+        existing_recipients = prev.get("recipients") if prev.get("recipients") is not None else []
+        if isinstance(existing_recipients, str):
+            try:
+                existing_recipients = json.loads(existing_recipients)
+            except (json.JSONDecodeError, TypeError, ValueError):
+                existing_recipients = []
+
+        existing_tags = prev.get("share_tags") if prev.get("share_tags") is not None else []
+        if isinstance(existing_tags, str):
+            try:
+                existing_tags = json.loads(existing_tags)
+            except (json.JSONDecodeError, TypeError, ValueError):
+                existing_tags = []
+
+        fields: Dict[str, Any] = {
+            "share_pack_id": prev.get("share_pack_id"),
+            "share_name": prev.get("share_name", ""),
+            "databricks_share_id": str(prev.get("databricks_share_id") or ""),
+            "share_assets": _normalize_json_data(new_assets),
+            "recipients": _normalize_json_data(existing_recipients if isinstance(existing_recipients, list) else []),
+            "description": (prev.get("description") or "") if prev.get("description") is not None else "",
+            "ext_catalog_name": prev.get("ext_catalog_name") if prev.get("ext_catalog_name") is not None else "",
+            "ext_schema_name": prev.get("ext_schema_name") if prev.get("ext_schema_name") is not None else "",
+            "prefix_assetname": prev.get("prefix_assetname") if prev.get("prefix_assetname") is not None else "",
+            "share_tags": _normalize_json_data(existing_tags if isinstance(existing_tags, list) else []),
+            "is_deleted": False,
+            "request_source": prev.get("request_source") or "api",
+        }
+        await self.create_or_update(share_id, fields, created_by, change_reason)
+        return True
 
     async def list_by_share_pack(
         self,

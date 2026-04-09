@@ -17,7 +17,7 @@ This is a Python FastAPI application for the Databricks Delta Share API. The pro
   - **D2D (Databricks-to-Databricks)**: Recipients with Databricks infrastructure using DATABRICKS authentication
   - **D2O (Databricks-to-Open)**: Recipients without Databricks using TOKEN authentication
 - **Data Objects**: Tables, views, streaming tables, materialized views that can be added to shares
-- **Share Pack**: A YAML/Excel configuration file defining recipients, shares, and pipelines to provision as a unit
+- **Share Pack**: A YAML/Excel configuration file defining recipients, shares, pipelines, and/or jobs to provision as a unit
 - **Tenant Pack**: A YAML configuration file for onboarding tenants, regions, and projects (tracked separately from share packs)
 - **Pipeline**: A Databricks DLT pipeline associated with a share for data synchronization
 - **Activation Token**: D2O recipient token lifecycle tracking (creation, rotation, expiry extension, email notification)
@@ -136,11 +136,15 @@ src/dbrx_api/
 ├── metrics/
 │   └── pipeline_metrics.py  # Pipeline metrics collection and tracking
 ├── monitoring/
-│   ├── logger.py            # Loguru configuration with Azure Blob/PostgreSQL/Datadog sinks
-│   ├── request_context.py   # Request context middleware for logging
-│   ├── azure_blob_handler.py    # Azure Blob Storage log handler
-│   ├── postgresql_handler.py    # PostgreSQL log handler
-│   └── datadog_handler.py       # Datadog log handler
+│   ├── logger.py                # Loguru + stdlib JSON stdout
+│   ├── structured_log.py       # StructuredFormatter (Splunk-compatible JSON)
+│   ├── request_id_context.py   # jll-request-id (contextvars)
+│   ├── request_context.py      # Request context middleware for logging
+│   ├── azure_blob_handler.py   # Azure Blob Storage log handler
+│   ├── postgresql_handler.py   # PostgreSQL log handler
+│   ├── splunk.py               # Splunk HEC forwarding
+│   ├── forwarding.py           # Structured log → Splunk bridge
+│   └── apm.py                  # Datadog APM (ddtrace)
 └── workflow/
     ├── enums.py             # Workflow enum definitions (20+ enums)
     ├── models/              # Pydantic models for workflow domain
@@ -184,7 +188,9 @@ src/dbrx_api/
     │   ├── pipeline_cleanup.py      # Pipeline cleanup operations
     │   ├── status_tracker.py        # Provisioning status tracking
     │   ├── tenant_onboarding.py     # Tenant onboarding orchestration logic
-    │   └── update_handler.py        # Update handling
+    │   ├── update_handler.py        # Update handling
+    │   ├── uc_target_guard.py       # UC target cleanup helpers (DELETE strategy safe-drop)
+    │   └── removal_verify.py        # Share asset removal preflight verification
     ├── email/               # Email notification system (SendGrid)
     │   ├── email_service.py         # SendGrid email service (HTML templates, send logic)
     │   ├── sharepack_notifier.py    # Share pack provisioning result emails
@@ -262,11 +268,13 @@ src/dbrx_api/
    - **IMPORTANT**: `dltshr_workspace_url` in Settings is deprecated - workflow endpoint uses YAML `metadata.workspace_url`; other API routes use `X-Workspace-URL` header
 
 6. **Monitoring & Logging**
-   - Structured logging with `loguru`
+   - Structured JSON logging via `structured_log.py` (Splunk-compatible `StructuredFormatter`) + `loguru`
+   - `request_id_context.py`: `jll-request-id` propagation using contextvars
    - Request context middleware captures: request ID, client IP, user identity, user agent, request path
    - Optional Azure Blob Storage sink for persistent logs
    - Optional PostgreSQL sink for critical logs (WARNING and above)
-   - Optional Datadog sink for centralized log aggregation
+   - Optional Datadog APM via `apm.py` (ddtrace integration)
+   - Splunk HEC forwarding via `splunk.py` + `forwarding.py`
 
 ### Key Patterns
 
@@ -338,6 +346,7 @@ src/dbrx_api/
   - **Schedule removal**: `schedule: {action: remove}` → sets `schedule_type = "PAUSED"` in DB (not "NONE")
   - **Polling**: 60-second interval, 3600-second (60 min) timeout (aligned with jobs)
   - **Revoke uses correct object type**: `_classify_assets_for_revoke()` reads actual share to determine TABLE vs VIEW before revoking — prevents silent failures when asset type doesn't match
+  - **API pipeline delete** (`routes_pipelines.py`): Preflight validation via `_preflight_pipeline_delete_domain_checks()` — requires domain DB (409 if not configured), single active DB row with non-null `share_id`, 3-tier `target_table` FQN, single-share constraint, no cross-consumer (pipeline or job) writing to same target. Revokes target from share, updates `share_assets` via `remove_share_asset_fqn_case_insensitive()`, then deletes pipeline in Databricks + soft-deletes DB row.
   - **UPDATE: pipeline deletion for removed assets** (`delete_pipelines_for_removed_assets` in `pipeline_flow.py`): After `ensure_shares` collects `removed_assets_per_share`, Step 5.5 deletes DLT pipelines whose source or target was removed. **Phase 0** matches resolved/explicit 3-tier targets (`removed_target_assets` ∪ `target_assets_to_remove`) to DB `target_table`. **Phase 1** matches `removed_assets` to `source_table` (with fallback to `target_table`). When several pipelines share one source, Phase 1 **narrows** candidates to rows whose `target_table` is in the same resolved target set as Phase 0 (when non-empty) and **excludes** `pipeline_id`s already deleted in Phase 0 before running ambiguity checks—avoiding false “multiple pipelines” failures on stale in-memory listing. Optional **`yaml_pipelines`** (from the share’s `pipelines:` list) derives expected target FQNs for further disambiguation; `provisioning_update.py` and `provisioning.py` pass it together with `ext_catalog_name` / `ext_schema_name`.
 
 - **Job Behavior** (Databricks Jobs — merge incremental / full refresh):
@@ -370,6 +379,19 @@ src/dbrx_api/
   - **Case-insensitive matching** for `_removed_targets_by_share` and all scrub/filter operations
   - **Databricks re-read before persist**: `_refresh_share_assets_from_databricks()` re-reads actual share state before each `persist_shares_to_db` call (Step 7 and Step 6d) to prevent stale intermediate state from dropping assets
   - **Revoke failure surfaced**: Matching-path revoke failures logged at ERROR level (not swallowed); DB re-read always runs to reflect actual state
+
+- **UC Target Guard** (`uc_target_guard.py`):
+  - Ensures UC target objects (3-tier FQN) are only removed when no remaining pipeline or job row still represents an active consumer
+  - `UcTargetDeleteRunContext` — mutable per-run dataclass tracking `deleted_databricks_pipeline_ids` and `deleted_databricks_job_ids` (resources already removed in the current DELETE pack run)
+  - `should_delete_uc_target_in_databricks()` — queries both pipeline and job repositories for consumers of a target FQN (case-insensitive), excluding resources already deleted in the same run
+  - `delete_uc_target_table_if_allowed()` — drops the UC table from Databricks only when `should_delete_uc_target_in_databricks()` returns True; logs warnings on SDK errors but does not raise
+  - Prevents orphaning UC tables when multiple pipelines/jobs reference the same 3-tier target
+
+- **Removal Verification** (`removal_verify.py`):
+  - Preflight check that share asset removal won't orphan pipeline/job DB rows
+  - Simulates Phase 0 + Phase 1 matching logic from `delete_pipelines_for_removed_assets` / `delete_jobs_for_removed_assets` without executing any Databricks operations
+  - Called from `share_flow.py` before revocation proceeds
+  - Raises `ValueError` if any at-risk pipeline/job row would not be matched (orphan risk)
 
 - **Recipient Activation Token Lifecycle** (D2O recipients):
   - Token created on D2O recipient provisioning -> tracked in `recipient_activation_tokens` table

@@ -109,7 +109,7 @@ second minute hour day-of-month month day-of-week
 | 401 | Unauthorized | Invalid subscription key, Databricks auth failed |
 | 403 | Forbidden | Access denied to Databricks resource |
 | 404 | Not Found | Share, recipient, or resource not found |
-| 409 | Conflict | Resource already exists |
+| 409 | Conflict | Resource already exists; or **`DELETE /api/pipelines/{name}`** preflight failed (no/ambiguous DB row, missing `share_id`, non–3-tier `target_table`) — use share pack DELETE workflow |
 | 422 | Unprocessable Entity | Pydantic validation error |
 | 500 | Internal Server Error | Unhandled exception |
 | 502 | Bad Gateway | Databricks service error |
@@ -124,6 +124,23 @@ second minute hour day-of-month month day-of-week
 | 502 Workspace unreachable | Check workspace URL is accessible, DNS resolution |
 | 403 | Verify service principal has Databricks permissions |
 | 404 | Check resource name spelling, case sensitivity |
+| 409 (pipeline delete) | Fix data in PostgreSQL or use `POST /api/workflow/sharepack/upload_and_validate` (DELETE strategy); see [END_TO_END_AND_NEXT.md](../END_TO_END_AND_NEXT.md) |
+
+---
+
+### DELETE `/api/pipelines/{name}`
+
+Requires **`domain_db_connection_string`** (domain pool available). Order: preflight → revoke target from Delta Share → update share `share_assets` → delete pipeline in Databricks → soft-delete `deltashare.pipelines` row.
+
+| HTTP | Meaning |
+|------|---------|
+| **204** | Success |
+| **400** | Revoke/classify step returned an error (e.g. share or object mismatch) |
+| **409** | Preflight failed: no DB, zero/multiple current rows for name, missing `share_id`, or `target_table` not `catalog.schema.object` |
+| **500** | Share `share_assets` persistence failed after a successful revoke (Databricks and share state may be inconsistent until repaired) |
+| **502/503** | Databricks SDK / connectivity errors (as for other routes) |
+
+**Headers:** On partial failure after Databricks delete, **`X-DB-Sync-Status: failed`** may be set when the pipeline row soft-delete fails.
 
 ---
 
@@ -331,4 +348,4 @@ shares:
 
 ---
 
-**Document Version:** 1.0 | **Last Updated:** 2025-02-25
+**Document Version:** 1.1 | **Last Updated:** 2026-04-09

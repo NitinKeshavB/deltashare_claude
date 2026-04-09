@@ -91,6 +91,15 @@ api_layer/
 │       │   ├── pool.py          # Connection pool with retry logic
 │       │   └── repository_*.py  # 17 SCD2 repositories
 │       ├── orchestrator/        # Provisioning (NEW, UPDATE, DELETE strategies)
+│       │   ├── provisioning.py          # NEW strategy entry point
+│       │   ├── provisioning_update.py   # UPDATE strategy orchestrator
+│       │   ├── provisioning_delete.py   # DELETE strategy orchestrator
+│       │   ├── pipeline_flow.py         # Pipeline provisioning flow
+│       │   ├── job_flow.py              # Job provisioning flow (schema discovery, safe upgrade)
+│       │   ├── share_flow.py            # Share provisioning flow
+│       │   ├── uc_target_guard.py       # UC target cleanup helpers (DELETE strategy)
+│       │   ├── removal_verify.py        # Share asset removal preflight verification
+│       │   └── ...                      # recipient_flow, db_persist, status_tracker, etc.
 │       ├── email/               # SendGrid email notifications
 │       │   ├── email_service.py     # Send email + HTML builders
 │       │   ├── sharepack_notifier.py # Share pack result emails
@@ -99,8 +108,8 @@ api_layer/
 │       ├── queue/               # Azure Storage Queue (async processing)
 │       └── validators/          # Strategy detection + validation
 ├── tests/                       # Test suite
-│   ├── unit_tests/              # Unit tests (20+ test files)
-│   ├── fixtures/                # Reusable test fixtures (8 fixture files)
+│   ├── unit_tests/              # Unit tests (51 test files)
+│   ├── fixtures/                # Reusable test fixtures (10 fixture files)
 │   └── conftest.py              # Pytest configuration
 ├── sharepack_templates/         # Sample YAML templates + authoring guide
 ├── version.txt                  # Package/API/OpenAPI/`/health` version — keep repo `config.json` `appVersion` in sync manually
@@ -274,30 +283,47 @@ bash run.sh run-tests tests/ -k "test_create"
 
 ```
 tests/
-├── unit_tests/
-│   ├── test_routes_health.py       # Health endpoint tests
-│   ├── test_routes_share.py        # Share routes tests
-│   ├── test_routes_recipient.py    # Recipient routes tests
-│   ├── test_routes_pipelines.py    # Pipeline routes tests
-│   ├── test_routes_schedule.py     # Schedule routes tests
-│   ├── test_dbrx_pipelines.py      # Pipeline SDK tests
-│   ├── test_dltshr_share.py        # Share business logic tests
-│   ├── test_dltshr_recipient.py    # Recipient business logic tests
-│   ├── test_token_gen.py           # Token generation tests
-│   ├── test_token_manager.py       # Token management tests
-│   ├── test_dependencies.py        # Dependencies tests
-│   ├── test_errors.py              # Error handling tests
-│   ├── test_logging.py             # Logging system tests
-│   └── test_data_pipelines.py      # Data pipeline tests
-├── fixtures/                       # Reusable test fixtures
-│   ├── app_fixtures.py             # FastAPI test client
-│   ├── databricks_fixtures.py      # Databricks SDK mocks
-│   ├── pipeline_fixtures.py        # Pipeline test data
-│   ├── schedule_fixtures.py        # Schedule test data
-│   ├── business_logic_fixtures.py  # Business logic fixtures
-│   ├── azure_fixtures.py           # Azure service mocks
-│   └── logging_fixtures.py         # Logging test fixtures
-└── conftest.py                     # Pytest configuration
+├── unit_tests/                          # 51 test files
+│   ├── test_routes_health.py            # Health endpoint tests
+│   ├── test_routes_share.py             # Share routes tests
+│   ├── test_routes_recipient.py         # Recipient routes tests
+│   ├── test_routes_pipelines.py         # Pipeline routes tests (incl. delete preflight)
+│   ├── test_routes_schedule.py          # Schedule routes tests
+│   ├── test_routes_catalog.py           # Catalog routes tests
+│   ├── test_routes_metrics.py           # Metrics routes tests
+│   ├── test_routes_workflow.py          # Workflow routes tests
+│   ├── test_routes_jobs_notification_list.py  # Job notification tests
+│   ├── test_dbrx_pipelines.py           # Pipeline SDK tests
+│   ├── test_dltshr_share.py             # Share business logic tests
+│   ├── test_dltshr_recipient.py         # Recipient business logic tests
+│   ├── test_token_gen.py                # Token generation tests
+│   ├── test_token_manager.py            # Token management tests
+│   ├── test_dependencies.py             # Dependencies tests
+│   ├── test_errors.py                   # Error handling tests
+│   ├── test_logging.py                  # Logging system tests
+│   ├── test_data_pipelines.py           # Data pipeline tests
+│   ├── test_provisioning_delete.py      # DELETE strategy tests
+│   ├── test_uc_target_guard.py          # UC target guard tests
+│   ├── test_removal_verify.py           # Removal verification tests
+│   ├── test_schema_diff.py              # Schema diff engine tests
+│   ├── test_pipeline_continuous.py      # Continuous mode tests
+│   ├── test_pipeline_reuse_db_clone.py  # Pipeline reuse tests
+│   ├── test_job_flow_cross_share_reuse.py   # Job cross-share reuse tests
+│   ├── test_d2o_activation_email.py     # D2O activation email tests
+│   ├── test_tenant_onboarding_email_params.py  # Tenant onboarding email tests
+│   └── ...                              # + additional test files
+├── fixtures/                            # Reusable test fixtures (10 files)
+│   ├── app_fixtures.py                  # FastAPI test client
+│   ├── databricks_fixtures.py           # Databricks SDK mocks
+│   ├── pipeline_fixtures.py             # Pipeline test data
+│   ├── schedule_fixtures.py             # Schedule test data
+│   ├── business_logic_fixtures.py       # Business logic fixtures
+│   ├── azure_fixtures.py                # Azure service mocks
+│   ├── logging_fixtures.py              # Logging test fixtures
+│   ├── catalog_fixtures.py              # Catalog test data
+│   ├── workflow_fixtures.py             # Workflow test data
+│   └── example_fixture.py              # Example fixture template
+└── conftest.py                          # Pytest configuration
 ```
 
 ## API Endpoints
@@ -353,7 +379,7 @@ tests/
 | POST | `/pipelines/{name}/full-refresh` | Start full refresh |
 | POST | `/pipelines/{name}/notifications/add` | Add notification emails |
 | POST | `/pipelines/{name}/notifications/remove` | Remove notification emails |
-| DELETE | `/pipelines/{pipeline_id}` | Delete pipeline |
+| DELETE | `/pipelines/{name}` | Delete DLT pipeline by name (requires domain DB): revoke target from linked share, strip `share_assets`, delete in Databricks, soft-delete DB row; **409** if not exactly one current row or invalid target — use share pack workflow |
 
 ### Schedule Management
 | Method | Endpoint | Description |
@@ -425,14 +451,18 @@ Ocp-Apim-Subscription-Key: <your-subscription-key>
    - D2O activation token lifecycle tracking + email notifications (SendGrid)
    - SCD Type 2 data model across 18 PostgreSQL tables
    - Automated schema migrations (incremental → schema.sql → schema_diff)
+   - UC target cleanup guards (`uc_target_guard.py`) for safe DELETE strategy target table drops
+   - Removal preflight verification (`removal_verify.py`) prevents orphaned pipeline/job DB rows
    - Azure Storage Queue for async processing (optional)
 
 4. **Monitoring** (`monitoring/`)
-   - Structured logging with `loguru`
+   - Structured JSON logging via `structured_log.py` (Splunk-compatible) + `loguru`
+   - `jll-request-id` propagation via `request_id_context.py` (contextvars)
    - Request context middleware (request ID, client IP, user identity)
    - Azure Blob Storage sink for persistent logs
    - PostgreSQL sink for critical logs (WARNING+)
-   - Datadog sink for centralized observability
+   - Datadog APM via `apm.py` (ddtrace integration)
+   - Splunk HEC forwarding via `splunk.py` + `forwarding.py`
 
 ### Data Flow
 
@@ -517,6 +547,9 @@ pre-commit run --all-files
 - Name-only config: `metadata.workspace_url`, `recipient: [names]`, `share: [names or {name, pipelines?: [...]}]`
 - Order: pipelines → shares → recipients
 - **All pipelines** for each share are always deleted (explicit list does not preserve unlisted pipelines)
+- **All jobs** for each share are deleted (with cross-share protection). Schema bulk removal requires `delete_all: true` confirmation
+- **UC target guard**: Target UC tables only dropped when no remaining pipeline/job references them (`uc_target_guard.py`)
+- **Removal verification**: Preflight check (`removal_verify.py`) prevents orphaned pipeline/job DB rows before revocation
 - Discovery: DB records first, then Databricks search by share name
 
 See [Share Assets - Explicit Approach](sharepack_templates/SHARE_ASSETS_EXPLICIT_APPROACH.md) for `share_assets_to_add` / `share_assets_to_remove` usage.

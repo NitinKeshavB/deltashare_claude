@@ -288,15 +288,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         @app.on_event("startup")
         async def startup_workflow():
             """Initialize workflow database pool for API routes."""
-            if hasattr(app.state, "domain_db_pool"):
-                await app.state.domain_db_pool.initialize()
+            pool_obj = getattr(app.state, "domain_db_pool", None)
+            if pool_obj is not None:
+                await pool_obj.initialize()
                 logger.success("Workflow database initialized")
 
         @app.on_event("shutdown")
         async def shutdown_workflow():
             """Close workflow database connections."""
-            if hasattr(app.state, "domain_db_pool"):
-                await app.state.domain_db_pool.close()
+            pool_obj = getattr(app.state, "domain_db_pool", None)
+            if pool_obj is not None:
+                await pool_obj.close()
                 logger.info("Workflow database closed")
 
     else:

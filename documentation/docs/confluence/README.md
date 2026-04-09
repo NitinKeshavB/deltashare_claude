@@ -12,6 +12,7 @@ This directory contains Confluence-ready markdown documentation for the Delta Sh
 | [04-future-state.md](04-future-state.md) | Future State | Roadmap, scalability, migration strategies |
 | [05-process-flow.md](05-process-flow.md) | Process Flow | Share lifecycle, recipient flows, workflow strategies |
 | [06-technical-details.md](06-technical-details.md) | Technical Details | API contracts, status codes, usage examples, Postman |
+| [../END_TO_END_AND_NEXT.md](../END_TO_END_AND_NEXT.md) | End-to-End & Next | Tenant → share pack → API journey; pipeline delete vs workflow; near-term roadmap |
 | [07-logging-observability.md](07-logging-observability.md) | Logging and Observability | Logging strategy, monitoring, troubleshooting |
 
 ## Publishing to Confluence
