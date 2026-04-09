@@ -16,6 +16,7 @@ from typing import Dict
 from typing import List
 from typing import Optional
 from uuid import UUID
+from uuid import uuid4
 
 if TYPE_CHECKING:
     from dbrx_api.settings import Settings
@@ -23,6 +24,21 @@ if TYPE_CHECKING:
 from dbrx_api.monitoring.structured_log import get_module_logger
 
 logger = get_module_logger(__name__)
+
+
+def _coerce_uuid_optional(value: Any) -> Optional[UUID]:
+    """Parse a domain entity id from UUID, str, or None.
+
+    Returns None if missing or not a valid UUID string.
+    """
+    if value is None:
+        return None
+    if isinstance(value, UUID):
+        return value
+    try:
+        return UUID(str(value))
+    except (ValueError, TypeError, AttributeError):
+        return None
 
 
 def _format_token_expiry_for_email(expiry_dt: Optional[datetime]) -> str:
@@ -974,7 +990,7 @@ async def persist_pipelines_to_db(
 
             if action == "created":
                 await pipeline_repo.create_from_config(
-                    pipeline_id=pipeline_id,
+                    pipeline_id=pipeline_id or uuid4(),
                     share_id=share_id,
                     share_pack_id=share_pack_id,
                     pipeline_name=pipeline_name,
@@ -995,6 +1011,15 @@ async def persist_pipelines_to_db(
                     pre_continuous_serverless=entry.get("pre_continuous_serverless"),
                     pre_continuous_cluster_config=entry.get("pre_continuous_cluster_config"),
                 )
+                # create_from_config may remap to an existing same-share row; refresh canonical id.
+                try:
+                    _post_create = await pipeline_repo.list_by_pipeline_name(pipeline_name)
+                    if _post_create:
+                        _same_after = [r for r in _post_create if r.get("share_id") == share_id]
+                        if _same_after:
+                            pipeline_id = _same_after[0]["pipeline_id"]
+                except Exception:
+                    pass
             else:
                 await pipeline_repo.upsert_from_config(
                     share_id=share_id,
@@ -1090,7 +1115,6 @@ async def persist_jobs_to_db(
     - For created: creates new job record
     """
     import asyncio
-    from uuid import uuid4
 
     PERSIST_BATCH_SIZE = 5
     persisted_ids: List[UUID] = []
@@ -1239,6 +1263,13 @@ async def persist_jobs_to_db(
                         change_reason=change_reason,
                     )
                     persisted_ids.append(result_id)
+                    _canonical_job = await job_repo.find_job_row_for_share_and_name(
+                        share_id,
+                        share_pack_id,
+                        job_name,
+                    )
+                    if _canonical_job:
+                        job_id = _canonical_job["job_id"]
                     logger.info(f"Persisted job '{job_name}' to DB ({action})")
                     job_persist_succeeded = True
 
@@ -1322,7 +1353,15 @@ async def _sync_cross_share_job_entries(
         logger.debug(f"Cross-share job sync skipped (DB lookup failed): {err}")
         return
 
-    other_records = [r for r in all_records if r.get("job_id") != source_job_id]
+    source_norm = _coerce_uuid_optional(source_job_id)
+    if source_norm is None:
+        logger.debug(
+            "Cross-share job sync skipped: source_job_id missing or invalid "
+            f"(databricks_job_id={databricks_job_id})"
+        )
+        return
+
+    other_records = [r for r in all_records if _coerce_uuid_optional(r.get("job_id")) != source_norm]
     if not other_records:
         return
 
@@ -1410,7 +1449,15 @@ async def _sync_cross_share_pipeline_entries(
         logger.debug(f"Cross-share sync skipped (DB lookup failed): {err}")
         return
 
-    other_records = [r for r in all_records if r.get("pipeline_id") != source_pipeline_id]
+    source_norm = _coerce_uuid_optional(source_pipeline_id)
+    if source_norm is None:
+        logger.debug(
+            "Cross-share pipeline sync skipped: source_pipeline_id missing or invalid "
+            f"(databricks_pipeline_id={databricks_pipeline_id})"
+        )
+        return
+
+    other_records = [r for r in all_records if _coerce_uuid_optional(r.get("pipeline_id")) != source_norm]
     if not other_records:
         return
 

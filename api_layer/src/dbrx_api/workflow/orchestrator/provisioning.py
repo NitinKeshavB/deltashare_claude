@@ -2862,6 +2862,18 @@ async def provision_sharepack_new(
                 job_repo=job_repo_preflight,
             )
 
+            from dbrx_api.workflow.orchestrator.uc_target_guard import UcTargetDeleteRunContext
+
+            job_repo_removal_uc = JobRepository(pool) if hasattr(pool, "acquire") else None
+            uc_ctx_asset_removal: Optional[UcTargetDeleteRunContext] = None
+            if pipeline_repo and job_repo_removal_uc:
+                uc_ctx_asset_removal = UcTargetDeleteRunContext(
+                    pipeline_repo=pipeline_repo,
+                    job_repo=job_repo_removal_uc,
+                    deleted_databricks_pipeline_ids=set(),
+                    deleted_databricks_job_ids=set(),
+                )
+
             # Step 5.5: Delete pipelines for removed assets (DB-first, Databricks fallback)
             for item in removed_assets_per_share:
                 _resolved_targets = list(
@@ -2881,6 +2893,7 @@ async def provision_sharepack_new(
                     ext_schema_name=item.get("ext_schema_name"),
                     target_assets=_resolved_targets or None,
                     yaml_pipelines=_share_cfg_pipes.get("pipelines") if _share_cfg_pipes else None,
+                    uc_ctx=uc_ctx_asset_removal,
                 )
                 if deleted_pipelines:
                     created_resources.setdefault("deleted_pipelines", []).extend(deleted_pipelines)
@@ -2912,8 +2925,7 @@ async def provision_sharepack_new(
                 except ImportError:
                     pass
                 else:
-                    job_repo_removal = JobRepository(pool) if hasattr(pool, "acquire") else None
-                    if job_repo_removal:
+                    if job_repo_removal_uc:
                         _pack_uuid = share_pack_id if isinstance(share_pack_id, _UUID) else _UUID(str(share_pack_id))
                         _job_removal_share_id = await _resolve_share_id_for_job_removal(
                             share_repo,
@@ -2926,13 +2938,14 @@ async def provision_sharepack_new(
                             share_name=item["share_name"],
                             removed_assets=item["removed_assets"],
                             target_assets=_resolved_targets_jobs or None,
-                            job_repo=job_repo_removal,
+                            job_repo=job_repo_removal_uc,
                             delete_all=_share_delete_all_new,
                             share_id=_job_removal_share_id,
                             yaml_jobs=_share_cfg_matched_new.get("jobs") if _share_cfg_matched_new else None,
                             ext_catalog_name=str(item.get("ext_catalog_name") or ""),
                             ext_schema_name=str(item.get("ext_schema_name") or ""),
                             prefix_assetname=_prefix_jobs_new,
+                            uc_ctx=uc_ctx_asset_removal,
                         )
                         if deleted_jobs_new:
                             created_resources.setdefault("deleted_jobs", []).extend(deleted_jobs_new)

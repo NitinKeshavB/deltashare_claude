@@ -120,7 +120,6 @@ async def delete_uc_target_table_if_allowed(
         return
     try:
         from databricks.sdk import WorkspaceClient
-
         from dbrx_api.dbrx_auth.token_gen import get_auth_token
 
         session_token = get_auth_token(datetime.now(timezone.utc))[0]

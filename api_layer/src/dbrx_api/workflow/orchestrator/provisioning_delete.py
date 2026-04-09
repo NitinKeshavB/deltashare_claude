@@ -11,6 +11,11 @@ Optionally per-share explicit pipeline names to unschedule/delete.
   To avoid confusion, either list ALL pipeline names or omit the 'pipelines' section
   entirely so that every active pipeline for the share is deleted automatically.
 
+When a pipeline is fully removed from Databricks (no cross-share protection), the
+orchestrator revokes its target from the Delta Share (when possible), drops the
+Unity Catalog table when ``uc_target_guard`` allows (no other pipeline/job
+consumer), then deletes the DLT pipeline, then soft-deletes the DB row.
+
 Order: pipelines -> shares -> recipients.
 """
 
@@ -31,15 +36,20 @@ from dbrx_api.dltshr.recipient import delete_recipient
 from dbrx_api.dltshr.recipient import get_recipients
 from dbrx_api.dltshr.share import delete_share
 from dbrx_api.dltshr.share import get_shares
+from dbrx_api.dltshr.share import revoke_data_object_from_share
 from dbrx_api.jobs.dbrx_pipelines import delete_pipeline
 from dbrx_api.jobs.dbrx_pipelines import list_pipelines_with_search_criteria
 from dbrx_api.jobs.dbrx_schedule import delete_schedule_for_pipeline
 from dbrx_api.monitoring.structured_log import get_module_logger
 from dbrx_api.workflow.db.repository_activation_token import RecipientActivationTokenRepository
+from dbrx_api.workflow.db.repository_job import JobRepository
 from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
 from dbrx_api.workflow.db.repository_recipient import RecipientRepository
 from dbrx_api.workflow.db.repository_share import ShareRepository
+from dbrx_api.workflow.orchestrator.share_flow import _classify_assets_for_revoke
 from dbrx_api.workflow.orchestrator.status_tracker import StatusTracker
+from dbrx_api.workflow.orchestrator.uc_target_guard import UcTargetDeleteRunContext
+from dbrx_api.workflow.orchestrator.uc_target_guard import delete_uc_target_table_if_allowed
 
 logger = get_module_logger(__name__)
 
@@ -94,6 +104,31 @@ def _extract_pipeline_names(pipelines_raw: List[Any]) -> List[str]:
         elif isinstance(p, dict) and (p.get("name_prefix") or p.get("name")):
             names.append(str(p.get("name_prefix") or p.get("name")).strip())
     return names
+
+
+async def _resolve_pipeline_row_for_delete(
+    name_prefix: str,
+    share_id: Optional[UUID],
+    pipelines_list: List[Dict[str, Any]],
+    pipeline_repo: PipelineRepository,
+) -> Optional[Dict[str, Any]]:
+    """Return the active DB row for this pipeline name and share, if any."""
+    for rec in pipelines_list:
+        if rec.get("pipeline_name") != name_prefix:
+            continue
+        if share_id and rec.get("share_id") and rec["share_id"] != share_id:
+            continue
+        return rec
+    try:
+        records = await pipeline_repo.list_by_pipeline_name(name_prefix, include_deleted=False)
+    except Exception as e:  # pylint: disable=broad-except
+        logger.debug("list_by_pipeline_name failed for '{}': {}", name_prefix, e)
+        return None
+    for rec in records:
+        if share_id and rec.get("share_id") and rec["share_id"] != share_id:
+            continue
+        return rec
+    return None
 
 
 def _handle_schedule_result(sch_result: Any, pipeline_name: str, action: str = "delete schedule for") -> None:
@@ -195,6 +230,9 @@ async def _delete_explicit_pipeline(
     pending_soft_deletes: List[_SoftDelete],
     share_ids_being_deleted: Optional[Set[UUID]] = None,
     known_databricks_pipeline_id: Optional[str] = None,
+    *,
+    share_name: str = "",
+    uc_ctx: Optional[UcTargetDeleteRunContext] = None,
 ) -> None:
     """
     Delete a single pipeline from Databricks and queue its DB soft-delete.
@@ -202,7 +240,12 @@ async def _delete_explicit_pipeline(
     Cross-share protection: if another active share (not being deleted in this
     batch) references the same databricks_pipeline_id, the Databricks pipeline
     and schedule are kept alive. Only the DB record for the current share is
-    soft-deleted.
+    soft-deleted. No UC target drop or revoke in that case.
+
+    When full Databricks deletion proceeds: stop schedules, revoke target from
+    share (best-effort), drop UC table when ``uc_target_guard`` allows, delete
+    the DLT pipeline, then record the databricks id in ``uc_ctx`` for the rest
+    of the DELETE pack.
 
     Queues a DB soft-delete even when the pipeline is not found in Databricks.
     Always syncs the DB record regardless of how the pipeline was originally discovered
@@ -275,16 +318,65 @@ async def _delete_explicit_pipeline(
         )
 
     if should_delete_from_databricks:
+        row = await _resolve_pipeline_row_for_delete(name_prefix, share_id, pipelines_list, pipeline_repo)
+        target_table = (row.get("target_table") or "").strip() if row else ""
+        pipeline_uuid: Optional[UUID] = row.get("pipeline_id") if row else None
+
         sch_result = delete_schedule_for_pipeline(
             dltshr_workspace_url=workspace_url,
             pipeline_id=databricks_pipeline_id,
         )
         _handle_schedule_result(sch_result, name_prefix)
 
+        if share_name and target_table and len(target_table.split(".")) == 3:
+            try:
+                revoke_obj = _classify_assets_for_revoke([target_table], share_name, workspace_url)
+                revoke_result = revoke_data_object_from_share(
+                    dltshr_workspace_url=workspace_url,
+                    share_name=share_name,
+                    objects_to_revoke=revoke_obj,
+                )
+                if isinstance(revoke_result, str) and "not found" not in revoke_result.lower():
+                    logger.warning(
+                        "Failed to revoke target {!r} from share {!r}: {}",
+                        target_table,
+                        share_name,
+                        revoke_result,
+                    )
+                else:
+                    logger.info(
+                        "Revoked target {!r} from share {!r} before UC / pipeline delete",
+                        target_table,
+                        share_name,
+                    )
+            except Exception as revoke_err:  # pylint: disable=broad-except
+                logger.warning(
+                    "Revoke target {!r} from share {!r} raised: {}",
+                    target_table,
+                    share_name,
+                    revoke_err,
+                )
+
+        if uc_ctx is not None and pipeline_uuid is not None and target_table and len(target_table.split(".")) == 3:
+            await delete_uc_target_table_if_allowed(
+                workspace_url,
+                target_table,
+                exclude_pipeline_id=pipeline_uuid,
+                exclude_job_id=None,
+                ctx=uc_ctx,
+            )
+        elif uc_ctx is not None and (not target_table or pipeline_uuid is None):
+            logger.debug(
+                "Pipeline '{}': missing target_table or pipeline_id on DB row — skipping UC target drop",
+                name_prefix,
+            )
+
         result = delete_pipeline(dltshr_workspace_url=workspace_url, pipeline_id=databricks_pipeline_id)
         if result is not None:
             raise RuntimeError(f"Failed to delete pipeline {name_prefix}: {result}")
         logger.info("Deleted pipeline: {}", name_prefix)
+        if uc_ctx is not None and databricks_pipeline_id:
+            uc_ctx.deleted_databricks_pipeline_ids.add(str(databricks_pipeline_id))
     else:
         logger.info(
             "Pipeline '{}' kept in Databricks (cross-share protection). "
@@ -313,6 +405,9 @@ async def _delete_explicit_pipelines_for_share(
     share_pack_id: str,
     pending_soft_deletes: List[_SoftDelete],
     share_ids_being_deleted: Optional[Set[UUID]] = None,
+    *,
+    share_name: str = "",
+    uc_ctx: Optional[UcTargetDeleteRunContext] = None,
 ) -> None:
     """Delete all explicitly-listed pipelines for a share."""
     for name_prefix in explicit_pipeline_names:
@@ -325,6 +420,8 @@ async def _delete_explicit_pipelines_for_share(
             share_pack_id,
             pending_soft_deletes,
             share_ids_being_deleted=share_ids_being_deleted,
+            share_name=share_name,
+            uc_ctx=uc_ctx,
         )
 
 
@@ -471,6 +568,7 @@ async def _delete_implicit_pipelines(
     share_rec: Optional[Dict[str, Any]] = None,
     share_repo: Optional[ShareRepository] = None,
     share_ids_being_deleted: Optional[Set[UUID]] = None,
+    uc_ctx: Optional[UcTargetDeleteRunContext] = None,
 ) -> None:
     """
     Delete schedule + pipeline for all pipelines associated with a share when none are explicitly listed.
@@ -532,6 +630,8 @@ async def _delete_implicit_pipelines(
                 pending_soft_deletes=pending_soft_deletes,
                 share_ids_being_deleted=share_ids_being_deleted,
                 known_databricks_pipeline_id=dbrx_pid or None,
+                share_name=share_name,
+                uc_ctx=uc_ctx,
             )
         except Exception as e:  # pylint: disable=broad-except
             logger.warning("Failed to delete implicit pipeline '{}': {}", pipeline_name, e)
@@ -577,6 +677,7 @@ async def _process_share(
     share_pack_id: str,
     pending_soft_deletes: List[_SoftDelete],
     share_ids_being_deleted: Optional[Set[UUID]] = None,
+    uc_ctx: Optional[UcTargetDeleteRunContext] = None,
 ) -> None:
     """
     Handle pipeline cleanup and share deletion for one share entry.
@@ -625,6 +726,8 @@ async def _process_share(
             share_pack_id,
             pending_soft_deletes,
             share_ids_being_deleted=share_ids_being_deleted,
+            share_name=share_name,
+            uc_ctx=uc_ctx,
         )
 
     # Always run implicit deletion to ensure every remaining pipeline for this share
@@ -641,6 +744,7 @@ async def _process_share(
         share_rec=share_rec,
         share_repo=share_repo,
         share_ids_being_deleted=share_ids_being_deleted,
+        uc_ctx=uc_ctx,
     )
 
     # Delete all jobs for this share — reuses _delete_single_job which handles:
@@ -667,6 +771,7 @@ async def _process_share(
                         _deleted_job_names,
                         job_repo,
                         share_ids_being_deleted=share_ids_being_deleted,
+                        uc_ctx=uc_ctx,
                     )
                 except Exception as single_job_err:
                     logger.warning("Failed to delete job '{}': {}", job_rec.get("job_name", "?"), single_job_err)
@@ -907,7 +1012,7 @@ async def provision_sharepack_delete(
     Config: metadata.workspace_url, recipient: [names],
     share: [names or {name, pipelines?: [...]}].
 
-    - ALL pipelines for each share are always deleted (schedule + pipeline).
+    - ALL pipelines for each share are always deleted (schedule, UC target when safe, pipeline).
     - If explicit pipeline names are listed, those are deleted first; all remaining
       pipelines for the share are then deleted by the implicit pass.
     - Listing only some pipeline names does NOT preserve the rest — omit the
@@ -936,6 +1041,13 @@ async def provision_sharepack_delete(
         activation_token_repo = RecipientActivationTokenRepository(pool)
         share_repo = ShareRepository(pool)
         pipeline_repo = PipelineRepository(pool)
+        job_repo = JobRepository(pool)
+        uc_ctx = UcTargetDeleteRunContext(
+            pipeline_repo=pipeline_repo,
+            job_repo=job_repo,
+            deleted_databricks_pipeline_ids=set(),
+            deleted_databricks_job_ids=set(),
+        )
         pending_soft_deletes: List[_SoftDelete] = []
 
         current_step = "Step 1/4: Loading DB records for DELETE"
@@ -971,6 +1083,7 @@ async def provision_sharepack_delete(
                 str(share_pack_id),
                 pending_soft_deletes,
                 share_ids_being_deleted=share_ids_being_deleted,
+                uc_ctx=uc_ctx,
             )
 
         current_step = "Step 3/4: Deleting recipients"

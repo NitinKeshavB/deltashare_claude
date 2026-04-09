@@ -31,6 +31,7 @@ from dbrx_api.workflow.orchestrator.provisioning_delete import _persist_soft_del
 from dbrx_api.workflow.orchestrator.provisioning_delete import _process_share
 from dbrx_api.workflow.orchestrator.provisioning_delete import _share_specs_from_config
 from dbrx_api.workflow.orchestrator.provisioning_delete import provision_sharepack_delete
+from dbrx_api.workflow.orchestrator.uc_target_guard import UcTargetDeleteRunContext
 
 WORKSPACE_URL = "https://adb-test.azuredatabricks.net"
 SHARE_PACK_ID = str(uuid4())
@@ -114,6 +115,7 @@ def _pipe_record(
     share_id: UUID,
     databricks_pipeline_id: str = "",
     share_pack_id: str = SHARE_PACK_ID,
+    target_table: str = "",
 ) -> Dict[str, Any]:
     """Create a mock pipeline DB record."""
     return {
@@ -123,6 +125,7 @@ def _pipe_record(
         "databricks_pipeline_id": databricks_pipeline_id,
         "share_pack_id": share_pack_id,
         "source_table": "cat.sch.src_table",
+        "target_table": target_table,
         "is_deleted": False,
         "is_current": True,
     }
@@ -419,6 +422,129 @@ class TestDeleteExplicitPipeline:
         mock_del_pipe.assert_not_called()
         assert len(pending) >= 1
 
+    @pytest.mark.asyncio
+    @patch(
+        "dbrx_api.workflow.orchestrator.provisioning_delete.delete_uc_target_table_if_allowed", new_callable=AsyncMock
+    )
+    @patch("dbrx_api.workflow.orchestrator.provisioning_delete.revoke_data_object_from_share", return_value=None)
+    @patch("dbrx_api.workflow.orchestrator.provisioning_delete.delete_pipeline", return_value=None)
+    @patch("dbrx_api.workflow.orchestrator.provisioning_delete.delete_schedule_for_pipeline", return_value="deleted")
+    @patch("dbrx_api.workflow.orchestrator.provisioning_delete.list_pipelines_with_search_criteria")
+    async def test_full_delete_order_revoke_uc_then_pipeline(
+        self,
+        mock_search: MagicMock,
+        mock_del_sched: MagicMock,
+        mock_del_pipe: MagicMock,
+        mock_revoke: MagicMock,
+        mock_uc: AsyncMock,
+    ) -> None:
+        """Schedule → revoke → UC drop → delete_pipeline; databricks id recorded on ctx."""
+        order: list = []
+
+        def _sched(**_kw: Any) -> str:
+            order.append("sched")
+            return "deleted"
+
+        def _revoke(**_kw: Any) -> None:
+            order.append("revoke")
+            return None
+
+        async def _uc(*_args: Any, **_kw: Any) -> None:
+            order.append("uc")
+
+        def _pipe(**_kw: Any) -> None:
+            order.append("pipe")
+            return None
+
+        mock_del_sched.side_effect = _sched
+        mock_revoke.side_effect = _revoke
+        mock_uc.side_effect = _uc
+        mock_del_pipe.side_effect = _pipe
+
+        mock_search.return_value = [_dbrx_pipeline("pipe_a", DBRX_PID_1)]
+        tgt = "ext_cat.ext_schema.target_tbl"
+        pipe_rec = _pipe_record("pipe_a", PIPELINE_ID_1, SHARE_ID_A, DBRX_PID_1, target_table=tgt)
+        pipeline_repo = _make_pipeline_repo()
+        job_repo = MagicMock()
+        job_repo.list_by_target_asset = AsyncMock(return_value=[])
+        uc_ctx = UcTargetDeleteRunContext(
+            pipeline_repo=pipeline_repo,
+            job_repo=job_repo,
+            deleted_databricks_pipeline_ids=set(),
+            deleted_databricks_job_ids=set(),
+        )
+        pending: list = []
+
+        await _delete_explicit_pipeline(
+            name_prefix="pipe_a",
+            workspace_url=WORKSPACE_URL,
+            share_id=SHARE_ID_A,
+            pipelines_list=[pipe_rec],
+            pipeline_repo=pipeline_repo,
+            share_pack_id=SHARE_PACK_ID,
+            pending_soft_deletes=pending,
+            share_name="share_a",
+            uc_ctx=uc_ctx,
+        )
+
+        assert order == ["sched", "revoke", "uc", "pipe"]
+        mock_uc.assert_awaited_once()
+        uc_args, uc_kw = mock_uc.await_args
+        assert uc_args[1] == tgt
+        assert uc_kw.get("exclude_pipeline_id") == PIPELINE_ID_1
+        assert DBRX_PID_1 in uc_ctx.deleted_databricks_pipeline_ids
+
+    @pytest.mark.asyncio
+    @patch(
+        "dbrx_api.workflow.orchestrator.provisioning_delete.delete_uc_target_table_if_allowed", new_callable=AsyncMock
+    )
+    @patch("dbrx_api.workflow.orchestrator.provisioning_delete.revoke_data_object_from_share")
+    @patch("dbrx_api.workflow.orchestrator.provisioning_delete.delete_pipeline")
+    @patch("dbrx_api.workflow.orchestrator.provisioning_delete.delete_schedule_for_pipeline")
+    @patch("dbrx_api.workflow.orchestrator.provisioning_delete.list_pipelines_with_search_criteria")
+    async def test_cross_share_skips_revoke_uc_and_pipeline(
+        self,
+        mock_search: MagicMock,
+        mock_del_sched: MagicMock,
+        mock_del_pipe: MagicMock,
+        mock_revoke: MagicMock,
+        mock_uc: AsyncMock,
+    ) -> None:
+        """Cross-share protection leaves Databricks pipeline, UC, and revoke untouched."""
+        mock_search.return_value = [_dbrx_pipeline("pipe_a", DBRX_PID_1)]
+        mock_del_sched.return_value = "deleted"
+        other = _pipe_record("pipe_a", uuid4(), SHARE_ID_B, DBRX_PID_1)
+        tgt = "ext.ext.t"
+        pipe_rec = _pipe_record("pipe_a", PIPELINE_ID_1, SHARE_ID_A, DBRX_PID_1, target_table=tgt)
+        pipeline_repo = _make_pipeline_repo(pipelines_by_dbrx_id={DBRX_PID_1: [pipe_rec, other]})
+        job_repo = MagicMock()
+        uc_ctx = UcTargetDeleteRunContext(
+            pipeline_repo=pipeline_repo,
+            job_repo=job_repo,
+            deleted_databricks_pipeline_ids=set(),
+            deleted_databricks_job_ids=set(),
+        )
+        pending: list = []
+
+        await _delete_explicit_pipeline(
+            name_prefix="pipe_a",
+            workspace_url=WORKSPACE_URL,
+            share_id=SHARE_ID_A,
+            pipelines_list=[pipe_rec],
+            pipeline_repo=pipeline_repo,
+            share_pack_id=SHARE_PACK_ID,
+            pending_soft_deletes=pending,
+            share_ids_being_deleted={SHARE_ID_A},
+            share_name="share_a",
+            uc_ctx=uc_ctx,
+        )
+
+        mock_revoke.assert_not_called()
+        mock_uc.assert_not_awaited()
+        mock_del_sched.assert_not_called()
+        mock_del_pipe.assert_not_called()
+        assert uc_ctx.deleted_databricks_pipeline_ids == set()
+
 
 # ============================================================================
 # Test: _delete_implicit_pipelines
@@ -450,6 +576,7 @@ class TestDeleteImplicitPipelines:
         mock_del.assert_awaited_once()
         call_kwargs = mock_del.call_args
         assert call_kwargs.kwargs.get("known_databricks_pipeline_id") == DBRX_PID_1
+        assert call_kwargs.kwargs.get("share_name") == "share_a"
 
     @pytest.mark.asyncio
     @patch("dbrx_api.workflow.orchestrator.provisioning_delete._delete_explicit_pipeline", new_callable=AsyncMock)
@@ -637,6 +764,10 @@ class TestProvisionSharepackDelete:
     @patch("dbrx_api.workflow.orchestrator.provisioning_delete.get_recipients")
     @patch("dbrx_api.workflow.orchestrator.provisioning_delete.delete_share", return_value=None)
     @patch("dbrx_api.workflow.orchestrator.provisioning_delete.get_shares")
+    @patch(
+        "dbrx_api.workflow.orchestrator.provisioning_delete.delete_uc_target_table_if_allowed", new_callable=AsyncMock
+    )
+    @patch("dbrx_api.workflow.orchestrator.provisioning_delete.revoke_data_object_from_share", return_value=None)
     @patch("dbrx_api.workflow.orchestrator.provisioning_delete.delete_pipeline", return_value=None)
     @patch("dbrx_api.workflow.orchestrator.provisioning_delete.delete_schedule_for_pipeline", return_value="deleted")
     @patch("dbrx_api.workflow.orchestrator.provisioning_delete.list_pipelines_with_search_criteria")
@@ -645,6 +776,8 @@ class TestProvisionSharepackDelete:
         mock_list_pips: MagicMock,
         mock_del_sched: MagicMock,
         mock_del_pipe: MagicMock,
+        _mock_revoke: MagicMock,
+        mock_uc: AsyncMock,
         mock_get_shares: MagicMock,
         mock_del_share: MagicMock,
         mock_get_recip: MagicMock,
@@ -656,8 +789,8 @@ class TestProvisionSharepackDelete:
         MockTokenRepo: MagicMock,
     ) -> None:
         """Two shares with one pipeline each, one recipient — all deleted."""
-        pipe_a = _pipe_record("pipe_share_a", PIPELINE_ID_1, SHARE_ID_A, DBRX_PID_1)
-        pipe_b = _pipe_record("pipe_share_b", PIPELINE_ID_2, SHARE_ID_B, DBRX_PID_2)
+        pipe_a = _pipe_record("pipe_share_a", PIPELINE_ID_1, SHARE_ID_A, DBRX_PID_1, target_table="c1.s1.t_a")
+        pipe_b = _pipe_record("pipe_share_b", PIPELINE_ID_2, SHARE_ID_B, DBRX_PID_2, target_table="c1.s1.t_b")
         share_a = _share_record("CMG_share_API", SHARE_ID_A)
         share_b = _share_record("WD_share_API", SHARE_ID_B)
 
@@ -725,6 +858,7 @@ class TestProvisionSharepackDelete:
         tracker.complete.assert_awaited_once()
         assert mock_del_pipe.call_count == 2
         assert mock_del_share.call_count == 2
+        assert mock_uc.await_count == 2
 
     @pytest.mark.asyncio
     @patch("dbrx_api.workflow.orchestrator.provisioning_delete.RecipientActivationTokenRepository")
@@ -732,6 +866,10 @@ class TestProvisionSharepackDelete:
     @patch("dbrx_api.workflow.orchestrator.provisioning_delete.ShareRepository")
     @patch("dbrx_api.workflow.orchestrator.provisioning_delete.PipelineRepository")
     @patch("dbrx_api.workflow.orchestrator.provisioning_delete.StatusTracker")
+    @patch(
+        "dbrx_api.workflow.orchestrator.provisioning_delete.delete_uc_target_table_if_allowed", new_callable=AsyncMock
+    )
+    @patch("dbrx_api.workflow.orchestrator.provisioning_delete.revoke_data_object_from_share", return_value=None)
     @patch("dbrx_api.workflow.orchestrator.provisioning_delete.delete_pipeline", return_value=None)
     @patch("dbrx_api.workflow.orchestrator.provisioning_delete.delete_schedule_for_pipeline", return_value="deleted")
     @patch("dbrx_api.workflow.orchestrator.provisioning_delete.delete_share", return_value=None)
@@ -744,6 +882,8 @@ class TestProvisionSharepackDelete:
         mock_del_share: MagicMock,
         mock_del_sched: MagicMock,
         mock_del_pipe: MagicMock,
+        _mock_revoke: MagicMock,
+        mock_uc: AsyncMock,
         MockTracker: MagicMock,
         MockPipeRepo: MagicMock,
         MockShareRepo: MagicMock,
@@ -752,8 +892,8 @@ class TestProvisionSharepackDelete:
     ) -> None:
         """Shared pipeline between share_a (being deleted) and share_c (NOT deleted) → Databricks kept."""
         share_c_id = uuid4()
-        pipe_rec_a = _pipe_record("shared_pipe", PIPELINE_ID_1, SHARE_ID_A, DBRX_PID_1)
-        pipe_rec_c = _pipe_record("shared_pipe", uuid4(), share_c_id, DBRX_PID_1)
+        pipe_rec_a = _pipe_record("shared_pipe", PIPELINE_ID_1, SHARE_ID_A, DBRX_PID_1, target_table="c.s.tshared")
+        pipe_rec_c = _pipe_record("shared_pipe", uuid4(), share_c_id, DBRX_PID_1, target_table="c.s.tshared")
         share_a = _share_record("share_a", SHARE_ID_A)
 
         share_repo = MockShareRepo.return_value
@@ -800,6 +940,7 @@ class TestProvisionSharepackDelete:
 
         # Pipeline should NOT be deleted from Databricks (cross-share protection)
         mock_del_pipe.assert_not_called()
+        mock_uc.assert_not_awaited()
         # Share should still be deleted
         mock_del_share.assert_called_once()
         tracker.complete.assert_awaited_once()

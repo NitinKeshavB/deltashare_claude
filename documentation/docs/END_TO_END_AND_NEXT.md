@@ -37,7 +37,7 @@ Many routes **sync** into the domain DB when `domain_db_pool` is configured (hea
 
 | Mechanism | Use when |
 |-----------|-----------|
-| **Share pack DELETE strategy** | Removing whole shares/recipients/pipelines in bulk with orchestration, rollback, and UC target handling in workflow code. |
+| **Share pack DELETE strategy** | Removing whole shares/recipients/pipelines in bulk: per pipeline, cross-share check → stop schedule → revoke target from share → UC table drop when `uc_target_guard` allows → delete DLT → soft-delete DB row; then shares and recipients. |
 | **`DELETE /api/pipelines/{name}`** | Narrow case: one **Databricks** pipeline name maps to **exactly one** current `deltashare.pipelines` row with `share_id` and a valid 3-tier `target_table`, and you want revoke-from-share + DB `share_assets` update + Databricks delete in one API call. |
 
 If the domain row is **ambiguous** (0 or multiple rows, missing `share_id`, bad target FQN) or domain DB is **off**, the API returns **409** and directs callers to **share pack YAML** (`/api/workflow/sharepack/upload_and_validate`).

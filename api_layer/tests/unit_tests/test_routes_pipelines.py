@@ -834,6 +834,7 @@ class TestDeletePipelineEndpoint:
             "pipeline_id": pid,
             "share_id": sid,
             "target_table": "ext.extsch.target_tbl",
+            "databricks_pipeline_id": "test-pipeline-id-123",
         }
         share_row = {
             "share_id": sid,
@@ -872,12 +873,16 @@ class TestDeletePipelineEndpoint:
                 "dbrx_api.routes.routes_pipelines.revoke_data_object_from_share",
                 return_value=MagicMock(),
             ) as mock_revoke,
+            patch("dbrx_api.routes.routes_pipelines.WorkspaceClient") as mock_wc,
+            patch("dbrx_api.routes.routes_pipelines.get_auth_token", return_value=("tok",)),
         ):
             mock_get.return_value = mock_pipeline_state_info()
             mock_delete.return_value = None
             pr_inst = mock_pr.return_value
             pr_inst.list_by_pipeline_name = AsyncMock(return_value=[db_row])
+            pr_inst.list_by_databricks_pipeline_id = AsyncMock(return_value=[db_row])
             pr_inst.soft_delete = AsyncMock()
+            mock_wc.return_value.tables.delete = MagicMock()
             sr_inst = mock_sr.return_value
             sr_inst.get_current = AsyncMock(return_value=share_row)
             sr_inst.remove_share_asset_fqn_case_insensitive = AsyncMock(return_value=True)
@@ -892,6 +897,7 @@ class TestDeletePipelineEndpoint:
             assert call_args[1] == "test-pipeline-id-123"
             mock_classify.assert_called_once()
             mock_revoke.assert_called_once()
+            mock_wc.return_value.tables.delete.assert_called_once_with(full_name="ext.extsch.target_tbl")
             pr_inst.soft_delete.assert_awaited_once()
             sr_inst.remove_share_asset_fqn_case_insensitive.assert_awaited()
 
@@ -918,7 +924,7 @@ class TestDeletePipelineEndpoint:
         mock_auth_token,
         mock_pipeline_state_info,
     ):
-        """Two active pipeline rows for same name -> 409 YAML hint."""
+        """Two active pipeline rows for same name -> 409 multi-share workflow message."""
         app.state.domain_db_pool = MagicMock()
         app.state.domain_db_pool.pool = MagicMock()
         app.state.domain_db_pool.close = AsyncMock()
@@ -933,7 +939,9 @@ class TestDeletePipelineEndpoint:
             )
             response = client.delete(f"{API_BASE}/pipelines/test-pipeline")
             assert response.status_code == status.HTTP_409_CONFLICT
-            assert "exactly one" in response.json()["detail"].lower()
+            detail_lower = response.json()["detail"].lower()
+            assert "more than one share" in detail_lower
+            assert "share pack yaml workflow" in detail_lower
 
     def test_delete_pipeline_revoke_failure_returns_400(
         self,
@@ -949,7 +957,12 @@ class TestDeletePipelineEndpoint:
         app.state.domain_db_pool.initialize = AsyncMock()
         sid = uuid4()
         pid = uuid4()
-        db_row = {"pipeline_id": pid, "share_id": sid, "target_table": "a.b.c"}
+        db_row = {
+            "pipeline_id": pid,
+            "share_id": sid,
+            "target_table": "a.b.c",
+            "databricks_pipeline_id": "test-pipeline-id-123",
+        }
         share_row = {
             "share_id": sid,
             "share_name": "s1",
@@ -971,6 +984,7 @@ class TestDeletePipelineEndpoint:
             patch("dbrx_api.routes.routes_pipelines.delete_pipeline_sdk") as mock_delete,
         ):
             mock_pr.return_value.list_by_pipeline_name = AsyncMock(return_value=[db_row])
+            mock_pr.return_value.list_by_databricks_pipeline_id = AsyncMock(return_value=[db_row])
             mock_sr.return_value.get_current = AsyncMock(return_value=share_row)
             mock_get.return_value = mock_pipeline_state_info()
             response = client.delete(f"{API_BASE}/pipelines/test-pipeline")
@@ -990,7 +1004,12 @@ class TestDeletePipelineEndpoint:
         app.state.domain_db_pool.initialize = AsyncMock()
         sid = uuid4()
         pid = uuid4()
-        db_row = {"pipeline_id": pid, "share_id": sid, "target_table": "a.b.c"}
+        db_row = {
+            "pipeline_id": pid,
+            "share_id": sid,
+            "target_table": "a.b.c",
+            "databricks_pipeline_id": "test-pipeline-id-123",
+        }
         share_row = {
             "share_id": sid,
             "share_name": "s1",
@@ -1003,16 +1022,10 @@ class TestDeletePipelineEndpoint:
         with (
             patch("dbrx_api.routes.routes_pipelines.PipelineRepository") as mock_pr,
             patch("dbrx_api.routes.routes_pipelines.ShareRepository") as mock_sr,
-            patch("dbrx_api.routes.routes_pipelines._classify_assets_for_revoke", return_value={"tables": ["a.b.c"]}),
-            patch(
-                "dbrx_api.routes.routes_pipelines.revoke_data_object_from_share",
-                return_value=MagicMock(),
-            ),
             patch("dbrx_api.routes.routes_pipelines.get_pipeline_by_name_sdk") as mock_get,
         ):
             mock_pr.return_value.list_by_pipeline_name = AsyncMock(return_value=[db_row])
             mock_sr.return_value.get_current = AsyncMock(return_value=share_row)
-            mock_sr.return_value.remove_share_asset_fqn_case_insensitive = AsyncMock(return_value=True)
             mock_get.return_value = None
 
             response = client.delete(f"{API_BASE}/pipelines/nonexistent-pipeline")
@@ -1034,7 +1047,12 @@ class TestDeletePipelineEndpoint:
         app.state.domain_db_pool.initialize = AsyncMock()
         sid = uuid4()
         pid = uuid4()
-        db_row = {"pipeline_id": pid, "share_id": sid, "target_table": "a.b.c"}
+        db_row = {
+            "pipeline_id": pid,
+            "share_id": sid,
+            "target_table": "a.b.c",
+            "databricks_pipeline_id": "test-pipeline-id-123",
+        }
         share_row = {
             "share_id": sid,
             "share_name": "s1",
@@ -1054,17 +1072,123 @@ class TestDeletePipelineEndpoint:
             ),
             patch("dbrx_api.routes.routes_pipelines.get_pipeline_by_name_sdk") as mock_get,
             patch("dbrx_api.routes.routes_pipelines.delete_pipeline_sdk") as mock_delete,
+            patch("dbrx_api.routes.routes_pipelines.WorkspaceClient") as mock_wc,
+            patch("dbrx_api.routes.routes_pipelines.get_auth_token", return_value=("tok",)),
         ):
             mock_pr.return_value.list_by_pipeline_name = AsyncMock(return_value=[db_row])
+            mock_pr.return_value.list_by_databricks_pipeline_id = AsyncMock(return_value=[db_row])
             mock_sr.return_value.get_current = AsyncMock(return_value=share_row)
             mock_sr.return_value.remove_share_asset_fqn_case_insensitive = AsyncMock(return_value=True)
             mock_get.return_value = mock_pipeline_state_info()
             mock_delete.return_value = "User is not an owner of the pipeline"
+            mock_wc.return_value.tables.delete = MagicMock()
 
             response = client.delete(f"{API_BASE}/pipelines/test-pipeline")
 
             assert response.status_code == status.HTTP_403_FORBIDDEN
             assert "permission" in response.json()["detail"].lower()
+
+    def test_delete_pipeline_cross_share_protected_returns_409(
+        self,
+        client,
+        app,
+        mock_auth_token,
+        mock_pipeline_state_info,
+    ):
+        """Second DB row shares databricks_pipeline_id -> 409, no revoke or delete."""
+        app.state.domain_db_pool = MagicMock()
+        app.state.domain_db_pool.pool = MagicMock()
+        app.state.domain_db_pool.close = AsyncMock()
+        app.state.domain_db_pool.initialize = AsyncMock()
+        sid = uuid4()
+        pid = uuid4()
+        other_pid = uuid4()
+        db_row = {
+            "pipeline_id": pid,
+            "share_id": sid,
+            "target_table": "a.b.c",
+            "databricks_pipeline_id": "test-pipeline-id-123",
+        }
+        other_row = {
+            "pipeline_id": other_pid,
+            "share_id": sid,
+            "target_table": "a.b.c",
+            "databricks_pipeline_id": "test-pipeline-id-123",
+        }
+        share_row = {
+            "share_id": sid,
+            "share_name": "s1",
+            "is_deleted": False,
+            "databricks_share_id": "x",
+            "share_assets": [],
+            "recipients": [],
+            "share_tags": [],
+        }
+        with (
+            patch("dbrx_api.routes.routes_pipelines.PipelineRepository") as mock_pr,
+            patch("dbrx_api.routes.routes_pipelines.ShareRepository") as mock_sr,
+            patch("dbrx_api.routes.routes_pipelines.get_pipeline_by_name_sdk") as mock_get,
+            patch("dbrx_api.routes.routes_pipelines.revoke_data_object_from_share") as mock_revoke,
+            patch("dbrx_api.routes.routes_pipelines.delete_pipeline_sdk") as mock_delete,
+        ):
+            mock_pr.return_value.list_by_pipeline_name = AsyncMock(return_value=[db_row])
+            mock_pr.return_value.list_by_databricks_pipeline_id = AsyncMock(return_value=[db_row, other_row])
+            mock_sr.return_value.get_current = AsyncMock(return_value=share_row)
+            mock_get.return_value = mock_pipeline_state_info()
+
+            response = client.delete(f"{API_BASE}/pipelines/test-pipeline")
+
+            assert response.status_code == status.HTTP_409_CONFLICT
+            detail_lower = response.json()["detail"].lower()
+            assert "more than one share" in detail_lower
+            assert "share pack yaml workflow" in detail_lower
+            mock_revoke.assert_not_called()
+            mock_delete.assert_not_called()
+
+    def test_delete_pipeline_databricks_id_drift_returns_409(
+        self,
+        client,
+        app,
+        mock_auth_token,
+        mock_pipeline_state_info,
+    ):
+        """DB databricks_pipeline_id mismatches SDK -> 409 YAML hint."""
+        app.state.domain_db_pool = MagicMock()
+        app.state.domain_db_pool.pool = MagicMock()
+        app.state.domain_db_pool.close = AsyncMock()
+        app.state.domain_db_pool.initialize = AsyncMock()
+        sid = uuid4()
+        pid = uuid4()
+        db_row = {
+            "pipeline_id": pid,
+            "share_id": sid,
+            "target_table": "a.b.c",
+            "databricks_pipeline_id": "wrong-id",
+        }
+        share_row = {
+            "share_id": sid,
+            "share_name": "s1",
+            "is_deleted": False,
+            "databricks_share_id": "x",
+            "share_assets": [],
+            "recipients": [],
+            "share_tags": [],
+        }
+        with (
+            patch("dbrx_api.routes.routes_pipelines.PipelineRepository") as mock_pr,
+            patch("dbrx_api.routes.routes_pipelines.ShareRepository") as mock_sr,
+            patch("dbrx_api.routes.routes_pipelines.get_pipeline_by_name_sdk") as mock_get,
+            patch("dbrx_api.routes.routes_pipelines.revoke_data_object_from_share") as mock_revoke,
+        ):
+            mock_pr.return_value.list_by_pipeline_name = AsyncMock(return_value=[db_row])
+            mock_sr.return_value.get_current = AsyncMock(return_value=share_row)
+            mock_get.return_value = mock_pipeline_state_info()
+
+            response = client.delete(f"{API_BASE}/pipelines/test-pipeline")
+
+            assert response.status_code == status.HTTP_409_CONFLICT
+            assert "does not match" in response.json()["detail"].lower()
+            mock_revoke.assert_not_called()
 
 
 class TestGetPipelineByNameEndpoint:
