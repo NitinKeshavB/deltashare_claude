@@ -46,6 +46,7 @@
 - Production-ready Azure deployment
 - Enterprise-grade monitoring and logging
 - Security best practices implementation
+- **Pipeline delete by name** (`DELETE /api/pipelines/{name}`): when domain DB is enabled, revokes the pipeline’s target from the linked Delta Share, updates `share_assets`, deletes the DLT in Databricks, and soft-deletes the pipeline row; **409** directs to share pack DELETE if preflight cannot resolve exactly one row
 
 ---
 
@@ -60,6 +61,7 @@
 ### Known Constraints
 
 - **Workflow:** Requires PostgreSQL domain database and Azure Storage Queue
+- **DELETE pipeline (REST):** Requires domain DB; ambiguous or missing rows must be fixed via share pack DELETE YAML, not this endpoint alone
 - **D2D Recipients:** Do not support IP access lists
 - **Token Caching:** In-memory only (no distributed cache)
 
@@ -80,7 +82,8 @@
 
 - **API Status:** [API Dev Status](https://jlldigitalproductengineering.atlassian.net/wiki/spaces/DP/pages/20587970637/API+Dev+Status)
 - **Confluence:** [Enterprise Delta Share Application](https://jlldigitalproductengineering.atlassian.net/wiki/spaces/DP/pages/20491567149/Enterprise+Delta+Share+Application)
+- **Repo:** [End-to-end journey and near-term roadmap](../END_TO_END_AND_NEXT.md)
 
 ---
 
-**Document Version:** 1.0 | **Last Updated:** 2025-02-25
+**Document Version:** 1.1 | **Last Updated:** 2026-04-09

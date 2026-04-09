@@ -16,18 +16,24 @@
 ### MCP Integration
 
 - Expose Delta Share API as MCP tools for Cursor and other AI agents
-- OpenAPI-driven MCP server option
+- OpenAPI-driven MCP server option (Databricks AI Dev Kit patterns already used in-repo for development)
+
+### Documentation and operator experience
+
+- Keep [END_TO_END_AND_NEXT.md](../END_TO_END_AND_NEXT.md), OpenAPI (`make generate-openapi`), and Postman collections aligned with route behavior
+- Optional: UC `DROP TABLE` symmetry for REST pipeline delete (today workflow DELETE may use `uc_target_guard` separately)
 
 ---
 
-## Roadmap Timeline
+## Roadmap Timeline (rolling)
 
-| Quarter | Focus | Key Deliverables |
-|---------|-------|-------------------|
-| **Q1 2024** | Foundation Enhancement | Performance optimization, enhanced monitoring |
-| **Q2 2024** | Advanced Features | Bulk operations, advanced security (RBAC) |
-| **Q3 2024** | Integration & Automation | CI/CD pipeline, ServiceNow/JIRA integration |
-| **Q4 2024** | Enterprise Features | Multi-tenant architecture, advanced analytics |
+| Horizon | Focus | Examples |
+|---------|-------|----------|
+| **Near term** | Phase 2 UI + docs | Next.js operator surfaces in `web/`; status and read-heavy flows first |
+| **Mid term** | Integration & governance | Deeper ServiceNow/JIRA hooks, RBAC where APIM + Entra leave gaps |
+| **Longer term** | Scale & analytics | Cost/usage dashboards, multi-region operational playbooks |
+
+*Historical quarter rows (2024) were retired; treat the table above as the living view.*
 
 ---
 
@@ -65,4 +71,4 @@
 
 ---
 
-**Document Version:** 1.0 | **Last Updated:** 2025-02-25
+**Document Version:** 1.1 | **Last Updated:** 2026-04-09

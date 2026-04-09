@@ -35,6 +35,7 @@ JLLT-EDP-DeltaShare/
 │   │   │   ├── routes_jobs.py
 │   │   │   ├── routes_schedule.py
 │   │   │   ├── routes_metrics.py
+│   │   │   ├── routes_tenant.py
 │   │   │   └── routes_workflow.py
 │   │   ├── schemas/               # Pydantic models
 │   │   ├── dltshr/                # Delta Sharing SDK
@@ -57,6 +58,8 @@ JLLT-EDP-DeltaShare/
 │   │   │   ├── orchestrator/      # Provisioning (NEW, UPDATE, DELETE strategies)
 │   │   │   │   ├── pipeline_flow.py  # DLT pipeline provisioning
 │   │   │   │   ├── job_flow.py       # Job provisioning (schema discovery, safe upgrade)
+│   │   │   │   ├── uc_target_guard.py  # UC target cleanup helpers (DELETE strategy)
+│   │   │   │   ├── removal_verify.py   # Share asset removal preflight verification
 │   │   │   │   └── ...            # recipient_flow, share_flow, db_persist, etc.
 │   │   │   ├── parsers/           # YAML + Excel share pack parsers
 │   │   │   ├── email/             # SendGrid email notifications
@@ -66,7 +69,7 @@ JLLT-EDP-DeltaShare/
 │   │   ├── settings.py            # Configuration
 │   │   ├── dependencies.py        # FastAPI dependencies
 │   │   └── errors.py              # Exception handlers
-│   ├── tests/                     # Test suite (31 test files)
+│   ├── tests/                     # Test suite (51 test files)
 │   ├── Makefile                   # Development commands
 │   └── run.sh                     # Task runner
 ├── pyproject.toml                 # Python project configuration
@@ -143,7 +146,7 @@ make run-dev
 | GET | `/pipelines` | List all DLT pipelines |
 | GET | `/pipelines/{name}` | Get pipeline details |
 | POST | `/pipelines/{name}` | Create DLT pipeline |
-| DELETE | `/pipelines/{name}` | Delete pipeline |
+| DELETE | `/pipelines/{name}` | Delete pipeline: domain-DB preflight → revoke target from share → update `share_assets` → delete DLT → soft-delete row; **409** if ambiguous/missing row (use share pack YAML) |
 | PUT | `/pipelines/{name}/configuration` | Update pipeline configuration |
 | PUT | `/pipelines/{name}/libraries` | Update pipeline libraries |
 | PUT | `/pipelines/{name}/notifications/add` | Add notification recipients |
@@ -184,6 +187,14 @@ make run-dev
 | GET | `/pipelines/{name}/metrics` | Get pipeline execution metrics |
 | GET | `/pipelines/{name}/job-runs/metrics` | Get job run metrics |
 
+### Tenants (Always Registered)
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/tenants` | List all tenants |
+| GET | `/tenants/{id}` | Get tenant details |
+| GET | `/tenants/{id}/regions` | List regions for a tenant |
+| GET | `/tenants/{id}/projects` | List projects for a tenant |
+
 ### Workflow (Feature-Flagged)
 
 > **Note:** The workflow upload endpoint does **not** require `X-Workspace-URL` header.
@@ -192,6 +203,8 @@ make run-dev
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
+| POST | `/workflow/tenant/upload` | Upload tenant onboarding YAML (async via queue) |
+| GET | `/workflow/tenant/pack/{id}/status` | Get tenant pack onboarding status |
 | POST | `/workflow/sharepack/upload_and_validate` | Upload YAML/Excel share pack or tenant onboarding |
 | GET | `/workflow/sharepack/{id}` | Get share pack status |
 | GET | `/workflow/health` | Workflow system health check |
@@ -247,6 +260,8 @@ A share can use **both** pipelines and jobs — each source asset must be covere
 - **Execution order**: Pipelines → Shares → Recipients
 - **Pipeline behavior**: All pipelines for each share are always deleted. If explicit pipeline names are listed, those are deleted first; remaining pipelines are then deleted. Listing only some pipeline names does **not** preserve the rest.
 - **Job behavior**: All jobs for each share are deleted (with cross-share protection). Schema bulk removal requires `delete_all: true` confirmation.
+- **UC target guard**: Target UC tables are only dropped when no remaining pipeline or job references them (`uc_target_guard.py`). Prevents orphaning shared targets across pipelines/jobs.
+- **Removal verification**: Preflight check (`removal_verify.py`) ensures share asset removal won't orphan pipeline/job DB rows before revocation proceeds.
 - **Discovery**: Uses DB records first; falls back to Databricks search by share name when no DB records exist
 
 ## Development
@@ -281,6 +296,7 @@ pre-commit run --all-files
   - [UPDATE with Jobs](api_layer/sharepack_templates/sample_update_shares_with_jobs.yaml) - Schedule, notifications, tags, compute switch, load strategy upgrade
   - [DELETE with Jobs](api_layer/sharepack_templates/sample_delete_shares_with_jobs.yaml) - 3-tier, target-based, schema bulk removal
 - [Confluence](https://jlldigitalproductengineering.atlassian.net/wiki/spaces/DP/pages/20491567149/Enterprise+Delta+Share+Application)
-- [Confluence Documentation (Markdown)](documentation/docs/confluence/) - Confluence-ready docs (7 pages)
+- [End-to-end journey & near-term roadmap](documentation/docs/END_TO_END_AND_NEXT.md) - Tenant → share pack → APIs; pipeline delete vs workflow; what’s next
+- [Confluence Documentation (Markdown)](documentation/docs/confluence/) - Confluence-ready docs (see index; includes link to end-to-end guide)
 - [API Docs (Swagger)](http://localhost:8000/) - Local development (requires running server)
 - [API Docs (Static HTML)](documentation/docs/html/api-docs.html) - Standalone ReDoc (generate with `make generate-api-docs-html`)

@@ -107,6 +107,19 @@ Token operations are deferred to the final step of provisioning (after recipient
 
 ---
 
+## DLT Pipeline Delete: Workflow vs REST API
+
+| Path | When to use | Flow |
+|------|-------------|------|
+| **Share pack DELETE** | Removing shares/recipients and their pipelines in bulk with orchestration, UC target guard, and notifications | Upload DELETE YAML → queue → `provision_sharepack_delete` (pipelines → shares → recipients) |
+| **`DELETE /api/pipelines/{name}`** | Exactly one current `deltashare.pipelines` row for that Databricks name, with `share_id` and a 3-tier `target_table`; you want revoke-from-share + `share_assets` update + Databricks delete in one call | Preflight (PostgreSQL) → revoke target from linked share → strip FQN from `share_assets` (SCD2) → delete DLT → soft-delete pipeline row |
+
+**409 on REST delete:** Domain DB missing, ambiguous row (0 or multiple), missing `share_id`, or invalid `target_table`. Response body points to **`POST /api/workflow/sharepack/upload_and_validate`** with DELETE strategy.
+
+Provisioning is assumed to prevent duplicate pipelines/jobs on the same UC target; the REST delete endpoint does not scan all consumers by target.
+
+---
+
 ## Share Assets - Explicit vs Declarative
 
 ### Explicit Approach (Recommended)
@@ -170,4 +183,4 @@ share_assets:
 
 ---
 
-**Document Version:** 1.1 | **Last Updated:** 2026-03-10
+**Document Version:** 1.2 | **Last Updated:** 2026-04-09

@@ -1,14 +1,18 @@
+import asyncio
 import json
 from datetime import datetime
 from datetime import timezone
 from typing import Any
+from typing import Dict
 from typing import Literal
 from typing import Optional
 from typing import Union
+from uuid import UUID
 
 from databricks.sdk.service.pipelines import CreatePipelineResponse
 from databricks.sdk.service.pipelines import GetPipelineResponse
 from dbrx_api.dependencies import get_workspace_url
+from dbrx_api.dltshr.share import revoke_data_object_from_share
 from dbrx_api.jobs.dbrx_pipelines import UnresolvedPipelineTargetFqnError
 from dbrx_api.jobs.dbrx_pipelines import build_uc_pipeline_target_fqn
 from dbrx_api.jobs.dbrx_pipelines import compute_snapshot_before_continuous_flip
@@ -40,6 +44,8 @@ from dbrx_api.workflow.db.pipeline_notification_structured import collect_schedu
 from dbrx_api.workflow.db.pipeline_notification_structured import pipeline_notifications_from_get_spec
 from dbrx_api.workflow.db.pipeline_notification_structured import structured_dict_to_pipeline_notifications
 from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
+from dbrx_api.workflow.db.repository_share import ShareRepository
+from dbrx_api.workflow.orchestrator.share_flow import _classify_assets_for_revoke
 from fastapi import APIRouter
 from fastapi import Depends
 from fastapi import HTTPException
@@ -52,6 +58,79 @@ from fastapi.responses import JSONResponse
 logger = get_module_logger(__name__)
 
 ROUTER_DBRX_PIPELINES = APIRouter(tags=["Pipelines"])
+
+_PIPELINE_DELETE_YAML_HINT = (
+    "Use the share pack YAML workflow (DELETE or UPDATE strategy) via "
+    "/api/workflow/sharepack/upload_and_validate instead of this API endpoint."
+)
+
+
+def _pipeline_delete_requires_domain_db_message() -> str:
+    """User-facing detail when domain DB is not configured."""
+    return (
+        "Deleting a pipeline via this API requires the workflow domain database to be configured. "
+        f"{_PIPELINE_DELETE_YAML_HINT}"
+    )
+
+
+def _pipeline_delete_blocked_message(prefix: str) -> str:
+    """User-facing detail for ambiguous / multi-share / cross-consumer cases."""
+    return f"{prefix.strip()} {_PIPELINE_DELETE_YAML_HINT}"
+
+
+def _as_uuid(value: Any) -> UUID:
+    """Coerce asyncpg/UUID-like value to UUID."""
+    if isinstance(value, UUID):
+        return value
+    return UUID(str(value))
+
+
+async def _preflight_pipeline_delete_domain_checks(
+    pool: Any,
+    pipeline_name: str,
+) -> tuple[Dict[str, Any], str]:
+    """Validate API pipeline delete preconditions in the domain DB.
+
+    Provisioning is assumed to prevent duplicate pipelines or jobs on the same
+    target asset, so we only require an unambiguous pipeline row here.
+
+    Returns:
+        Tuple of (the single pipeline row dict, target_table FQN).
+
+    Raises:
+        HTTPException: 409 when preflight fails.
+    """
+    pipeline_repo = PipelineRepository(pool)
+
+    rows = await pipeline_repo.list_by_pipeline_name(pipeline_name)
+    if len(rows) != 1:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=_pipeline_delete_blocked_message(
+                f"Pipeline {pipeline_name!r} must have exactly one active data-model row with a linked share."
+            ),
+        )
+
+    row = rows[0]
+    share_id_raw = row.get("share_id")
+    if share_id_raw is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=_pipeline_delete_blocked_message(
+                f"Pipeline {pipeline_name!r} has no linked share_id in the data model."
+            ),
+        )
+
+    target = (row.get("target_table") or "").strip()
+    if not target or len(_dot_parts(target)) < 3:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=_pipeline_delete_blocked_message(
+                f"Pipeline {pipeline_name!r} must have a 3-tier target_table FQN in the data model."
+            ),
+        )
+
+    return row, target
 
 
 def _dot_parts(name: str) -> list[str]:
@@ -1099,6 +1178,18 @@ async def create_dlt_pipeline(
                 }
             },
         },
+        status.HTTP_409_CONFLICT: {
+            "description": "Domain DB / share model preflight failed — use share pack YAML workflow",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "detail": "Pipeline 'p' must have exactly one active data-model row with a linked share. "
+                        "Use the share pack YAML workflow (DELETE or UPDATE strategy) via "
+                        "/api/workflow/sharepack/upload_and_validate instead of this API endpoint."
+                    }
+                }
+            },
+        },
     },
 )
 async def delete_pipeline_by_name(
@@ -1110,27 +1201,15 @@ async def delete_pipeline_by_name(
     """
     Delete a DLT pipeline by name.
 
-    Permanently removes the pipeline from Databricks. If the workflow database is
-    configured, every matching record in ``deltashare.pipelines`` is SCD2-soft-deleted
-    (row expired, not physically removed) so the audit trail is preserved.
+    Requires the **workflow domain database**. The pipeline must have **exactly one**
+    active row in ``deltashare.pipelines`` with a non-null ``share_id`` and a 3-tier
+    ``target_table``. Duplicate targets are prevented at provisioning time; if the row
+    is ambiguous or invalid, **409** instructs you to use the **share pack YAML**
+    workflow instead.
 
-    **Example request:**
-    ```
-    DELETE /api/pipelines/my_scd2_pipeline
-    X-Workspace-URL: https://adb-123456.azuredatabricks.net
-    ```
-
-    **Example success response (200):**
-    ```json
-    {"message": "Pipeline 'my_scd2_pipeline' deleted successfully"}
-    ```
-
-    **Error responses:**
-    - **404** — pipeline not found in the workspace
-    - **403** — the service principal is not the pipeline owner
-
-    **Note:** Pipelines provisioned via a share pack should be removed through the
-    workflow DELETE strategy, not this endpoint.
+    On success: revokes the target from the linked Delta Share, updates ``share_assets``
+    in the data model, deletes the pipeline in Databricks, then SCD2-soft-deletes the
+    pipeline row.
     """
     # Validate no leading or trailing spaces
     if pipeline_name != pipeline_name.strip():
@@ -1160,7 +1239,81 @@ async def delete_pipeline_by_name(
         workspace_url=workspace_url,
     )
 
-    # Check if pipeline exists and get pipeline object with ID
+    if not hasattr(request.app.state, "domain_db_pool") or request.app.state.domain_db_pool is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=_pipeline_delete_requires_domain_db_message(),
+        )
+
+    pool = request.app.state.domain_db_pool.pool
+    db_row, target_fqn = await _preflight_pipeline_delete_domain_checks(pool, pipeline_name)
+
+    share_repo = ShareRepository(pool)
+    share_id = _as_uuid(db_row["share_id"])
+    share_current = await share_repo.get_current(share_id)
+    if not share_current or share_current.get("is_deleted"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=_pipeline_delete_blocked_message(
+                f"Share record for share_id {share_id} was not found or is deleted in the data model."
+            ),
+        )
+    share_name_str = str(share_current.get("share_name") or "").strip()
+    if not share_name_str:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=_pipeline_delete_blocked_message("Linked share has no share_name in the data model."),
+        )
+
+    revoke_payload = _classify_assets_for_revoke([target_fqn], share_name_str, workspace_url)
+    revoke_result = revoke_data_object_from_share(
+        dltshr_workspace_url=workspace_url,
+        share_name=share_name_str,
+        objects_to_revoke=revoke_payload,
+    )
+    if isinstance(revoke_result, str):
+        logger.warning(
+            "Revoke target from share failed before pipeline delete",
+            pipeline_name=pipeline_name,
+            share_name=share_name_str,
+            target=target_fqn,
+            error=revoke_result,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Failed to revoke target from Delta Share before deleting pipeline: {revoke_result}",
+        )
+
+    share_db_ok = False
+    last_share_db_err: Optional[str] = None
+    for attempt in range(1, 3):
+        try:
+            share_db_ok = await share_repo.remove_share_asset_fqn_case_insensitive(
+                share_id,
+                target_fqn,
+                created_by="api",
+                change_reason="Pipeline API delete removed target from share_assets",
+            )
+            if share_db_ok:
+                break
+        except Exception as db_err:
+            last_share_db_err = str(db_err)
+            if attempt < 2:
+                await asyncio.sleep(0.05)
+    if not share_db_ok:
+        response.headers["X-DB-Sync-Status"] = "failed"
+        logger.error(
+            "Failed to update share_assets after revoke (aborting before Databricks pipeline delete)",
+            pipeline_name=pipeline_name,
+            share_id=str(share_id),
+            target=target_fqn,
+            error=last_share_db_err,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Revoked target from Delta Share but failed to update the share in the data model.",
+        )
+
     existing_pipeline = get_pipeline_by_name_sdk(workspace_url, pipeline_name)
     if not existing_pipeline:
         logger.warning("Pipeline not found for deletion", pipeline_name=pipeline_name)
@@ -1169,11 +1322,9 @@ async def delete_pipeline_by_name(
             detail=f"Pipeline not found: {pipeline_name}",
         )
 
-    # Extract pipeline_id from the pipeline object
     pipeline_id = existing_pipeline.pipeline_id
     logger.info("Found pipeline for deletion", pipeline_name=pipeline_name, pipeline_id=pipeline_id)
 
-    # Attempt to delete the pipeline using pipeline_id
     delete_result = delete_pipeline_sdk(workspace_url, pipeline_id)
 
     # Handle the result
@@ -1181,31 +1332,26 @@ async def delete_pipeline_by_name(
         # Success
         response.status_code = status.HTTP_200_OK
         logger.info("Pipeline deleted successfully", pipeline_name=pipeline_name, pipeline_id=pipeline_id)
-        if hasattr(request.app.state, "domain_db_pool") and request.app.state.domain_db_pool is not None:
-            try:
-                from dbrx_api.workflow.db.repository_pipeline import PipelineRepository
-
-                repo = PipelineRepository(request.app.state.domain_db_pool.pool)
-                records = await repo.list_by_pipeline_name(pipeline_name)
-                for rec in records:
-                    await repo.soft_delete(
-                        rec["pipeline_id"],
-                        deleted_by="api",
-                        deletion_reason="Deleted via API (delete pipeline by name)",
-                        request_source="api",
-                    )
-                if records:
-                    logger.info(
-                        "Soft-deleted pipeline records in data model",
-                        pipeline_name=pipeline_name,
-                        count=len(records),
-                    )
-            except Exception as db_err:
-                logger.warning(
-                    "Failed to soft-delete pipeline in data model (Databricks delete succeeded)",
-                    pipeline_name=pipeline_name,
-                    error=str(db_err),
-                )
+        try:
+            pipeline_repo = PipelineRepository(pool)
+            await pipeline_repo.soft_delete(
+                _as_uuid(db_row["pipeline_id"]),
+                deleted_by="api",
+                deletion_reason="Deleted via API (delete pipeline by name)",
+                request_source="api",
+            )
+            logger.info(
+                "Soft-deleted pipeline record in data model",
+                pipeline_name=pipeline_name,
+                pipeline_id=str(db_row["pipeline_id"]),
+            )
+        except Exception as db_err:
+            logger.warning(
+                "Failed to soft-delete pipeline in data model (Databricks delete succeeded)",
+                pipeline_name=pipeline_name,
+                error=str(db_err),
+            )
+            response.headers["X-DB-Sync-Status"] = "failed"
         return JSONResponse(
             status_code=status.HTTP_200_OK,
             content={"message": f"Pipeline '{pipeline_name}' deleted successfully"},
