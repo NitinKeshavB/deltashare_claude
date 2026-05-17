@@ -1,0 +1,7 @@
+# Keep folder structure, ignore artifacts
+*.log
+*.tmp
+# Keep .gitkeep files
+!.gitkeep
+# Keep CALIBRATION-LOG.jsonl
+!CALIBRATION-LOG.jsonl
